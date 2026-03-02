@@ -2,79 +2,46 @@
 
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
+    <PackageId>CADability</PackageId>
+    <Version>1.0.22</Version>
+    <!-- Update this for each publish -->
+    <Authors>FriendsOfCADability</Authors>
+    <Description>CAD functionality for .NET</Description>
+    <RepositoryUrl>https://github.com/FriendsOfCADability/CADability</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>cad drawing winforms geometry netstandard net48</PackageTags>
+    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+
     <BuildDocFx Condition=" '$(Configuration)'!='RelWithDoc' ">false</BuildDocFx>
     <Configurations>Debug;Release;RelWithDoc;WebDebug</Configurations>
     <SignAssembly>true</SignAssembly>
     <AssemblyOriginatorKeyFile>CADabilityKey.snk</AssemblyOriginatorKeyFile>
     <AssemblyName>CADability</AssemblyName>
     <Platforms>AnyCPU;x64</Platforms>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
+  <PropertyGroup Condition="'$(Configuration)'=='Debug'">
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <DefineConstants>TRACE;DEBUG;xTESTNEWCONTEXTMENU, xUSENONPRIODICSURFACES</DefineConstants>
+    <DefineConstants>NET4X;TRACE;DEBUG;xTESTNEWCONTEXTMENU, xUSENONPRIODICSURFACES</DefineConstants>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <DefineConstants>TRACE;DEBUG;xTESTNEWCONTEXTMENU, xUSENONPRIODICSURFACES</DefineConstants>
-  </PropertyGroup>
-
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='WebDebug|AnyCPU'">
+  <PropertyGroup Condition="'$(Configuration)'=='WebDebug'">
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DefineConstants>TRACE;xPARALLEL, xTESTNEWCONTEXTMENU, xUSENONPRIODICSURFACES, WEBASSEMBLY</DefineConstants>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='WebDebug|x64'">
+  <PropertyGroup Condition="'$(Configuration)'=='Release'">
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <DefineConstants>TRACE;xPARALLEL, xTESTNEWCONTEXTMENU, xUSENONPRIODICSURFACES, WEBASSEMBLY</DefineConstants>
-  </PropertyGroup>
-
-
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <DefineConstants>xTESTNEWCONTEXTMENU</DefineConstants>
-    <Optimize>false</Optimize>
-    <DebugType>full</DebugType>
-    <DebugSymbols>true</DebugSymbols>
-    <DocumentationFile></DocumentationFile>
-  </PropertyGroup>
-
-
-  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <DefineConstants>xTESTNEWCONTEXTMENU</DefineConstants>
+    <DefineConstants>NET4X;xTESTNEWCONTEXTMENU</DefineConstants>
     <Optimize>false</Optimize>
     <DebugType>full</DebugType>
     <DebugSymbols>true</DebugSymbols>
     <DocumentationFile />
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Debug|AnyCPU'">
-    <Compile Remove="WebDrawing.cs" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
-    <Compile Remove="WebDrawing.cs" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Release|AnyCPU'">
-    <Compile Remove="WebDrawing.cs" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
-    <Compile Remove="WebDrawing.cs" />
-  </ItemGroup>
-
-<ItemGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDoc|AnyCPU'">
-    <Compile Remove="WebDrawing.cs" />
-  </ItemGroup>
-
-<ItemGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDoc|x64'">
-  <Compile Remove="WebDrawing.cs" />
-</ItemGroup>
-
-   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDoc|AnyCPU'">
+  <PropertyGroup Condition="'$(Configuration)'=='RelWithDoc'">
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DefineConstants>xPARALLEL, xTESTNEWCONTEXTMENU</DefineConstants>
     <Optimize>false</Optimize>
@@ -83,39 +50,32 @@
     <DocumentationFile />
   </PropertyGroup>
 
-   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDoc|x64'">
-     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-     <DefineConstants>xPARALLEL, xTESTNEWCONTEXTMENU</DefineConstants>
-     <Optimize>false</Optimize>
-     <DebugType>full</DebugType>
-     <DebugSymbols>true</DebugSymbols>
-     <DocumentationFile />
-   </PropertyGroup>
-
   <ItemGroup>
-    <Compile Remove="CADability.DXF\**" />
-    <Compile Remove="DXF\**" />
-    <Compile Remove="_site\**" />
-    <EmbeddedResource Remove="CADability.DXF\**" />
-    <EmbeddedResource Remove="DXF\**" />
-    <EmbeddedResource Remove="_site\**" />
-    <None Remove="CADability.DXF\**" />
-    <None Remove="DXF\**" />
-    <None Remove="_site\**" />
+    <None Include="..\README.md" Pack="true" PackagePath="" />
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="OpenGlList.cs" />
-    <Compile Remove="Scripting.cs" />
-    <Compile Remove="Tangulation.cs" />
-  </ItemGroup>
+    <!-- exclusions -->
+    <RemoveFiles Include="CADability.DXF\**" />
+    <RemoveFiles Include="DXF\**" />
+    <RemoveFiles Include="_site\**" />
+    <RemoveFiles Include="OpenGlList.cs" />
+    <RemoveFiles Include="Scripting.cs" />
+    <RemoveFiles Include="Tangulation.cs" />
+    <RemoveFiles Include="log.txt" />
+    <RemoveFiles Include="_ToDo.txt" />
+    <RemoveFiles Include="WebDrawing.cs" Condition="'$(Configuration)'!='WebDebug'" />
 
-  <ItemGroup>
-    <None Remove="log.txt" />
-    <None Remove="MenuResource.xml" />
-    <None Remove="StringTableDeutsch.xml" />
-    <None Remove="StringTableEnglish.xml" />
-    <None Remove="_ToDo.txt" />
+    <EmbeddedResource Remove="@(RemoveFiles)" />
+    <EmbeddedFiles Remove="@(RemoveFiles)" />
+    <Resource Remove="@(RemoveFiles)" />
+    <Compile Remove="@(RemoveFiles)" />
+    <Compile Remove="ParametricsExtrudeAction.cs" />
+    <Compile Remove="ParametricsOffsetAction.cs" />
+    <Compile Remove="ParametricsRadiusAction.cs" />
+    <Compile Remove="SelectActionContextMenu.cs" />
+    <Content Remove="@(RemoveFiles)" />
+    <None Remove="@(RemoveFiles)" />
   </ItemGroup>
 
   <ItemGroup>
@@ -125,16 +85,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="docfx.console" Version="2.59.4">
-      <PrivateAssets>all</PrivateAssets>
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-    </PackageReference>
     <PackageReference Include="MathNet.Numerics.Signed" Version="5.0.0" />
     <PackageReference Include="System.Drawing.Common" Version="6.0.0" />
     <PackageReference Include="System.Text.Encoding.CodePages" Version="6.0.0" />
-  </ItemGroup>
-
-  <ItemGroup>
     <Reference Include="Microsoft.VisualStudio.DebuggerVisualizers">
       <HintPath>$(VsInstallRoot)\Common7\IDE\PublicAssemblies\Microsoft.VisualStudio.DebuggerVisualizers.dll</HintPath>
     </Reference>

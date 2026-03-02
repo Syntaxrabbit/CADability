@@ -75,7 +75,6 @@ namespace CADability.GeoObject
         private GeoPoint[] interpol; // Interpolation mit einer gewissen Genauigkeit
         private GeoVector[] interdir; // Interpolation mit einer gewissen Genauigkeit
         private double[] interparam; // die Parameter zur Interpolation
-        private double maxInterpolError; // der größte Fehler bei der Interpolation
         private BoundingCube extent;
         private TetraederHull tetraederHull;
         private GeoPoint[] approximation; // Interpolation mit der Genauigkeit der Auflösung
@@ -499,7 +498,7 @@ namespace CADability.GeoObject
         #endregion
         protected BSpline()
             : base()
-        {            
+        {
             if (Constructed != null) Constructed(this);
             extent = BoundingCube.EmptyBoundingCube;
         }
@@ -517,7 +516,6 @@ namespace CADability.GeoObject
                 interdir = null;
                 interparam = null;
                 approximation = null;
-                maxInterpolError = 0.0;
                 extent = BoundingCube.EmptyBoundingCube;
                 tetraederHull = null;
                 extrema = null;
@@ -551,7 +549,6 @@ namespace CADability.GeoObject
                     bSpline.interpol = null;
                     bSpline.interdir = null;
                     bSpline.interparam = null;
-                    bSpline.maxInterpolError = 0.0;
                     if (!keepNurbs)
                     {
                         bSpline.nubs3d = null;
@@ -589,11 +586,6 @@ namespace CADability.GeoObject
             public override void Dispose()
             {
                 base.Dispose();
-#if DEBUG
-                if (bSpline.knots.Length == 2 && bSpline.knots[0] == bSpline.knots[1])
-                {
-                }
-#endif
             }
 
         }
@@ -607,7 +599,7 @@ namespace CADability.GeoObject
         /// <param name="maxDegree">maximum degree for the BSpline. Must be between 3 an 25</param>
         /// <param name="closed">true if the resulting BSpline should be closed</param>
         /// <returns>success</returns>
-        public bool ThroughPoints(GeoPoint[] points, int maxDegree, bool closed)
+        public bool ThroughPoints(GeoPoint[] points, int maxDegree, bool closed, double[] throughPointKnots = null)
         {
             try
             {
@@ -615,7 +607,7 @@ namespace CADability.GeoObject
                 if (points.Length == 2 && (points[0] | points[1]) < Precision.eps) return false;
 
                 maxDegree = Math.Min(maxDegree, points.Length - 1); // bei 2 Punkten nur 1. Grad, also Linie, u.s.w
-                Nurbs<GeoPoint, GeoPointPole> tmp = new Nurbs<GeoPoint, GeoPointPole>(maxDegree, points, (points.Length > 2) && closed, out throughPointsParam, true); // Hennings neue Methode
+                Nurbs<GeoPoint, GeoPointPole> tmp = new Nurbs<GeoPoint, GeoPointPole>(maxDegree, points, (points.Length > 2) && closed, out throughPointsParam, true, throughPointKnots); // Hennings neue Methode
                 // kann in der Zeile vorher rausfliegen, also nubs3d dort noch nicht überschreiben
                 using (new Changing(this))
                 {
@@ -1062,7 +1054,7 @@ namespace CADability.GeoObject
                 for (int i = 0; i < multiplicities.Length; ++i) sum += multiplicities[i];
                 if (poles.Length + degree + 1 != sum) return false;
             }
-            if (startParam > knots[0] || endParam < knots[knots.Length-1])
+            if (startParam > knots[0] || endParam < knots[knots.Length - 1])
             {
                 BSpline trimmed = TrimParam(startParam, endParam);
                 CopyGeometry(trimmed);
@@ -1989,7 +1981,7 @@ namespace CADability.GeoObject
                         break;
                 }
             }
-            extent = BoundingCube.EmptyBoundingCube;            
+            extent = BoundingCube.EmptyBoundingCube;
             if (Constructed != null) Constructed(this);
         }
         /// <summary>
@@ -2800,6 +2792,7 @@ namespace CADability.GeoObject
         }
         ICurve[] ICurve.Split(double Position1, double Position2)
         {
+            if (Math.Abs(Position1 - Position2) < Precision.eps) return new ICurve[0];
             GeoPoint[] newPoles = new GeoPoint[poles.Length * 2 - 1];
             double[] newWeights = new double[weights.Length * 2 - 1];
             double[] newKnots = new double[knots.Length * 2 - 1];
@@ -2838,8 +2831,8 @@ namespace CADability.GeoObject
         {
             Plane pln = getPlane(); // we need this for FromNurbs
             if (!nurbsHelper) MakeNurbsHelper();
-            if (StartPos < 0.0) StartPos = 0.0;
-            if (EndPos > 1.0) EndPos = 1.0;
+            if (StartPos < Precision.eps * 0.01) StartPos = 0.0;
+            if (EndPos > 1.0 + Precision.eps * 0.01) EndPos = 1.0;
             if (StartPos == 0.0 && EndPos == 1.0) return;
             if (EndPos > StartPos)
             {
@@ -2934,18 +2927,18 @@ namespace CADability.GeoObject
                 }
             }
         }
-                
+
         Plane ICurve.GetPlane()
         {
-			if (plane.HasValue) 
+            if (plane.HasValue)
                 return plane.Value;
 
-			lock (planeLock)
+            lock (planeLock)
             {
-				if (plane.HasValue)
-					return plane.Value;
+                if (plane.HasValue)
+                    return plane.Value;
 
-				double MaxDist;
+                double MaxDist;
                 bool isLinear;
                 Plane res = Plane.FromPoints(poles, out MaxDist, out isLinear);
                 if (MaxDist < Precision.eps)
@@ -3085,6 +3078,9 @@ namespace CADability.GeoObject
                     if (throughPoints2d.Count < 2)
                     {
                         return new Line2D(p.Project((this as ICurve).StartPoint), p.Project((this as ICurve).EndPoint));
+
+                        //Unreachable code
+                        /*
                         return null;
                         double prec = this.GetExtent(Precision.eps).Size * 1e-4;
                         ICurve approx = (this as ICurve).Approximate(false, prec);
@@ -3095,7 +3091,7 @@ namespace CADability.GeoObject
                             p2d.Reduce(prec);   // vereinfacht den Pfad selbst, also res
                             if (p2d.SubCurvesCount == 1) return p2d.SubCurves[0];
                         }
-                        return res;
+                        return res;*/
                     }
                 }
                 try
@@ -3351,7 +3347,7 @@ namespace CADability.GeoObject
                     double df = (c2.poles[0] | poles[0]) + (c2.poles[c2.poles.Length - 1] | poles[poles.Length - 1]);
                     double dr = (c2.poles[0] | poles[poles.Length - 1]) + (c2.poles[c2.poles.Length - 1] | poles[0]);
                     bool reverse = df > dr;
-                    if (df<precision && dr<precision)
+                    if (df < precision && dr < precision)
                     {
                         reverse = (this as ICurve).StartDirection * (c2 as ICurve).StartDirection < 0;
                     }
@@ -3379,7 +3375,7 @@ namespace CADability.GeoObject
                 {
                     if ((this as ICurve).DistanceTo(c2.KnotPoints[i]) > precision) return false;
                 }
-                if (KnotPoints.Length<=2 && c2.KnotPoints.Length<=2)
+                if (KnotPoints.Length <= 2 && c2.KnotPoints.Length <= 2)
                 {   // maybe same start and endpoint
                     if ((c2 as ICurve).DistanceTo((this as ICurve).PointAt(0.5)) > precision) return false;
                     if ((this as ICurve).DistanceTo((c2 as ICurve).PointAt(0.5)) > precision) return false;
@@ -4136,7 +4132,7 @@ namespace CADability.GeoObject
                     m[2, 0] = p3.x;
                     m[2, 1] = p3.y;
                     m[2, 2] = 1.0;
-                    double[] b = new double[] {  p1.z ,  p2.z ,  p3.z  };
+                    double[] b = new double[] { p1.z, p2.z, p3.z };
                     Matrix mx = DenseMatrix.OfArray(m);
                     Vector s = (Vector)mx.Solve(new DenseVector(b));
                     if (s != null)

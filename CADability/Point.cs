@@ -364,7 +364,6 @@ namespace CADability.GeoObject
         /// <returns></returns>
         public override double Position(GeoPoint fromHere, GeoVector direction, double precision)
         {
-            double pos1, pos2;
             GeoPoint p = Geometry.DropPL(location, fromHere, direction);
             if ((p | location) <= 10 * precision) return Geometry.LinePar(fromHere, direction, p);
             else return double.MaxValue;
@@ -450,6 +449,14 @@ namespace CADability.GeoObject
         public override BoundingRect GetExtent(Projection projection, ExtentPrecision extentPrecision)
         {
             return new BoundingRect(projection.ProjectUnscaled(location));
+        }
+
+        internal static Point MakePoint(GeoPoint position, PointSymbol symbol=PointSymbol.Cross)
+        {
+            Point res = Point.Construct();
+            res.location= position;
+            res.symbol= symbol;
+            return res;
         }
         #endregion
     }

@@ -41,7 +41,7 @@ namespace CADability.Attribute
         public ColorList()
         {
             namedColors = new ArrayList();
-            resourceId = "ColorList";
+            resourceIdInternal = "ColorList";
         }
 
 
@@ -415,16 +415,10 @@ namespace CADability.Attribute
             }
         }
 
-        public new StaticFlags Usage
+        public StaticFlags Usage
         {
-            get
-            {
-                return staticFlags;
-            }
-            set
-            {
-                staticFlags = value;
-            }
+            get => staticFlags;
+            set => staticFlags = value;
         }
         public string GetNewName(string startWith)
         {
@@ -532,7 +526,7 @@ namespace CADability.Attribute
         {
             namedColors = (ArrayList)(info.GetValue("NamedColors", typeof(ArrayList)));
             current = ColorDef.Read("Current", info, context);
-            resourceId = "ColorList";
+            resourceIdInternal = "ColorList";
         }
         /// <summary>
         /// Implements <see cref="ISerializable.GetObjectData"/>

@@ -28,7 +28,7 @@ namespace CADability.GeoObject
         {
             this.generalCurve = GeneralCurve;
             attributeProperties = generalCurve.GetAttributeProperties(Frame);
-            base.resourceId = "General.Curve";
+            base.resourceIdInternal = "General.Curve";
         }
         #region PropertyEntryImpl Overrides
         public override PropertyEntryType Flags
@@ -1096,6 +1096,9 @@ namespace CADability.GeoObject
                             GeoPoint p4 = pl4.Intersect(ip, id);
                             double d12 = (p1 | p2);
                             // if ((p3 | p4) > d12 || (p1 | p3) > d12 || (p1 | p4) > d12 || (p2 | p3) > d12 || (p2 | p4) > d12)
+                            
+                            //Unreachable code
+                            /*
                             if (false)
                             {   // die Sehne p1->p2 muss die längste Seite des Tatraeders sein
                                 double m = (from + to) / 2.0;
@@ -1104,25 +1107,27 @@ namespace CADability.GeoObject
                             }
                             else
                             {
-                                // Orientierung überprüfen
-                                Plane plt = new Plane(p1, p3, p2); // geht ggf. nach PlaneException
-                                pars.Add(from);
-                                points.Add(p1);
-                                GeoPoint pm = new GeoPoint(p1, p2, p3, p4);
-                                GeoPoint p11 = plt.ToLocal(pm);
-                                if (p11.z > 0) // war vorher anders so sind die Ebenen alle so orientiert, dass sie nach außen zeigen
-                                // aber die Orientierung ist immer noch nicht gut
-                                // if ((((p2 - p1) ^ (p3 - p1)) * (p4 - p1)) < 0)
-                                {
-                                    vertices.Add(p4);
-                                    vertices.Add(p3);
-                                }
-                                else
-                                {
-                                    vertices.Add(p3);
-                                    vertices.Add(p4);
-                                }
+                            */
+
+                            // Orientierung überprüfen
+                            Plane plt = new Plane(p1, p3, p2); // geht ggf. nach PlaneException
+                            pars.Add(from);
+                            points.Add(p1);
+                            GeoPoint pm = new GeoPoint(p1, p2, p3, p4);
+                            GeoPoint p11 = plt.ToLocal(pm);
+                            if (p11.z > 0) // war vorher anders so sind die Ebenen alle so orientiert, dass sie nach außen zeigen
+                            // aber die Orientierung ist immer noch nicht gut
+                            // if ((((p2 - p1) ^ (p3 - p1)) * (p4 - p1)) < 0)
+                            {
+                                vertices.Add(p4);
+                                vertices.Add(p3);
                             }
+                            else
+                            {
+                                vertices.Add(p3);
+                                vertices.Add(p4);
+                            }
+                            //}
                         }
                         else
                         {   // es geht völlig gerade weiter
@@ -2716,5 +2721,57 @@ namespace CADability.GeoObject
                 // if not, we would have to use bisection
             }
         }
+
+        /// <summary>
+        /// Computes the curvature circle at a given parameter on a 3D curve.
+        /// </summary>
+        /// <param name="curve">The curve to evaluate.</param>
+        /// <param name="u">The curve parameter.</param>
+        /// <returns>
+        /// A tuple containing:
+        /// - center: the center point of the osculating circle,
+        /// - normal: the normal vector of the osculating plane,
+        /// - radius: the curvature radius (1 / curvature).
+        /// </returns>
+        public (GeoPoint center, GeoVector normal, double radius) CurvatureAt(ICurve curve, double u)
+        {
+            if (!curve.TryPointDeriv2At(u, out GeoPoint point, out GeoVector deriv1, out GeoVector deriv2))
+            {
+                throw new ArgumentException("Curve does not support second derivative at the given parameter.");
+            }
+
+            double deriv1Length = deriv1.Length;
+            if (deriv1Length < 1e-12)
+            {
+                throw new ArgumentException("First derivative is too small to determine curvature.");
+            }
+
+            // Tangent vector
+            GeoVector T = deriv1 / deriv1Length;
+
+            // Normal component of second derivative
+            GeoVector proj = (deriv2 * T) * T;
+            GeoVector normalComponent = deriv2 - proj;
+
+            double normalLength = normalComponent.Length;
+            if (normalLength < 1e-12)
+            {
+                // Curve is locally straight (e.g. line)
+                return (point, GeoVector.NullVector, double.PositiveInfinity);
+            }
+
+            // Unit normal vector (direction to curvature center)
+            GeoVector N = normalComponent / normalLength;
+
+            // Curvature and radius
+            double curvature = normalLength / (deriv1Length * deriv1Length);
+            double radius = 1.0 / curvature;
+
+            // Center of curvature
+            GeoPoint center = point + radius * N;
+
+            return (center, (deriv1 ^ deriv2).Normalized, radius);
+        }
+
     }
 }

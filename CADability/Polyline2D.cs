@@ -263,7 +263,7 @@ namespace CADability.Curve2D
         /// <returns></returns>
         public override bool HitTest(ref BoundingRect Rect, bool IncludeControlPoints)
         {
-            ClipRect clr = new ClipRect(ref Rect);
+            ClipRect clr = new ClipRect(Rect);
             for (int i = 1; i < vertex.Length; ++i)
             {
                 GeoPoint2D sp = vertex[i - 1];
@@ -958,7 +958,7 @@ namespace CADability.Curve2D
         /// </summary>
         /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
         /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
-        public void GetObjectData(SerializationInfo info, StreamingContext context)
+        public override void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("Vertex", vertex, typeof(GeoPoint2D[]));
         }

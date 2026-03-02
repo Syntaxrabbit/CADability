@@ -19,7 +19,7 @@ namespace CADability.Attribute
         Filter filter;
         public CheckedAttributes(string resourceId, IAttributeList attributeList, Filter filter)
         {
-            base.resourceId = resourceId;
+            base.resourceIdInternal = resourceId;
             this.attributeList = attributeList;
             this.filter = filter;
         }
@@ -183,7 +183,7 @@ namespace CADability.Attribute
 
         public CheckedList(string resourceId, bool[] states, object[] assoziatedObjects, string[] names)
         {
-            base.resourceId = resourceId;
+            base.resourceIdInternal = resourceId;
             this.states = states;
             this.assoziatedObjects = assoziatedObjects;
             this.names = names;
@@ -468,7 +468,7 @@ namespace CADability.Attribute
                 }
                 return res;
             }
-            catch (System.Reflection.ReflectionTypeLoadException e)
+            catch (System.Reflection.ReflectionTypeLoadException)
             {
                 // MessageBox.Show(e.Message);
                 return new Dictionary<Type, string>();
@@ -510,11 +510,11 @@ namespace CADability.Attribute
             acceptedDimensionStyles = new Hashtable();
             acceptedHatchStyles = new Hashtable();
             acceptedTypes = new Hashtable();
-            base.resourceId = "Filter";
+            base.resourceIdInternal = "Filter";
         }
-        internal FilterList Parent
+        internal new FilterList Parent
         {
-            set { parent = value; }
+            set => parent = value;
         }
         /// <summary>
         /// Name of the Filter
@@ -553,8 +553,8 @@ namespace CADability.Attribute
         /// Checks whether an <see cref="IGeoObject"/> is accepted by this filter.
         /// To realize custom filters, override this method.
         /// </summary>
-        /// <param name="go">The object beeing tested</param>
-        /// <returns>true if accepted, fale otherwise</returns>
+        /// <param name="go">The object being tested</param>
+        /// <returns>true if accepted, false otherwise</returns>
         public virtual bool Accept(IGeoObject go)
         {
             // jetzt so implementiert: wenn ein Attribut verlangt wird und ein Objekt nicht das
@@ -770,7 +770,7 @@ namespace CADability.Attribute
                 {
                     Name = newValue;
                 }
-                catch (NameAlreadyExistsException e) { }
+                catch (NameAlreadyExistsException) { }
             }
         }
         public override string LabelText { get => Name; set => Name = value; }
@@ -789,7 +789,7 @@ namespace CADability.Attribute
         {
             base.Added(propertyTreeView);
             base.LabelText = name;
-            base.resourceId = "FilterName";
+            base.resourceIdInternal = "FilterName";
         }
         public override void LabelChanged(string NewText)
         {

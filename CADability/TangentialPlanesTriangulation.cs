@@ -26,7 +26,7 @@ namespace CADability
             internal List<TangentPlane> other; // andere Ebene, die zu dieser Schnittlinie gehört
             // bis hierher synchron
 
-            internal List<GeoPoint2D> polygon; // das konvexe Polygon, welches diese Ebene eingrenzt
+            //internal List<GeoPoint2D> polygon; // das konvexe Polygon, welches diese Ebene eingrenzt
             public readonly ModOp toThis;
 
             public TangentPlane(TangentialPlanesTriangulation tpt, GeoPoint2D uv, GeoPoint location, GeoVector udirection, GeoVector vdirection)
@@ -57,7 +57,6 @@ namespace CADability
                 lineStartPoint.Add(new GeoPoint2D(ip));
                 lineDirection.Add(new GeoVector2D(toThis * common));
                 this.other.Add(other);
-                GeoPoint2D sp;
                 other.AddLine(new GeoPoint2D(other.toThis * to3d(new GeoPoint2D(ip))), new GeoVector2D(-(other.toThis * common)), this);
                 return true;
             }

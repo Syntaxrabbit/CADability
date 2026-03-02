@@ -12,9 +12,9 @@ namespace CADability.UserInterface
     /// Wird mit StartModifying==false aufgerufen, wenn der Anwender in das Editfeld eintippt.
     /// Dann soll die MausAktion für diesen Punkt abgebrochen werden.
     /// </summary>
-    public delegate void ModifyWithMouseDelegate(IPropertyEntry sender, bool StartModifying);
-    public delegate void EditingDelegate(IShowProperty sender, char KeyPressed);
-    public delegate void FocusChangedDelegate(IPropertyTreeView sender, IShowProperty NewFocus, IShowProperty OldFocus);
+    public delegate void ModifyWithMouseDelegate(IPropertyEntry sender, bool startModifying);
+    public delegate void EditingDelegate(IShowProperty sender, char keyPressed);
+    public delegate void FocusChangedDelegate(IPropertyTreeView sender, IShowProperty newFocus, IShowProperty oldFocus);
 
     public delegate void PropertyEntryChangedStateDelegate(IPropertyEntry sender, StateChangedArgs args);
     public delegate void StateChangedDelegate(IShowProperty sender, StateChangedArgs args);
@@ -273,9 +273,10 @@ namespace CADability.UserInterface
         protected IPropertyPage propertyTreeView => propertyPage;
         /// <summary>
         /// Overrides the label text, which is normally retrieved from the <see cref="StringTable"/>
-        /// with the <see cref="resourceId"/>
+        /// with the <see cref="resourceIdInternal"/>
         /// </summary>
-        protected string labelText;
+        protected string labelTextInternal;
+        
         /// <summary>
         /// The resourceId specifies both the label text and the tooltip text. The label text
         /// is loaded from the <see cref="StringTable"/> with the ID resourceId+".Label" the 
@@ -283,7 +284,7 @@ namespace CADability.UserInterface
         /// You may extend the StringTable and ues your own resourceId values according to this scheme. (see
         /// <see cref="StringTable.AddStrings"/>)
         /// </summary>
-        protected string resourceId;
+        protected string resourceIdInternal;
         private bool hidden; // default: false!
         private bool readOnly; // default: false!
         protected ShowPropertyLabelFlags flagsToSuppress = (ShowPropertyLabelFlags)0;
@@ -316,6 +317,24 @@ namespace CADability.UserInterface
         protected IShowPropertyImpl()
         {
             this.frame = null;
+        }
+
+        event PropertyEntryChangedStateDelegate IPropertyEntry.PropertyEntryChangedStateEvent
+        {
+            add
+            {
+                this.StateChangedEvent += delegate (IShowProperty sender, StateChangedArgs args)
+                {
+                    value(this, args);
+                };
+            }
+            remove
+            {
+                this.StateChangedEvent -= delegate (IShowProperty sender, StateChangedArgs args)
+                {
+                    value(this, args);
+                };
+            }
         }
         #region IShowProperty Members
         /* So ist die Lösung um interface methoden nicht public machen zu müssen
@@ -423,19 +442,19 @@ namespace CADability.UserInterface
         }
         /// <summary>
         /// Implementation of <see cref="IShowProperty.LabelText"/>, returns either
-        /// <see cref="labelText"/> (if not null) or <see cref="StringTable.GetString"/>(resourceId+".Label")
-        /// Whe set, <see cref="labelText"/> is set.
+        /// <see cref="labelTextInternal"/> (if not null) or <see cref="StringTable.GetString"/>(resourceId+".Label")
+        /// Whe set, <see cref="labelTextInternal"/> is set.
         /// </summary>
         public virtual string LabelText
         {
             get
             {
-                if (labelText != null) return labelText;
-                return StringTable.GetString(resourceId + ".Label");
+                if (labelTextInternal != null) return labelTextInternal;
+                return StringTable.GetString(resourceIdInternal + ".Label");
             }
             set
             {
-                labelText = value;
+                labelTextInternal = value;
             }
         }
         /// <summary>
@@ -447,15 +466,15 @@ namespace CADability.UserInterface
         {
             get
             {
-                if (resourceId != null) return StringTable.GetString(resourceId + ".DetailedInfo");
+                if (resourceIdInternal != null) return StringTable.GetString(resourceIdInternal + ".DetailedInfo");
                 return null;
             }
         }
         /// <summary>
         /// Implementation of <see cref="IShowProperty.HelpLink"/>, returns 
-        /// <see cref="resourceId"/>.
+        /// <see cref="resourceIdInternal"/>.
         /// </summary>
-        public virtual string HelpLink { get { return resourceId; } }
+        public virtual string HelpLink { get { return resourceIdInternal; } }
         /// <summary>
         /// Implementation of <see cref="IShowProperty.LabelType"/>.
         /// Returns <see cref="ShowPropertyLabelFlags.Selectable"/>
@@ -780,6 +799,7 @@ namespace CADability.UserInterface
         public virtual void StartEdit(bool editValue) { }
         public virtual void EndEdit(bool aborted, bool modified, string newValue) { }
         public virtual bool EditTextChanged(string newValue) { return true; }
+        public virtual string GetErrorText(){ return ""; }
         int IPropertyEntry.Index { get; set; }
         int IPropertyEntry.IndentLevel { get; set; }
         public virtual void Selected(IPropertyEntry previousSelected)
@@ -805,7 +825,7 @@ namespace CADability.UserInterface
 
         public virtual IPropertyEntry FindSubItem(string helpResourceID)
         {   // also check for LabeText, which would be the name of an item in the list
-            if (ResourceId == helpResourceID || (string.IsNullOrEmpty(ResourceId) && labelText == helpResourceID)) return this;
+            if (ResourceId == helpResourceID || (string.IsNullOrEmpty(ResourceId) && labelTextInternal == helpResourceID)) return this;
             for (int i = 0; i < SubItems.Length; i++)
             {
                 IPropertyEntry found = SubItems[i].FindSubItem(helpResourceID);
@@ -825,25 +845,25 @@ namespace CADability.UserInterface
     {
         public ShowPropertyGroup(string resourceId)
         {
-            base.resourceId = resourceId;
-            subEntries = new IPropertyEntry[0];
+            base.resourceIdInternal = resourceId;
+            subEntriesInternal = new IPropertyEntry[0];
         }
-        protected IPropertyEntry[] subEntries;
+        protected IPropertyEntry[] subEntriesInternal;
         public void ClearSubEntries()
         {
-            subEntries = new IPropertyEntry[0];
+            subEntriesInternal = new IPropertyEntry[0];
         }
         public void AddSubEntry(IPropertyEntry ToAdd)
         {
-            ArrayList al = new ArrayList(subEntries);
+            ArrayList al = new ArrayList(subEntriesInternal);
             al.Add(ToAdd);
-            subEntries = (IPropertyEntry[])al.ToArray(typeof(IPropertyEntry));
+            subEntriesInternal = (IPropertyEntry[])al.ToArray(typeof(IPropertyEntry));
         }
         public void AddSubEntries(params IPropertyEntry[] ToAdd)
         {
-            ArrayList al = new ArrayList(subEntries);
+            ArrayList al = new ArrayList(subEntriesInternal);
             al.AddRange(ToAdd);
-            subEntries = (IPropertyEntry[])al.ToArray(typeof(IPropertyEntry));
+            subEntriesInternal = (IPropertyEntry[])al.ToArray(typeof(IPropertyEntry));
         }
         public override PropertyEntryType Flags => PropertyEntryType.GroupTitle | PropertyEntryType.HasSubEntries;
         /// <summary>
@@ -854,7 +874,7 @@ namespace CADability.UserInterface
         {
             get
             {
-                return subEntries;
+                return subEntriesInternal;
             }
         }
 

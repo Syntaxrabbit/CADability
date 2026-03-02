@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.Serialization;
@@ -11,15 +10,13 @@ namespace CADability.UserInterface
     /// Display an editable integer value in the property grid.
     /// </summary>
     [Serializable()]
-    public class IntegerProperty : EditableProperty<int>, ISerializable, ISettingChanged, ICommandHandler, IDeserializationCallback, IJsonSerialize, IJsonSerializeDone
+    public class IntegerProperty : EditableProperty<int>, ISerializable, ICommandHandler, IDeserializationCallback, IJsonSerialize, IJsonSerializeDone
     {
         private object ObjectWithInt;
         private PropertyInfo TheProperty;
         private string text;
-        private bool readOnly;
         private bool IsSetting;
-        private bool settingChanged;
-        private bool highlight;
+        //private bool highlight;
         private int minValue; // Grenzen für die Eingabe
         private int maxValue;
         private bool showUpDown; // Pfeil auf und ab Control anzeigen
@@ -30,20 +27,20 @@ namespace CADability.UserInterface
         public delegate int GetIntDelegate(IntegerProperty sender);
         public event GetIntDelegate GetIntEvent;
         public event SetIntDelegate SetIntEvent;
-        private void Initialize(object ObjectWithInt, string PropertyName, string resourceId)
+        private void Initialize(object objectWithInt, string propertyName, string resourceId)
         {
             IsSetting = false;
-            if (resourceId != null) this.resourceId = resourceId;
-            this.ObjectWithInt = ObjectWithInt;
-            TheProperty = ObjectWithInt.GetType().GetProperty(PropertyName);
+            if (resourceId != null) this.resourceIdInternal = resourceId;
+            this.ObjectWithInt = objectWithInt;
+            TheProperty = objectWithInt.GetType().GetProperty(propertyName);
             if (TheProperty == null)
             {   // speziell für ERSACAD: dort haben wg. der flexiblen Namensvergabe die Properties manchmal
                 // einen prefix, der nicht entsprechend geändert wird. Hier wird, wenn eine passende Property
                 // nicht gefunden wird, eine solche gesucht, die mit dem namen endet. Ggf könnte man auch den Typ sicherstellen
-                PropertyInfo[] props = ObjectWithInt.GetType().GetProperties();
+                PropertyInfo[] props = objectWithInt.GetType().GetProperties();
                 for (int i = 0; i < props.Length; i++)
                 {
-                    if (props[i].Name.EndsWith(PropertyName, true, CultureInfo.InvariantCulture))
+                    if (props[i].Name.EndsWith(propertyName, true, CultureInfo.InvariantCulture))
                     {
                         TheProperty = props[i];
                         break;
@@ -51,17 +48,16 @@ namespace CADability.UserInterface
                 }
             }
             IntChanged();
-            settingChanged = false;
         }
-        public IntegerProperty(object ObjectWithInt, string PropertyName, string resourceId)
+        public IntegerProperty(object objectWithInt, string propertyName, string resourceId)
         {
-            Initialize(ObjectWithInt, PropertyName, resourceId);
+            Initialize(objectWithInt, propertyName, resourceId);
             NotifyOnLostFocusOnly = false;
         }
         public IntegerProperty(int initialValue, string resourceId)
         {
             IsSetting = false;
-            if (resourceId != null) this.resourceId = resourceId;
+            if (resourceId != null) this.resourceIdInternal = resourceId;
             internalValue = initialValue;
             text = initialValue.ToString();
             NotifyOnLostFocusOnly = false;
@@ -115,31 +111,6 @@ namespace CADability.UserInterface
             }
             SetText(internalValue);
         }
-        public bool ReadOnly
-        {
-            set
-            {
-                //numericUpDown.Enabled = !value;
-                readOnly = value;
-            }
-            get
-            {
-                //return !numericUpDown.Enabled;
-                return readOnly;
-            }
-        }
-        public bool Highlight
-        {
-            get
-            {
-                return highlight;
-            }
-            set
-            {
-                highlight = value;
-                if (propertyPage != null) propertyPage.Refresh(this);
-            }
-        }
         public bool UpDownOnly
         {
             set
@@ -169,7 +140,6 @@ namespace CADability.UserInterface
         {
             if (d == internalValue)
                 return;
-            settingChanged = true;
             internalValue = d;
             if (SetIntEvent != null)
             {
@@ -198,7 +168,6 @@ namespace CADability.UserInterface
                     IsSetting = false;
                 }
             }
-            //if (SettingChangedEvent!=null) SettingChangedEvent(settingName,this);
         }
         public bool NotifyOnLostFocusOnly { get; set; }
         private int GetInt()
@@ -207,11 +176,14 @@ namespace CADability.UserInterface
             {
                 return GetIntEvent(this);
             }
-            else
+            else if (TheProperty!=null)
             {
                 MethodInfo mi = TheProperty.GetGetMethod();
                 object[] prm = new Object[0];
                 return (int)mi.Invoke(ObjectWithInt, prm);
+            } else
+            {
+                return internalValue;
             }
         }
 
@@ -244,7 +216,7 @@ namespace CADability.UserInterface
             get
             {
                 PropertyEntryType res = PropertyEntryType.Selectable | PropertyEntryType.ValueEditable;
-                if (highlight) res |= PropertyEntryType.Highlight;
+                //if (highlight) res |= PropertyEntryType.Highlight;
                 if (showUpDown) res |= PropertyEntryType.HasSpinButton;
                 if (specialValues != null && specialValues.Count > 0)
                     res |= PropertyEntryType.ContextMenu;
@@ -342,7 +314,7 @@ namespace CADability.UserInterface
         protected IntegerProperty(SerializationInfo info, StreamingContext context)
         {
             internalValue = (int)info.GetValue("InternalValue", typeof(int));
-            resourceId = (string)info.GetValue("resourceId", typeof(string));
+            resourceIdInternal = (string)info.GetValue("resourceId", typeof(string));
             settingName = (string)info.GetValue("SettingName", typeof(string));
             try
             {
@@ -363,7 +335,7 @@ namespace CADability.UserInterface
         public void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("InternalValue", internalValue, internalValue.GetType());
-            info.AddValue("resourceId", resourceId, resourceId.GetType());
+            info.AddValue("resourceId", resourceIdInternal, resourceIdInternal.GetType());
             info.AddValue("SettingName", settingName, typeof(string)); // kann auch null sein
             info.AddValue("SpecialValues", specialValues, typeof(Dictionary<int, string>));
         }
@@ -371,7 +343,7 @@ namespace CADability.UserInterface
         public void GetObjectData(IJsonWriteData data)
         {
             data.AddProperty("InternalValue", internalValue);
-            data.AddProperty("resourceId", resourceId);
+            data.AddProperty("resourceId", resourceIdInternal);
             if (settingName != null) data.AddProperty("SettingName", settingName);
             if (specialValues != null) data.AddProperty("SpecialValues", specialValues);
         }
@@ -379,7 +351,7 @@ namespace CADability.UserInterface
         public void SetObjectData(IJsonReadData data)
         {
             internalValue = data.GetProperty<int>("InternalValue");
-            resourceId = data.GetProperty<string>("resourceId");
+            resourceIdInternal = data.GetProperty<string>("resourceId");
             settingName = data.GetPropertyOrDefault<string>("SettingName");
             specialValues = data.GetPropertyOrDefault<Dictionary<int, string>>("SpecialValues");
             data.RegisterForSerializationDoneCallback(this);
@@ -399,22 +371,16 @@ namespace CADability.UserInterface
         }
 
         #endregion
-
-        #region ISettingChanged Members
-
-        public event CADability.SettingChangedDelegate SettingChangedEvent;
-
-        #endregion
-
+		
         #region ICommandHandler Members
 
-        bool ICommandHandler.OnCommand(string MenuId)
+        bool ICommandHandler.OnCommand(string menuId)
         {
             foreach (KeyValuePair<int, string> kv in specialValues)
             {
-                if (kv.Value == MenuId)
+                if (kv.Value == menuId)
                 {
-                    text = StringTable.GetString(MenuId);
+                    text = StringTable.GetString(menuId);
                     if (text.StartsWith("!")) text = text.Substring(1);
                     propertyPage?.Refresh(this);
                     SetInt(kv.Key);
@@ -425,7 +391,7 @@ namespace CADability.UserInterface
             return false;
         }
 
-        bool ICommandHandler.OnUpdateCommand(string MenuId, CommandState CommandState)
+        bool ICommandHandler.OnUpdateCommand(string menuId, CommandState commandState)
         {
             return true;
         }
@@ -436,13 +402,11 @@ namespace CADability.UserInterface
             return val.ToString();
         }
 
-        protected override bool TextToValue(string text, out int val)
+        protected override bool TextToValue(string input, out int val)
         {
-            return int.TryParse(text, out val);
+            return int.TryParse(input, out val);
         }
 
         #endregion
     }
-
-
 }

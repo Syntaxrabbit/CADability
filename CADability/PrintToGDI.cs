@@ -663,7 +663,7 @@ namespace CADability
             {
                 ff = new FontFamily(fontName);
             }
-            catch (System.ArgumentException ae)
+            catch (System.ArgumentException)
             {
                 ff = new FontFamily(System.Drawing.Text.GenericFontFamilies.SansSerif);
             }
@@ -826,7 +826,6 @@ namespace CADability
         public override bool HitTest(ref BoundingRect rect, bool includeControlPoints)
         {
             return true;
-            return false;
         }
 #endregion
     }
@@ -909,7 +908,7 @@ namespace CADability
                             GeoPoint2D ip = cs.SimpleShapes[0].Outline.SomeInnerPoint;
                             return ZPositionAt(ip).CompareTo((other as PrintTriangle).ZPositionAt(ip));
                         }
-                        catch (BorderException ex)
+                        catch (BorderException)
                         {
                             return 0;
                         }
@@ -1230,7 +1229,7 @@ namespace CADability
                     br.Dispose();
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
             }
 
@@ -1463,7 +1462,6 @@ namespace CADability
         List<IPrintItemImpl> currentCollectionList;
         QuadTree<IPrintItemImpl> currentCollectionQuad;
         double currentPrecision;
-        PrintPageEventArgs currentPage;
         Graphics currentGraphics;
         Projection currentProjection;
         GraphicsPath graphicsPath; // wenn!=null wird darauf gezeichnet
@@ -1535,7 +1533,7 @@ namespace CADability
                     pd.PrintPage -= new PrintPageEventHandler(ptg.OnPrintPage);
                     (found as IView).Projection.ShowFaces = sf;
                 }
-            } catch (Exception ex)
+            } catch (Exception)
             {
                 // MessageBox.Show(ex.StackTrace, "Exception in PrintSinglePage");
             }
@@ -1844,7 +1842,7 @@ namespace CADability
                     e.Graphics.DrawImage(bmp, dest, src, GraphicsUnit.Pixel);
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 // MessageBox.Show(ex.StackTrace, "Exception in OnPrintPage");
             }
@@ -2332,6 +2330,7 @@ namespace CADability
         bool IPaintTo3D.TriangulateText
         {
             get { return false; }
+            set { }
         }
         PaintCapabilities IPaintTo3D.Capabilities
         {
@@ -2364,7 +2363,7 @@ namespace CADability
             throw new NotImplementedException("The method or operation is not implemented.");
         }
 
-        void IPaintTo3D.SetColor(System.Drawing.Color color)
+        void IPaintTo3D.SetColor(System.Drawing.Color color, int lockColor)
         {
             currentColor = color;
         }
@@ -2488,7 +2487,7 @@ namespace CADability
                 {
                     ff = new FontFamily(fontName);
                 }
-                catch (System.ArgumentException ae)
+                catch (System.ArgumentException)
                 {
                     ff = new FontFamily(System.Drawing.Text.GenericFontFamilies.SansSerif);
                 }

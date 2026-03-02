@@ -246,7 +246,6 @@ namespace CADability.Attribute
             return res;
         }
         public event CADability.DidModifyDelegate DidModifyEvent;
-        public event RemovingFromListDelegate RemovingFromListEvent;
         #region IShowProperty Members (IShowPropertyImpl)
         private IShowProperty[] subEntries;
         /// <summary>
@@ -276,7 +275,7 @@ namespace CADability.Attribute
         /// <param name="propertyTreeView"></param>
         public override void Added(IPropertyPage pp)
         {
-            base.resourceId = "LineWidthList";
+            base.resourceIdInternal = "LineWidthList";
             base.Added(pp);
         }
         public override void Removed(IPropertyPage pp)

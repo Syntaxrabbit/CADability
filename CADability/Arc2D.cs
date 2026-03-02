@@ -300,7 +300,7 @@ namespace CADability.Curve2D
             {   // 19.8.15: bin nicht sicher, ob das mit negativem sweep auch geht, deshalb hier umdrehen
                 return (new Arc2D(Center, Radius, start + sweep, -sweep)).HitTest(ref Rect, IncludeControlPoints);
             }
-            ClipRect clr = new ClipRect(ref Rect);
+            ClipRect clr = new ClipRect(Rect);
 
             int StartQuadrant = start.Quadrant;
             int EndQuadrant = (start + sweep).Quadrant;
@@ -480,24 +480,25 @@ namespace CADability.Curve2D
         /// <summary>
         /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Trim (double, double)"/>
         /// </summary>
-        /// <param name="StartPos"></param>
-        /// <param name="EndPos"></param>
+        /// <param name="startPos"></param>
+        /// <param name="endPos"></param>
         /// <returns></returns>
-        public override ICurve2D Trim(double StartPos, double EndPos)
+        public override ICurve2D Trim(double startPos, double endPos)
         {
-            //bool reversed = false;
-            //if (StartPos>EndPos)
-            //{
-            //    double tmp = StartPos;
-            //    StartPos = EndPos;
-            //    EndPos = tmp;
-            //    reversed = true;
-            //}
+	        //If both parameters are 0.0d, this would produce an invalid arc
+			if (startPos == 0.0d && endPos == 0.0d)
+		        return null;
+
             Arc2D res = new Arc2D(Center, Radius, start, sweep);
-            Angle st = start + StartPos * sweep;
-            Angle end = start + EndPos * sweep;
-            res.sweep = new SweepAngle(st, end, (sweep > 0.0) ^ (StartPos > EndPos));
+            Angle st = start + startPos * sweep;
+            Angle end = start + endPos * sweep;
+            res.sweep = new SweepAngle(st, end, (sweep > 0.0) ^ (startPos > endPos));
             res.start = st;
+
+            //Return null if the trimmed Arc2D would be invalid.
+            if(Math.Abs(res.Sweep) < Precision.eps)
+                return null;
+
             return res;
         }
         /// <summary>
@@ -781,7 +782,7 @@ namespace CADability.Curve2D
                 minorAxis = m * (Radius * GeoVector2D.YAxis);
                 if (Math.Abs(majorAxis.Length - minorAxis.Length) < (majorAxis.Length + minorAxis.Length) * 1e-6)
                 {
-                    return new Arc2D(m * Center, Math.Abs(m.Determinant * Radius), m * StartPoint, m * EndPoint, cc);
+                    return new Arc2D(m * Center, Math.Abs(m.Factor * Radius), m * StartPoint, m * EndPoint, cc);
                 }
                 Geometry.PrincipalAxis(m * Center, m * (Radius * GeoVector2D.XAxis), m * (Radius * GeoVector2D.YAxis), out majorAxis, out minorAxis, out left, out right, out bottom, out top, false);
                 double a1 = GeoVector2D.Area(m * (Radius * GeoVector2D.XAxis), m * (Radius * GeoVector2D.YAxis));

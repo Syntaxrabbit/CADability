@@ -29,7 +29,6 @@ namespace CADability.GeoObject
         private bool vPeriodic;
         private int upoles, vpoles;
         private double uMinRestrict = 0.0, uMaxRestrict = 0.0, vMinRestrict = 0.0, vMaxRestrict = 0.0; // restriction for periodic surfaces
-        private ImplicitPSurface[,] implicitSurface;
         // nur einer von beiden NURBS Helfern ist besetzt
         private Nurbs<GeoPoint, GeoPointPole> nubs;
         private Nurbs<GeoPointH, GeoPointHPole> nurbs;
@@ -42,7 +41,7 @@ namespace CADability.GeoObject
         private WeakReference fixedVCurves;
         private WeakReference cubeHull;
         private WeakReference uSingularities, vSingularities;
-        private BoxedSurface boxedSurface
+        private new BoxedSurface boxedSurface
         {
             get
             {
@@ -69,7 +68,7 @@ namespace CADability.GeoObject
                 return ch;
             }
         }
-        private void InvalidateSecondaryData()
+        private new void InvalidateSecondaryData()
         {
             fixedUCurves = null;
             fixedVCurves = null;
@@ -372,9 +371,10 @@ namespace CADability.GeoObject
             GeoPoint dbg = PointAt(new GeoPoint2D(this.uKnots[0], this.vKnots[0]));
 #endif
         }
-        internal NurbsSurface(Ellipse[] throughEllis)
+        public NurbsSurface(Ellipse[] throughEllis, double[] knots=null)
         {
-            GeoPoint[,] rawpoles = new GeoPoint[9, throughEllis.Length];
+            GeoPoint[,] rawpoles = null;
+            int numEPoles = 0;
 #if DEBUG
             DebuggerContainer dc = new DebuggerContainer();
 #endif
@@ -386,20 +386,24 @@ namespace CADability.GeoObject
                 double[] eknots;
                 int edegree;
                 bsp.GetData(out epoles, out eweights, out eknots, out edegree);
+                if (i == 0)
+                {
+                    numEPoles = epoles.Length;
+                    rawpoles = new GeoPoint[numEPoles, throughEllis.Length];
+                }
 #if DEBUG
                 Polyline pl = Polyline.Construct();
                 pl.SetPoints(epoles, false);
                 dc.Add(pl);
 #endif
                 if (i == 0) uKnots = eknots; // nur einmal
-                for (int j = 0; j < 9; j++)
+                for (int j = 0; j < epoles.Length; j++)
                 {
                     rawpoles[j, i] = epoles[j];
                 }
             }
-
-            poles = new GeoPoint[9, throughEllis.Length];
-            for (int i = 0; i < 9; i++)
+            poles = new GeoPoint[numEPoles, throughEllis.Length];
+            for (int i = 0; i < numEPoles; i++)
             {
                 GeoPoint[] tp = new GeoPoint[throughEllis.Length];
                 for (int j = 0; j < tp.Length; j++)
@@ -407,7 +411,7 @@ namespace CADability.GeoObject
                     tp[j] = rawpoles[i, j];
                 }
                 BSpline diru = BSpline.Construct();
-                diru.ThroughPoints(tp, 3, false);
+                diru.ThroughPoints(tp, 3, false, knots);
                 GeoPoint[] upoles;
                 double[] uweights;
                 double[] uknots;
@@ -424,8 +428,8 @@ namespace CADability.GeoObject
                 }
             }
             double w = Math.Sqrt(2.0) / 2.0;
-            weights = new double[9, throughEllis.Length];
-            for (int i = 0; i < 9; i++)
+            weights = new double[numEPoles, throughEllis.Length];
+            for (int i = 0; i < numEPoles; i++)
             {
                 for (int j = 0; j < throughEllis.Length; j++)
                 {
@@ -476,6 +480,13 @@ namespace CADability.GeoObject
             this.uPeriodic = true;
 
             Init();
+#if DEBUG
+            BoxedSurfaceEx bex = this.BoxedSurfaceEx;
+            Face dbg = this.DebugAsFace;
+            dbg.AssureTriangles(0.1);
+            DebuggerContainer dct = dbg.DebugTriangulation3D;
+            DebuggerContainer dc2t = dbg.DebugTriangulation;
+#endif
         }
 #if DEBUG
         public
@@ -1976,7 +1987,7 @@ namespace CADability.GeoObject
                     {
                         reparametrisation = ModOp2D.Fit(srcf, dstf, true);
                     }
-                    catch (ModOpException mex)
+                    catch (ModOpException)
                     {
                         return false;
                     }
@@ -2120,15 +2131,12 @@ namespace CADability.GeoObject
             {   // Test aut Kugel oder Torus
                 double[] us = GetUSingularities();
                 double[] vs = GetVSingularities();
-                double du;
                 GeoPoint[,] points = new GeoPoint[3, 3];
                 GeoVector[,] normals = new GeoVector[3, 3];
                 double[] upars = GetPars(umin, umax, IsUPeriodic, us, 3);
                 double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 3);
                 GeoPoint[] cnt = new GeoPoint[6];
                 double[] rad = new double[6];
-                double minrad = 0.0;
-                double maxrad = 0.0;
                 bool ok = true;
                 int curvesok = 0;
 #if DEBUG
@@ -2284,7 +2292,6 @@ namespace CADability.GeoObject
             {
                 double[] us = GetUSingularities();
                 double[] vs = GetVSingularities();
-                double du;
                 GeoPoint[,] points = new GeoPoint[3, 3];
                 GeoVector[,] normals = new GeoVector[3, 3];
                 double[] upars = GetPars(umin, umax, IsUPeriodic, us, 3);
@@ -2825,7 +2832,7 @@ namespace CADability.GeoObject
                         if (!isPlane) break;
                     }
                 }
-                catch (ModOpException mex)
+                catch (ModOpException)
                 {
                     isPlane = false;
                 }
@@ -3128,7 +3135,7 @@ namespace CADability.GeoObject
             // (p0y+a*duy*t+b*dvy*t+a^2*d2uy*t^2+b^2*d2vy*t^2+a*b*duvy*t^2) + (p0z+a*duz*t+b*dvz*t+a^2*d2uz*t^2+b^2*d2vz*t^2+a*b*duvz*t^2)
         }*/
 #if DEBUG
-        DebuggerContainer Debug
+        private new DebuggerContainer Debug
         {
             get
             {
@@ -4850,6 +4857,8 @@ namespace CADability.GeoObject
             //    List<double[]> sol = Polynom.Solve(equations, new(double min, double max)[] { (UKnots[0], UKnots[UKnots.Length - 1]), (VKnots[0], VKnots[VKnots.Length - 1]), (0.0, 1.0) });
             //}
 #endif
+            //Unreachable code
+            /*
             if (false)
             // if (curve is IExplicitPCurve3D) // keine guten Ergebnisse!
             {
@@ -4913,6 +4922,7 @@ namespace CADability.GeoObject
                     return;
                 }
             }
+            */
             base.Intersect(curve, uvExtent, out ips, out uvOnFaces, out uOnCurve3Ds);
         }
         /// <summary>
@@ -5006,7 +5016,7 @@ namespace CADability.GeoObject
             }
             else
             {
-                if (curve is BSpline)
+                if (curve is BSpline) // || curve is Ellipse) // ellipse on a nurbs which was made from ellipses
                 {
                     // special case to get a horinzontal or vertical 2d line when the curve is close to a fixed curve of the NURBS surface
                     // this is often the case with STEP import
@@ -5450,7 +5460,6 @@ namespace CADability.GeoObject
 #endif
         static double findBestFitCone(GeoPoint[] samples, GeoVector[] normals, out GeoPoint location, out GeoVector direction, out double halfAngle)
         {
-            double maxError = double.MaxValue;
             for (int i = 0; i < normals.Length; i++)
             {
                 normals[i].NormIfNotNull();

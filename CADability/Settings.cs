@@ -3,9 +3,7 @@ using CADability.GeoObject;
 using System;
 using System.Collections;
 using System.IO;
-using System.Reflection;
 using System.Runtime.Serialization;
-using System.Runtime.Serialization.Formatters.Binary;
 #if WEBASSEMBLY
 using CADability.WebDrawing;
 #else
@@ -226,14 +224,14 @@ namespace CADability
                 int lid = GlobalSettings.GetLanguageId();
                 StringTable.SetActiveLanguage(lid);
                 //finishDeserialization.DeserializationDone();
-                GlobalSettings.resourceId = "GlobalSettings";
+                GlobalSettings.resourceIdInternal = "GlobalSettings";
                 GlobalSettings.modified = false;
                 // und nochmal einlesen, jetzt mit der richtigen SparchID
                 stream.Seek(0, SeekOrigin.Begin);
                 jsonSerialize = new JsonSerialize();
                 GlobalSettings = (Settings)jsonSerialize.FromStream(stream);
                 // FinishDeserialization kommt wohl nicht mehr dran...
-                GlobalSettings.resourceId = "GlobalSettings";
+                GlobalSettings.resourceIdInternal = "GlobalSettings";
                 GlobalSettings.modified = false;
             }
             finally
@@ -291,7 +289,7 @@ namespace CADability
             // alle gewünschten Settings darin enthalten sind.
             // Die reihenfolge wie die einzelnen Settings hier zugefügt werden ist entscheidend 
             // für die Darstellung im ControlCenter
-            GlobalSettings.resourceId = "GlobalSettings";
+            GlobalSettings.resourceIdInternal = "GlobalSettings";
 
             // die Sprache muss als erstes stehen, da einige der folgenden properties schon auf die Stringtable
             // zurückgreifen und dazu die activelanguage gesetzt sein muss
@@ -384,14 +382,14 @@ namespace CADability
             else
             {
                 Settings s = GlobalSettings.GetSubSetting("Formatting");
-                s.resourceId = "Setting.Formatting";
+                s.resourceIdInternal = "Setting.Formatting";
             }
             if (!GlobalSettings.ContainsSetting("Formatting.Angle"))
             {
                 Settings FormattingSetting = GlobalSettings.GetSubSetting("Formatting");
                 Settings Angle = new Settings();
                 Angle.myName = "Angle";
-                Angle.resourceId = "Setting.Formatting.Angle";
+                Angle.resourceIdInternal = "Setting.Formatting.Angle";
                 MultipleChoiceSetting mcang = new MultipleChoiceSetting("Setting.Formatting.Angle.Mode", "Mode");
                 mcang.CurrentSelection = 0; // |Grad (dezimal)|Grad (Minuten)|Grad (Minuten,Sekunden)|Bogenmaß
                 Angle.AddSetting("Mode", mcang);
@@ -447,7 +445,7 @@ namespace CADability
             {
                 colorSettings = new Settings();
                 colorSettings.myName = "Colors";
-                colorSettings.resourceId = "Setting.Colors";
+                colorSettings.resourceIdInternal = "Setting.Colors";
                 GlobalSettings.AddSetting("Colors", colorSettings);
             }
             else
@@ -494,7 +492,7 @@ namespace CADability
             {
                 Settings SnapSetting = new Settings();
                 SnapSetting.myName = "Snap";
-                SnapSetting.resourceId = "Setting.Snap";
+                SnapSetting.resourceIdInternal = "Setting.Snap";
                 GlobalSettings.AddSetting("Snap", SnapSetting);
                 BooleanProperty Snap30 = new BooleanProperty("Snap.Snap30", "YesNo.Values", "Snap30");
                 Snap30.BooleanValue = false;
@@ -520,7 +518,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("Approximate"))
             {
                 Settings ApproximateSetting = new Settings();
-                ApproximateSetting.resourceId = "Approximate";
+                ApproximateSetting.resourceIdInternal = "Approximate";
                 GlobalSettings.AddSetting("Approximate", ApproximateSetting);
                 DoubleProperty prec = new DoubleProperty("Precision", "Approximate.Precision", 0.001, null);
                 ApproximateSetting.AddSetting("Precision", prec);
@@ -531,7 +529,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("Path"))
             {
                 Settings PathSetting = new Settings();
-                PathSetting.resourceId = "Path";
+                PathSetting.resourceIdInternal = "Path";
                 GlobalSettings.AddSetting("Path", PathSetting);
                 DoubleProperty gap = new DoubleProperty("MaxGap", "Path.MaxGap", 0.001, null);
                 PathSetting.AddSetting("MaxGap", gap);
@@ -545,7 +543,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("Ruler"))
             {
                 Settings RulerSetting = new Settings();
-                RulerSetting.resourceId = "Ruler";
+                RulerSetting.resourceIdInternal = "Ruler";
                 RulerSetting.myName = "Ruler";
                 GlobalSettings.AddSetting("Ruler", RulerSetting);
                 MultipleChoiceSetting mcs = new MultipleChoiceSetting("Ruler.Show", "Show");
@@ -555,7 +553,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("DxfDwg"))
             {
                 Settings DxfDwgSetting = new Settings();
-                DxfDwgSetting.resourceId = "DxfDwg";
+                DxfDwgSetting.resourceIdInternal = "DxfDwg";
                 DxfDwgSetting.myName = "DxfDwg";
                 GlobalSettings.AddSetting("DxfDwg", DxfDwgSetting);
                 MultipleChoiceSetting mcsFormat = new MultipleChoiceSetting("DxfDwg.Format", "Format");
@@ -589,7 +587,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("StepImport"))
             {
                 Settings StepImportSetting = new Settings();
-                StepImportSetting.resourceId = "StepImport";
+                StepImportSetting.resourceIdInternal = "StepImport";
                 StepImportSetting.myName = "StepImport";
                 GlobalSettings.AddSetting("StepImport", StepImportSetting);
                 BooleanProperty parallel = new BooleanProperty("StepImport.Parallel", "YesNo.Values", "Parallel");
@@ -616,7 +614,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("Grid"))
             {
                 Settings GridSetting = new Settings();
-                GridSetting.resourceId = "Grid";
+                GridSetting.resourceIdInternal = "Grid";
                 GridSetting.myName = "Grid";
                 GlobalSettings.AddSetting("Grid", GridSetting);
                 DoubleProperty dxProperty = new DoubleProperty("XDistance", "Grid.XDistance", 10.0, null);
@@ -635,7 +633,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("Font"))
             {
                 Settings FontSetting = new Settings();
-                FontSetting.resourceId = "Font";
+                FontSetting.resourceIdInternal = "Font";
                 FontSetting.myName = "Font";
                 GlobalSettings.AddSetting("Font", FontSetting);
                 MultipleChoiceSetting mcs = new MultipleChoiceSetting("Font.DisplayMode", "DisplayMode");
@@ -649,7 +647,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("Printing"))
             {
                 Settings PrintSetting = new Settings();
-                PrintSetting.resourceId = "Printing";
+                PrintSetting.resourceIdInternal = "Printing";
                 PrintSetting.myName = "Printing";
                 GlobalSettings.AddSetting("Printing", PrintSetting);
                 MultipleChoiceSetting mcs = new MultipleChoiceSetting("Printing.Mode", "PrintingMode");
@@ -688,7 +686,7 @@ namespace CADability
             if (!GlobalSettings.ContainsSetting("Experimental"))
             {
                 Settings ExperimentalSetting = new Settings();
-                ExperimentalSetting.resourceId = "Experimental";
+                ExperimentalSetting.resourceIdInternal = "Experimental";
                 ExperimentalSetting.myName = "Experimental";
                 GlobalSettings.AddSetting("Experimental", ExperimentalSetting);
             }
@@ -696,7 +694,7 @@ namespace CADability
             {
                 Settings ExperimentalSetting = GlobalSettings.GetSubSetting("Experimental");
                 BooleanProperty TestNewContextMenu = new BooleanProperty("Experimental.TestNewContextMenu", "YesNo.Values", "TestNewContextMenu");
-                TestNewContextMenu.BooleanValue = false;
+                TestNewContextMenu.BooleanValue = true;
                 ExperimentalSetting.AddSetting("TestNewContextMenu", TestNewContextMenu);
             }
         }
@@ -706,7 +704,7 @@ namespace CADability
             {
                 Settings res = new Settings();
                 res.myName = "Formatting";
-                res.resourceId = "Setting.Formatting";
+                res.resourceIdInternal = "Setting.Formatting";
                 MultipleChoiceSetting mcdim = new MultipleChoiceSetting("Setting.Formatting.Dimension", "Dimension");
                 mcdim.CurrentSelection = 2; // immer 2D | vorzugsweise 2D | immer 3D
                 res.AddSetting("Dimension", mcdim);
@@ -722,7 +720,7 @@ namespace CADability
                 // eingeschachtelt: Koordinaten
                 Settings coordSystem = new Settings();
                 coordSystem.myName = "Coordinate";
-                coordSystem.resourceId = "Setting.Formatting.Coordinate";
+                coordSystem.resourceIdInternal = "Setting.Formatting.Coordinate";
 
                 IntegerProperty coordnum = new IntegerProperty("Setting.Formatting.Coordinate.Digits", "Digits");
                 coordnum.IntegerValue = 1; // Nachkommastellen Übersicht
@@ -745,7 +743,7 @@ namespace CADability
                 // eingeschachtelt: Vektoren (Digits wie Koordinaten)
                 Settings vector = new Settings();
                 vector.myName = "Vector";
-                vector.resourceId = "Setting.Formatting.Vector";
+                vector.resourceIdInternal = "Setting.Formatting.Vector";
 
                 MultipleChoiceSetting vectormode = new MultipleChoiceSetting("Setting.Formatting.Vector.Mode", "Mode");
                 vectormode.CurrentSelection = 0; // als Winkel | polar | X-Y-Z-Werte
@@ -791,7 +789,7 @@ namespace CADability
             entries = new Hashtable();
             sortedEntries = new ArrayList();
             modified = false;
-            resourceId = ResourceID;
+            resourceIdInternal = ResourceID;
         }
 
         public void AddSetting(string Name, object Value)
@@ -933,35 +931,54 @@ namespace CADability
             }
             return null;
         }
-        public double GetDoubleValue(string Name, double DefaultValue)
+        public double GetDoubleValue(string name, double defaultValue)
         {
-            object o = GetValue(Name);
-            if (o is double) return (double)o;
-            if (o is DoubleProperty) return (o as DoubleProperty).DoubleValue;
-            else return DefaultValue;
+            object o = GetValue(name);
+            if (o is double d) 
+	            return d;
+            if (o is DoubleProperty property) 
+	            return property.GetDouble();
+
+            return defaultValue;
         }
-        public int GetIntValue(string Name, int DefaultValue)
+        public int GetIntValue(string name, int defaultValue)
         {
-            object o = GetValue(Name);
-            if (o is int) return (int)o;
-            if (o is double) return (int)(double)o;
-            if (o is IntegerProperty) return (int)(o as IntegerProperty);
-            if (o is MultipleChoiceSetting) return (o as MultipleChoiceSetting).CurrentSelection;
-            else return DefaultValue;
+            object o = GetValue(name);
+            switch (o)
+            {
+	            case int i:
+		            return i;
+	            case double d:
+		            return (int)d;
+	            case IntegerProperty property:
+		            return (int)property;
+	            case MultipleChoiceSetting setting:
+		            return setting.CurrentSelection;
+	            default:
+		            return defaultValue;
+            }
         }
-        public bool GetBoolValue(string Name, bool DefaultValue)
+        public bool GetBoolValue(string name, bool defaultValue)
         {
-            object o = GetValue(Name);
-            if (o is bool) return (bool)o;
-            if (o is BooleanProperty) return ((BooleanProperty)o).BooleanValue;
-            return DefaultValue;
+            object o = GetValue(name);
+            switch (o)
+            {
+	            case bool b:
+		            return b;
+	            case BooleanProperty property:
+		            return property.BooleanValue;
+	            default:
+		            return defaultValue;
+            }
         }
-        public string GetStringValue(string Name, string DefaultValue)
+        public string GetStringValue(string name, string defaultValue)
         {
-            object o = GetValue(Name);
-            if (o is StringProperty) return (o as StringProperty).GetString();
-            if (o != null) return o.ToString();
-            else return DefaultValue;
+            object o = GetValue(name);
+            if (o is StringProperty property) 
+	            return property.GetString();
+            if (o != null) 
+	            return o.ToString();
+            return defaultValue;
         }
         public string[] GetAllKeys()
         {
@@ -970,9 +987,9 @@ namespace CADability
             {
                 Pair p = sortedEntries[i] as Pair;
                 res.Add(p.Name + " (" + p.Value.ToString() + ")");
-                if (p.Value is Settings)
+                if (p.Value is Settings settings)
                 {
-                    string[] sub = (p.Value as Settings).GetAllKeys();
+                    string[] sub = settings.GetAllKeys();
                     for (int j = 0; j < sub.Length; j++)
                     {
                         res.Add(p.Name + "." + sub[j]);
@@ -981,15 +998,15 @@ namespace CADability
             }
             return res.ToArray();
         }
-        public void SetValue(string Name, object NewValue)
+        public void SetValue(string name, object newValue)
         {
-            SetValue(Name, NewValue, false);
-            OnSettingChanged(Name, NewValue);
+            SetValue(name, newValue, false);
+            OnSettingChanged(name, newValue);
         }
-        private void SetValue(string Name, object NewValue, bool notify)
+        private void SetValue(string name, object NewValue, bool notify)
         {
             // wenn der Name mit Punkten getrennt ist, so handelt es sich um SubSettings
-            string[] Parts = Name.Split(new Char[] { '.' }, 2); // beim 1. Punkt auftrennen
+            string[] Parts = name.Split(new Char[] { '.' }, 2); // beim 1. Punkt auftrennen
             if (Parts.Length == 2)
             {
                 Settings SubSettings = entries[Parts[0]] as Settings;
@@ -1002,40 +1019,44 @@ namespace CADability
                 if (NewValue == null)
                 {
                 }
-                else if (entries.ContainsKey(Name))
+                else if (entries.ContainsKey(name))
                 {
-                    if (NewValue.GetType() == entries[Name].GetType())
+                    if (NewValue.GetType() == entries[name].GetType())
                     {
-                        entries[Name] = NewValue; // damit sind die primitiven Typen abgedeckt
+                        entries[name] = NewValue; // damit sind die primitiven Typen abgedeckt
                     }
                     else
                     {	// der Key existiert, aber hat einen anderen Typ. Das sind die Fälle
                         // in denen ein IShowProperty Typ existiert. Wenn der cast von NewValue
                         // nicht klappt, dann gibt es halt eine exception, aber das ist explizit
                         // so gewollt
-                        if (entries[Name].GetType() == typeof(BooleanProperty))
+                        if (entries[name].GetType() == typeof(BooleanProperty))
                         {
-                            ((BooleanProperty)(entries[Name])).BooleanValue = (bool)NewValue;
+                            ((BooleanProperty)(entries[name])).BooleanValue = (bool)NewValue;
                         }
-                        else if (entries[Name].GetType() == typeof(IntegerProperty) && NewValue is int)
+                        else if (entries[name].GetType() == typeof(IntegerProperty) && NewValue is int value)
                         {
-                            ((IntegerProperty)(entries[Name])).SetInt((int)NewValue);
+                            ((IntegerProperty)(entries[name])).SetInt(value);
                         }
-                        else if (entries[Name].GetType() == typeof(ColorSetting))
+                        else if (entries[name].GetType() == typeof(DoubleProperty) && NewValue is double newValue)
                         {
-                            ((ColorSetting)(entries[Name])).Color = (Color)NewValue;
+                            ((DoubleProperty)(entries[name])).SetDouble(newValue);
                         }
-                        else if (entries[Name].GetType() == typeof(MultipleChoiceSetting))
+                        else if (entries[name].GetType() == typeof(ColorSetting))
                         {
-                            ((MultipleChoiceSetting)(entries[Name])).SetSelection((int)NewValue);
+                            ((ColorSetting)(entries[name])).Color = (Color)NewValue;
                         }
-                        else if (entries[Name].GetType() == typeof(bool) && NewValue is BooleanProperty)
+                        else if (entries[name].GetType() == typeof(MultipleChoiceSetting))
                         {
-                            entries[Name] = NewValue;
+                            ((MultipleChoiceSetting)(entries[name])).SetSelection((int)NewValue);
                         }
-                        else if (entries[Name].GetType() == typeof(double) && NewValue is int)
+                        else if (entries[name].GetType() == typeof(bool) && NewValue is BooleanProperty)
+                        {
+                            entries[name] = NewValue;
+                        }
+                        else if (entries[name].GetType() == typeof(double) && NewValue is int)
                         {   // maybe was read as a double from global settings
-                            entries[Name] = NewValue;
+                            entries[name] = NewValue;
                         }
                         // TODO: andere PropertyTypen implementieren
                         else
@@ -1047,9 +1068,9 @@ namespace CADability
                     for (int i = 0; i < sortedEntries.Count; ++i)
                     {
                         Pair p = sortedEntries[i] as Pair;
-                        if (p.Name == Name)
+                        if (p.Name == name)
                         {
-                            p.Value = entries[Name];
+                            p.Value = entries[name];
                             break;
                         }
                     }
@@ -1057,7 +1078,7 @@ namespace CADability
                 }
                 else
                 {
-                    this.AddSetting(Name, NewValue);
+                    this.AddSetting(name, NewValue);
                 }
             }
             else
@@ -1087,16 +1108,18 @@ namespace CADability
             if (TheValue.GetType() == typeof(MultipleChoiceSetting)) return (TheValue as MultipleChoiceSetting).CurrentSelection;
             else return (int)TheValue; // auf die Gefahr hin, dass der cast nicht geht
         }
-        public static double GetDoubleValue(object TheValue)
+        public static double GetDoubleValue(object theValue)
         {
-            if (TheValue is double) return (double)TheValue;
-            if (TheValue is DoubleProperty) return (TheValue as DoubleProperty).DoubleValue;
-            return (double)TheValue;
+            if (theValue is double value) 
+	            return value;
+            if (theValue is DoubleProperty property) 
+	            return property.GetDouble();
+            return (double)theValue;
         }
         public Settings GetSubSetting(string Name)
         {
             object o = GetValue(Name);
-            if (o is Settings) return o as Settings;
+            if (o is Settings settings) return settings;
             return null;
         }
         public bool Modified
@@ -1168,14 +1191,14 @@ namespace CADability
                     ArrayList al = new ArrayList();
                     foreach (Pair p in sortedEntries)
                     {
-                        if (p.Value is IShowProperty)
+                        if (p.Value is IShowProperty value)
                         {
-                            if (p.Value is Settings)
+                            if (value is Settings settings)
                             {
-                                if ((p.Value as Settings).resourceId == null) continue;
-                                if ((p.Value as Settings).resourceId.Length == 0) continue;
+                                if (settings.resourceIdInternal == null) continue;
+                                if (settings.resourceIdInternal.Length == 0) continue;
                             }
-                            al.Add(p.Value as IShowProperty);
+                            al.Add(value);
                         }
                     }
                     ShowProperties = (IShowProperty[])al.ToArray(typeof(IShowProperty));
@@ -1256,11 +1279,11 @@ namespace CADability
             }
             try
             {
-                resourceId = (string)info.GetValue("ResourceId", typeof(string));
+                resourceIdInternal = (string)info.GetValue("ResourceId", typeof(string));
             }
             catch (SerializationException)
             {	// resourceId sollte hier unverändert sein
-                resourceId = "";
+                resourceIdInternal = "";
             }
             try
             {
@@ -1279,14 +1302,14 @@ namespace CADability
         public void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("SortedEntries", sortedEntries, sortedEntries.GetType());
-            info.AddValue("ResourceId", resourceId, typeof(string));
+            info.AddValue("ResourceId", resourceIdInternal, typeof(string));
             info.AddValue("Name", myName, typeof(string));
             modified = false;
         }
         public virtual void GetObjectData(IJsonWriteData data)
         {
             data.AddProperty("SortedEntries", sortedEntries);
-            data.AddProperty("ResourceId", resourceId);
+            data.AddProperty("ResourceId", resourceIdInternal);
             data.AddProperty("Name", myName);
             modified = false;
         }
@@ -1294,7 +1317,7 @@ namespace CADability
         public virtual void SetObjectData(IJsonReadData data)
         {
             sortedEntries = data.GetProperty<ArrayList>("SortedEntries");
-            resourceId = data.GetProperty<string>("ResourceId");
+            resourceIdInternal = data.GetProperty<string>("ResourceId");
             myName = data.GetProperty<string>("Name");
             data.RegisterForSerializationDoneCallback(this);
         }
@@ -1370,9 +1393,9 @@ namespace CADability
                 if (myName != null) SettingChangedEvent(myName + "." + Name, NewValue);
                 else SettingChangedEvent(Name, NewValue);
             }
-            if (myName == null && Name == "Solid.OctTreeAlsoCheckInside" && NewValue is bool)
+            if (myName == null && Name == "Solid.OctTreeAlsoCheckInside" && NewValue is bool value)
             {
-                Solid.octTreeAlsoCheckInside = (bool)NewValue;
+                Solid.octTreeAlsoCheckInside = value;
             }
             modified = true;
         }
@@ -1406,10 +1429,10 @@ namespace CADability
             int i = 0;
             foreach (DictionaryEntry list in entries)
             {
-                if (list.Value is IAttributeList)
+                if (list.Value is IAttributeList value)
                 {
                     if (i == keyIndex)
-                        return list.Value as IAttributeList;
+                        return value;
                     i++;
                 }
             }

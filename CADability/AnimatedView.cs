@@ -55,10 +55,10 @@ namespace CADability
         private string name;
         private Color? backgroundColor;
         // für andere Actionen
-        public event PaintView PaintDrawingEvent;
+        //public event PaintView PaintDrawingEvent;
         public event PaintView PaintSelectEvent;
         public event PaintView PaintActiveEvent;
-        public event PaintView PaintBackgroundEvent;
+        //public event PaintView PaintBackgroundEvent;
         // Zoom und Scroll
         private Point lastPanPosition;
         private GeoPoint fixPoint;
@@ -77,7 +77,6 @@ namespace CADability
         // Animation läuft
         private bool isRunning;
         private bool isPaused;
-        private int startTickCount;
         ISchedule schedule;
         double timeBase; // basis für die Zeitbestimmung, so dass time = (tc - timeBase) / 1000.0 * speed;
         double startTime;
@@ -154,7 +153,7 @@ namespace CADability
             dragWidth = Frame.GetIntSetting("Select.DragWidth", 5);
             projection = new Projection(Projection.StandardProjection.Isometric);
             highlightWidth = 0;
-            base.resourceId = "AnimatedView";
+            base.resourceIdInternal = "AnimatedView";
         }
         /// <summary>
         /// Creates a new AnimatedView object. In oder to display this view on the screen you need to add this view to a
@@ -618,24 +617,24 @@ namespace CADability
         //{
 
         //}
-        void IView.SetPaintHandler(PaintBuffer.DrawingAspect aspect, PaintView PaintHandler)
+        void IView.SetPaintHandler(PaintBuffer.DrawingAspect aspect, PaintView paintHandler)
         {
             switch (aspect)
             {
-                case PaintBuffer.DrawingAspect.Background: PaintBackgroundEvent += PaintHandler; break;
-                case PaintBuffer.DrawingAspect.Drawing: PaintDrawingEvent += PaintHandler; break;
-                case PaintBuffer.DrawingAspect.Select: PaintSelectEvent += PaintHandler; break;
-                case PaintBuffer.DrawingAspect.Active: PaintActiveEvent += PaintHandler; break;
+                //case PaintBuffer.DrawingAspect.Background: PaintBackgroundEvent += paintHandler; break;
+                //case PaintBuffer.DrawingAspect.Drawing: PaintDrawingEvent += paintHandler; break;
+                case PaintBuffer.DrawingAspect.Select: PaintSelectEvent += paintHandler; break;
+                case PaintBuffer.DrawingAspect.Active: PaintActiveEvent += paintHandler; break;
             }
         }
-        void IView.RemovePaintHandler(PaintBuffer.DrawingAspect aspect, PaintView PaintHandler)
+        void IView.RemovePaintHandler(PaintBuffer.DrawingAspect aspect, PaintView paintHandler)
         {
             switch (aspect)
             {
-                case PaintBuffer.DrawingAspect.Background: PaintBackgroundEvent -= PaintHandler; break;
-                case PaintBuffer.DrawingAspect.Drawing: PaintDrawingEvent -= PaintHandler; break;
-                case PaintBuffer.DrawingAspect.Select: PaintSelectEvent -= PaintHandler; break;
-                case PaintBuffer.DrawingAspect.Active: PaintActiveEvent -= PaintHandler; break;
+                //case PaintBuffer.DrawingAspect.Background: PaintBackgroundEvent -= paintHandler; break;
+                //case PaintBuffer.DrawingAspect.Drawing: PaintDrawingEvent -= paintHandler; break;
+                case PaintBuffer.DrawingAspect.Select: PaintSelectEvent -= paintHandler; break;
+                case PaintBuffer.DrawingAspect.Active: PaintActiveEvent -= paintHandler; break;
             }
         }
         Rectangle IView.DisplayRectangle
@@ -727,7 +726,12 @@ namespace CADability
                 return SnapPointFinder.DidSnapModes.DidNotSnap;
             }
         }
-        public event CADability.ScrollPositionChanged ScrollPositionChangedEvent;
+
+#pragma warning disable 67 // Suppress "event is never used" warning
+		//TODO: Use this event e.g. in RecalcScrollPosition() like other views did
+		public event CADability.ScrollPositionChanged ScrollPositionChangedEvent;
+#pragma warning restore 67
+
         private void Scroll(double dx, double dy)
         {
             projection.MovePlacement(dx, dy);

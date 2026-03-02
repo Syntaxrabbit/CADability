@@ -172,7 +172,7 @@ namespace CADability
             public connection first;
             public connection second;
             public double saved;
-            public int hashCode;
+            //public int hashCode;
             public crossing(connection first, connection second)
             {
                 this.first = first;
@@ -1117,11 +1117,12 @@ namespace CADability
         }
 
         private void Reverse(vertex v2, bool withConnections)
-        {   // das ginge auch ohne die Liste!!!
-            if (!mayReverse(v2))
-            {
-                int dbg = 0;
-            }
+        {   
+            // das ginge auch ohne die Liste!!!
+            //if (!mayReverse(v2))
+            //{
+            //    int dbg = 0;
+            //}
             List<vertex> path = new List<vertex>();
             for (vertex v = v2.previous; v != null; v = v.previous)
             {

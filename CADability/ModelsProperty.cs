@@ -10,7 +10,7 @@
         public ModelsProperty(Project project)
         {
             this.project = project;
-            base.resourceId = "Models";
+            base.resourceIdInternal = "Models";
         }
         /// <summary>
         /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
@@ -78,7 +78,7 @@
                 return project;
             }
         }
-        public void Refresh()
+        public override void Refresh()
         {
             subEntries = null;
             if (propertyTreeView != null)

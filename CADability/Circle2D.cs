@@ -213,6 +213,17 @@ namespace CADability.Curve2D
             center.x += dx;
             center.y += dy;
         }
+        public override ICurve2D GetModified(ModOp2D m)
+        {
+            if (m.IsIsogonal)
+            {
+                return new Circle2D(m * Center, m.Factor * Radius);
+            }
+            else
+            {
+                return new Ellipse2D(m * Center, m * Radius * GeoVector2D.XAxis, m * Radius * GeoVector2D.YAxis);
+            }
+        }
         /// <summary>
         /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.TangentPoints (GeoPoint2D, GeoPoint2D)"/>
         /// </summary>
@@ -298,7 +309,7 @@ namespace CADability.Curve2D
         /// <returns></returns>
         public override bool HitTest(ref BoundingRect Rect, bool IncludeControlPoints)
         {
-            ClipRect clr = new ClipRect(ref Rect);
+            ClipRect clr = new ClipRect(Rect);
             if (clr.ArcHitTest(center, radius, 0, new GeoPoint2D(center.x + radius, center.y), new GeoPoint2D(center.x, center.y + radius))) return true;
             if (clr.ArcHitTest(center, radius, 1, new GeoPoint2D(center.x, center.y + radius), new GeoPoint2D(center.x - radius, center.y))) return true;
             if (clr.ArcHitTest(center, radius, 2, new GeoPoint2D(center.x - radius, center.y), new GeoPoint2D(center.x, center.y - radius))) return true;
@@ -597,7 +608,7 @@ namespace CADability.Curve2D
         /// </summary>
         /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
         /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
-        public virtual void GetObjectData(SerializationInfo info, StreamingContext context)
+        public override void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("Center", center);
             info.AddValue("Radius", radius);
