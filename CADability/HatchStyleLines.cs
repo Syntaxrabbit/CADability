@@ -36,6 +36,11 @@ namespace CADability.Attribute
             linePattern = pr.LinePatternList.Current;
             colorDef = pr.ColorList.Current;
         }
+        /// <summary>
+        /// Creates a line hatch style with all values zero: no line distance, angle 0, a single set of lines and no
+        /// colour, line width or line pattern. Set at least <see cref="LineDistance"/> and <see cref="LineAngle"/> before
+        /// the style is used; a hatch style created from the control center gets sensible defaults instead.
+        /// </summary>
         public HatchStyleLines()
         {
             // 
@@ -58,23 +63,39 @@ namespace CADability.Attribute
             if (shape == null) return res;
             if (marginOffset != 0.0)
             {
+                shape = shape.Clone(); // the shape belongs to the hatch and must not be approximated
                 shape.Approximate(false, Settings.GlobalSettings.GetDoubleValue("Approximate.Precision", 0.01));
                 shape = shape.Shrink(marginOffset);
+            }
+            // Without a positive line distance there are no lines to draw: a distance of 0 (also while "0.5" is being
+            // typed) gave nothing before, a negative one never left the loop below.
+            if (!(lineDistance > 0.0)) return res;
+            // A line distance that is tiny compared to the shape would produce lines until the memory is used up, and
+            // one that is lost in the coordinates would not advance at all: such a hatch is not drawn. Counted are
+            // the lines of all directions together, before any of them is made.
+            BoundingRect shapeExtent = shape.GetExtent();
+            double lines = 0.0;
+            for (int i = 0; i < Math.Max(1, number); ++i)
+            {
+                BoundingRect ext = shapeExtent;
+                ext.Modify(ModOp2D.Rotate(new SweepAngle(-(lineAngle.Radian + i * (double)offset))));
+                lines += Math.Max(1.0, (ext.Top - ext.Bottom) / lineDistance);
+                if (lines > MaxLines) return res;
             }
             for (int i = 0; i < Math.Max(1, number); ++i)
             {
                 double a = lineAngle.Radian + i * (double)offset;
                 ModOp2D m = ModOp2D.Rotate(new SweepAngle(-a));
                 BoundingRect ext = shape.GetExtent();
-                ext.Modify(m); // ext ist jetzt waagrecht, u.U. zu groß, was aber egal ist
-                m = ModOp2D.Rotate(new SweepAngle(a)); // die umgekehrte ModOp
+                ext.Modify(m); // ext is horizontal now, maybe too large, which does not matter
+                m = ModOp2D.Rotate(new SweepAngle(a)); // the inverse ModOp
                 int alt = 0;
-                // eine Linie soll durch die Mitte gehen
+                // one line is to pass through the center
                 double c = (ext.Bottom + ext.Top) / 2.0;
                 double num = Math.Ceiling((c - ext.Bottom) / lineDistance);
-                ext.Bottom = c - num * lineDistance; // das untere Ende sowei nach unten verschoben, dass eine Linie durch die mitte geht
-                // das ist wichtig, weil sonst manche Schraffuren nicht zu picken sind, da keine Linie darin erscheint
-                // da eine Schraffur meist nur aus einem SimpleShape besteht, gibt es immer eine Linie durch die Mitte
+                ext.Bottom = c - num * lineDistance; // the lower end is moved down so far that a line passes through the center
+                // this matters, because otherwise some hatches cannot be picked, as no line appears in them:
+                // a hatch mostly consists of a single SimpleShape, so there is always a line through the center
                 for (double y = ext.Bottom; y < ext.Top; y += lineDistance)
                 {
                     GeoPoint2D startPoint = m * new GeoPoint2D(ext.Left, y);
@@ -95,10 +116,12 @@ namespace CADability.Attribute
             }
             return res;
         }
-        public override IShowProperty GetShowProperty()
+        /// <inheritdoc/>
+        public override IPropertyEntry GetPropertyEntry()
         {
             return null;
         }
+        /// <inheritdoc/>
         public override HatchStyle Clone()
         {
             HatchStyleLines res = new HatchStyleLines();
@@ -138,6 +161,11 @@ namespace CADability.Attribute
             get { return marginOffset; }
             set { marginOffset = value; }
         }
+        /// <summary>
+        /// The number of sets of parallel lines that are generated. The first set runs at <see cref="LineAngle"/>, each
+        /// further set is turned by <see cref="Offset"/> against the previous one, so 2 with an offset of 90° gives a
+        /// cross hatch. Values below 1 are treated as 1.
+        /// </summary>
         public int Number
         {
             get
@@ -149,6 +177,10 @@ namespace CADability.Attribute
                 number = value;
             }
         }
+        /// <summary>
+        /// The angle between two consecutive sets of lines, only relevant when <see cref="Number"/> is greater than 1.
+        /// The i-th set runs at <see cref="LineAngle"/> plus i times this angle.
+        /// </summary>
         public SweepAngle Offset
         {
             get
@@ -160,6 +192,10 @@ namespace CADability.Attribute
                 offset = value;
             }
         }
+        /// <summary>
+        /// The same value as <see cref="Offset"/> typed as an <see cref="Angle"/>, so that the control center can edit it
+        /// with an <see cref="AngleProperty"/>, which finds the property by its name via reflection. Internal use.
+        /// </summary>
         protected Angle AOffset // we need AOffset to be able to manipulate Offset as an AngleProperty
         {
             get
@@ -171,6 +207,10 @@ namespace CADability.Attribute
                 offset = value;
             }
         }
+        /// <summary>
+        /// When true, every second line is reversed so that consecutive lines run in opposite directions (a zigzag).
+        /// This makes no difference to the display, but matters when the lines are used as tool paths.
+        /// </summary>
         public bool Alternate
         {
             get
@@ -224,11 +264,8 @@ namespace CADability.Attribute
                 colorDef = value;
             }
         }
-        #region IShowProperty Members
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
+        #region IPropertyEntry Members
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -237,7 +274,7 @@ namespace CADability.Attribute
                     return subItems;
 
                 subItems = new IPropertyEntry[9];
-                AngleProperty ap = new AngleProperty(base.propertyPage.GetFrame(),"HatchStyleLines.Angle");
+                AngleProperty ap = new AngleProperty(base.propertyPage.Frame,"HatchStyleLines.Angle");
                 ap.OnGetValue = () => lineAngle;
                 ap.OnSetValue = (a) =>
                 {
@@ -249,7 +286,7 @@ namespace CADability.Attribute
                 ap.ShowMouseButton = false;
                 ap.AngleChanged();
                 subItems[0] = ap;
-                LengthProperty lp = new LengthProperty(base.propertyPage.GetFrame(), "HatchStyleLines.Distance");
+                LengthProperty lp = new LengthProperty(base.propertyPage.Frame, "HatchStyleLines.Distance");
                 lp.OnGetValue = () => lineDistance;
                 lp.OnSetValue = (l) =>
                 {
@@ -260,7 +297,7 @@ namespace CADability.Attribute
                 lp.LengthChanged();
                 lp.ShowMouseButton = false;
                 subItems[1] = lp;
-                LengthProperty mp = new LengthProperty(base.propertyPage.GetFrame(), "HatchStyleLines.MarginOffset");
+                LengthProperty mp = new LengthProperty(base.propertyPage.Frame, "HatchStyleLines.MarginOffset");
                 mp.OnGetValue = () => marginOffset;
                 mp.OnSetValue = (l) =>
                 {
@@ -274,12 +311,12 @@ namespace CADability.Attribute
                 subItems[2] = mp;
                 IntegerProperty on = new IntegerProperty(this, "Number", "HatchStyleLines.OffsetNumber");
                 subItems[3] = on;
-                AngleProperty of = new AngleProperty(this, "AOffset", "HatchStyleLines.Offset", base.propertyPage.GetFrame(), false);
+                AngleProperty of = new AngleProperty(this, "AOffset", "HatchStyleLines.Offset", base.propertyPage.Frame);
                 subItems[4] = of;
                 BooleanProperty al = new BooleanProperty(this, "Alternate", "HatchStyleLines.Alternate");
                 subItems[5] = al;
 
-                Project pr = base.propertyPage.GetFrame().Project;
+                Project pr = base.propertyPage.Frame.Project;
                 LineWidthSelectionProperty lws = new LineWidthSelectionProperty("HatchStyleLines.LineWidth", pr.LineWidthList, this.lineWidth);
                 lws.LineWidthChangedEvent += OnLineWidthChanged;
                 subItems[6] = lws;
@@ -294,9 +331,9 @@ namespace CADability.Attribute
             }
         }
         /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.Removed"/>
+        /// Overrides <see cref="PropertyEntryImpl.Removed(IPropertyPage)"/>
         /// </summary>
-        /// <param name="propertyPage">the IPropertyTreeView from which it was removed</param>
+        /// <param name="pp">the <see cref="IPropertyPage"/> from which it was removed</param>
         public override void Removed(IPropertyPage pp)
         {
             subItems = null;
@@ -374,10 +411,11 @@ namespace CADability.Attribute
             }
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public new void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             base.GetObjectData(info, context);

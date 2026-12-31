@@ -1,0 +1,55 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- allow running the tests when only a newer .NET runtime is installed -->
+    <RollForward>Major</RollForward>
+    <Platforms>AnyCPU;x64</Platforms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Remove="Files\**\*.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- the font of the text tests, see TestFonts.cs -->
+    <Content Include="..\CADability.Tests\Files\Fonts\LiberationSans-Regular.ttf" Link="Files\Fonts\LiberationSans-Regular.ttf">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- the same drawing as R14 and 2000, see DwgR14DimensionStyleTest.cs -->
+    <Content Include="..\..\external\ACadSharp\samples\sample_AC1014.dwg" Link="Files\ACadSharp\sample_AC1014.dwg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\..\external\ACadSharp\samples\sample_AC1015.dwg" Link="Files\ACadSharp\sample_AC1015.dwg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <!-- a sample drawing of ACadSharp with an ACAD_TABLE that has block cells, see TableCellImportTest.cs -->
+    <Content Include="..\..\external\ACadSharp\samples\sample_AC1018.dwg" Link="Files\ACadSharp\sample_AC1018.dwg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Files\**\*.*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.1.0" />
+    <PackageReference Include="MSTest.TestAdapter" Version="2.2.8" />
+    <PackageReference Include="MSTest.TestFramework" Version="2.2.8" />
+    <PackageReference Include="coverlet.collector" Version="3.1.2" />
+    <PackageReference Include="JunitXml.TestLogger" Version="3.0.114" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\CADability\CADability.csproj" />
+    <!-- direct reference because tests read exported files with ACadSharp; does not flow from
+         CADability (PrivateAssets="all" there) -->
+    <ProjectReference Include="..\..\external\ACadSharp\src\ACadSharp\ACadSharp.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -8,7 +8,10 @@ namespace CADability.Actions
 
 {
     /// <summary>
-    /// 
+    /// Construction of a circular arc from its centre, its start point and its end point. The radius is the distance from the
+    /// centre to the start point, the end point only determines the end angle; a boolean input selects the direction
+    /// (counterclockwise or clockwise). The radius is shown as a read-only value. The arc lies in the active drawing plane.
+    /// Menu id: "Constr.Arc.CenterCenterStartEnd".
     /// </summary>
     internal class ConstrArcCenterStartEnd : ConstructAction
     {
@@ -132,17 +135,6 @@ namespace CADability.Actions
         {
             return arc.MajorRadius;
         }
-        /*
-                private GeoVector StartDir()
-                {
-                    return (arc.StartPoint-arc.Center);
-                }
-
-                private GeoVector EndDir()
-                {
-                    return (arc.EndPoint-arc.Center);
-                }
-        */
 
 
         protected override bool FindTangentialPoint(MouseEventArgs e, IView vw, out GeoPoint found)
@@ -207,6 +199,8 @@ namespace CADability.Actions
             arcCenterInput = new GeoPointInput("Constr.Arc.Center");
             arcCenterInput.DefaultGeoPoint = ConstrDefaults.DefaultArcCenter;
             arcCenterInput.SetGeoPointEvent += new ConstructAction.GeoPointInput.SetGeoPointDelegate(Center);
+            arcCenterInput.canOverrideDrawingPlane = true;
+
             arcStartPointInput = new GeoPointInput("Constr.Arc.StartPoint");
             arcStartPointInput.SetGeoPointEvent += new ConstructAction.GeoPointInput.SetGeoPointDelegate(StartPoint);
             arcEndPointInput = new GeoPointInput("Constr.Arc.EndPoint");
@@ -219,18 +213,6 @@ namespace CADability.Actions
             arcRadius.GetLengthEvent += new ConstructAction.LengthInput.GetLengthDelegate(ArcRadius);
             arcRadius.Optional = true;
             arcRadius.ReadOnly = true;
-            /*
-                        GeoVectorInput startDir = new GeoVectorInput("Constr.Arc.CenterRadius.StartAngle");
-                        startDir.Optional = true;
-                        startDir.ReadOnly = true;
-                        startDir.OnGetGeoVector +=new Condor.Actions.ConstructAction.GeoVectorInput.GetGeoVector(StartDir);
-
-                        GeoVectorInput endDir = new GeoVectorInput("Constr.Arc.CenterRadius.EndAngle");
-                        endDir.Optional = true;
-                        endDir.ReadOnly = true;
-                        endDir.OnGetGeoVector +=new Condor.Actions.ConstructAction.GeoVectorInput.GetGeoVector(EndDir);
-                        base.SetInput(arcCenterInput,arcStartPointInput,arcEndPointInput,dirInput,arcRadius,startDir,endDir);			
-            */
             base.SetInput(arcCenterInput, arcStartPointInput, arcEndPointInput, dirInput, arcRadius);
             base.ShowAttributes = true;
 

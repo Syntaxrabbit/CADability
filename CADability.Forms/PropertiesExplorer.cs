@@ -1,5 +1,6 @@
 ﻿using CADability.UserInterface;
 using System;
+using System.ComponentModel;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -12,8 +13,10 @@ namespace CADability.Forms
     {
         private List<PropertyPage> tabPages; // the TabPages with titleId and iconId
         TabControl tabControl; // the TabControl containing the tab pages
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public IFrame Frame { get; set; }
         HashSet<string> entriesToHide;
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public ImageList ImageList { set { tabControl.ImageList = value; } }
         public PropertiesExplorer()
         {
@@ -174,7 +177,6 @@ namespace CADability.Forms
 
         #region textBox
         TextBox textBox; // there is only one TextBox for editing labels or values. It is normally hidden and moved, filled and activated when needed
-        bool endEidtCalled;
         private ErrorProvider errorProvider = new ErrorProvider();
         public void ShowTextBox(Rectangle screenLocation, string initialText, IPropertyEntry sender, Point screenClickPos)
         {

@@ -1,18 +1,40 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net6.0-windows</TargetFramework>
+    <!-- On Windows the tests also render geometry with CADability.Forms (OpenGL, WinForms) and
+         compare the result against reference bitmaps. The Windows Desktop runtime does not exist
+         on Linux/macOS, so there the project targets plain net10.0 and the rendering checks are
+         compiled out (they are guarded by the WINDOWS symbol that the -windows TFM defines). -->
+    <TargetFramework Condition="'$(OS)' == 'Windows_NT'">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(OS)' != 'Windows_NT'">net10.0</TargetFramework>
+    <UseWindowsForms Condition="'$(OS)' == 'Windows_NT'">true</UseWindowsForms>
+    <!-- allow running the tests when only a newer .NET runtime is installed -->
+    <RollForward>Major</RollForward>
     <ImplicitUsings>enable</ImplicitUsings>
     <!--<Nullable>enable</Nullable>-->
-    <UseWindowsForms>true</UseWindowsForms>
+    <!-- the annotations of the tests taken over from ShapeIt (string?, Solid?) are allowed, without the nullable warnings (CS8632) -->
+    <Nullable>annotations</Nullable>
 
     <IsPackable>false</IsPackable>
 
     <Platforms>AnyCPU;x64</Platforms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- signed with the CADability key, so that the InternalsVisibleTo("CADability.Tests") of CADability applies -->
+    <SignAssembly>true</SignAssembly>
+    <AssemblyOriginatorKeyFile>..\..\CADability\CADabilityKey.snk</AssemblyOriginatorKeyFile>
   </PropertyGroup>
 
   <ItemGroup>
     <None Remove="Files\**\*.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- These tests target Face.GetSimpleTriangulationCDT / ...RecursiveSplit and
+         TriangulationDebugCounters, which only exist in the CDTriangulation prototype
+         worktree, not (yet) in this tree. Re-include them once that work is merged. -->
+    <Compile Remove="CDTriangulationTests.cs" />
+    <Compile Remove="RecursiveSplitDiagnosticTests.cs" />
+    <Compile Remove="TriangulationQualityTests.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -22,16 +44,21 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.1.0" />
-    <PackageReference Include="MSTest.TestAdapter" Version="2.2.8" />
-    <PackageReference Include="MSTest.TestFramework" Version="2.2.8" />
-    <PackageReference Include="coverlet.collector" Version="3.1.2" />
-    <PackageReference Include="JunitXml.TestLogger" Version="3.0.114" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="MSTest.TestAdapter" Version="3.6.3" />
+    <PackageReference Include="MSTest.TestFramework" Version="3.6.3" />
+    <PackageReference Include="coverlet.collector" Version="6.0.2" />
+    <PackageReference Include="JunitXml.TestLogger" Version="3.0.124" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\CADability.Forms\CADability.Forms.csproj" />
+    <ProjectReference Include="..\..\CADability.Forms\CADability.Forms.csproj" Condition="'$(OS)' == 'Windows_NT'" />
     <ProjectReference Include="..\..\CADability\CADability.csproj" />
+    <ProjectReference Include="..\..\CADability.LegacyBinary\CADability.LegacyBinary.csproj" />
+    <ProjectReference Include="..\..\CADability.Printing.Gdi\CADability.Printing.Gdi.csproj" />
+    <!-- direct reference because tests use ACadSharp types; does not flow from
+         CADability (PrivateAssets="all" there) -->
+    <ProjectReference Include="..\..\external\ACadSharp\src\ACadSharp\ACadSharp.csproj" />
   </ItemGroup>
 
 </Project>

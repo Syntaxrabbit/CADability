@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -7,6 +8,10 @@ using System.Xml;
 
 namespace CADability.UserInterface
 {
+    /// <summary>
+    /// The amount of information requested for a tooltip or info text (e.g. <see cref="CADability.IHotSpot.GetInfoText"/>): NoInfo
+    /// (none), SimpleInfo (a short label) or DetailedInfo (label plus details, e.g. coordinates).
+    /// </summary>
     public enum InfoLevelMode { NoInfo, SimpleInfo, DetailedInfo };
 
     /// <summary>
@@ -14,7 +19,7 @@ namespace CADability.UserInterface
     /// string IDs. All language dependent user interface texts are processed here.
     /// CADability contains an XML file as a primary string resource, containing all user 
     /// interface texts in German and English language.
-    /// You can Add more strings and more languages by calling <see cref="AddStrings"/>,
+    /// You can Add more strings and more languages by calling <see cref="AddStrings(XmlDocument)"/>,
     /// or by simply providing an XML file named "CADability.StringTable.xxx.xml" (where xxx
     /// stands for any language or application specific abbreviation) in the directory where
     /// CADability.dll is located.
@@ -32,7 +37,42 @@ namespace CADability.UserInterface
         private static string activeLanguage;
         private static string defaultLanguage;
 #if DEBUG
-        private static HashSet<string> notifiedMissingString = new HashSet<string>();
+        // The ids GetString was asked for without finding a text, with the order in which they were first asked for.
+        // Debug builds only; several threads may ask at the same time (the tests run in parallel).
+        private static readonly ConcurrentDictionary<string, int> missingStrings = new ConcurrentDictionary<string, int>();
+        private static int missingStringCount;
+        /// <summary>
+        /// The string ids that were asked for but are in no string table, in the order in which they were first asked
+        /// for (Debug builds only). Each id is also reported once with <see cref="System.Diagnostics.Debug.WriteLine(string)"/>.
+        /// </summary>
+        internal static string[] MissingStringIds
+        {
+            get
+            {
+                KeyValuePair<string, int>[] entries = missingStrings.ToArray();
+                Array.Sort(entries, (a, b) => a.Value.CompareTo(b.Value));
+                return Array.ConvertAll(entries, e => e.Key);
+            }
+        }
+        /// <summary>
+        /// The missing string ids (see <see cref="MissingStringIds"/>) as entries to paste into a string table file and
+        /// to fill in (Debug builds only).
+        /// </summary>
+        internal static string MissingStringsTemplate
+        {
+            get
+            {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder();
+                foreach (string id in MissingStringIds)
+                {
+                    sb.Append("\t<data name=\"").Append(System.Security.SecurityElement.Escape(id)).AppendLine("\">");
+                    sb.AppendLine("\t\t<label>???</label>");
+                    sb.AppendLine("\t\t<info>???</info>");
+                    sb.AppendLine("\t</data>");
+                }
+                return sb.ToString();
+            }
+        }
 #endif
         static StringTable()
         {
@@ -40,10 +80,6 @@ namespace CADability.UserInterface
             allStrings = new Dictionary<string, Dictionary<string, Strings>>();
 
             Assembly ThisAssembly = Assembly.GetExecutingAssembly();
-            //System.IO.Stream str = ThisAssembly.GetManifestResourceStream("CADability.StringTable.xml");
-            //XmlDocument stringXmlDocument = new XmlDocument();
-            //stringXmlDocument.Load(str);
-
             string lan = System.Globalization.CultureInfo.CurrentUICulture.Name;
             if (lan.StartsWith("de"))
                 activeLanguage = "deutsch";
@@ -71,7 +107,7 @@ namespace CADability.UserInterface
                 {
                     try
                     {
-                        FileStream stream = File.Open(filename, FileMode.Open);
+                        FileStream stream = File.Open(filename, FileMode.Open, FileAccess.Read, FileShare.Read);
                         XmlDocument doc = new XmlDocument();
                         doc.Load(stream);
                         AddStrings(doc);
@@ -84,9 +120,6 @@ namespace CADability.UserInterface
             }
             AddString("deutsch", "MenuId.ToggleDebugFlag", Category.label, "Debug Flag");
             AddString("english", "MenuId.ToggleDebugFlag", Category.label, "Debug Flag");
-#if DEBUG
-            File.Delete(@"C:\Temp\MissingString.txt");
-#endif
         }
 
         public static void AddStrings(System.IO.Stream str)
@@ -95,6 +128,15 @@ namespace CADability.UserInterface
             stringXmlDocument.Load(str);
             AddStrings(stringXmlDocument);
         }
+        /// <summary>
+        /// Adds the strings of the given xml document to the string table.
+        /// </summary>
+        /// <param name="doc">xml document to parse</param>
+        /// <remarks>
+        /// The document has the format of the embedded tables "StringTableEnglish.xml" and
+        /// "StringTableDeutsch.xml": a root element with one &lt;language id="..."/&gt; element and
+        /// one &lt;data name="..."&gt; element per string, holding &lt;label&gt;, &lt;tip&gt; and &lt;info&gt;.
+        /// </remarks>
         public static void AddStrings(XmlDocument doc)
         {
             string language = "unknown";
@@ -131,7 +173,11 @@ namespace CADability.UserInterface
         }
 
         /// <summary>
-        /// Gets or sets the active language
+        /// Gets or sets the active language, the id of a language of the string table such as "deutsch" or "english".
+        /// By default CADability takes it from the "Language" setting of the global settings
+        /// (<see cref="Settings.GlobalSettings"/>) whenever they are loaded, which overrides a value set here. An
+        /// application that determines the language itself sets <see cref="LanguageFromGlobalSettings"/> to false before
+        /// it first uses <see cref="Settings"/>.
         /// </summary>
         public static string ActiveLanguage
         {
@@ -146,6 +192,20 @@ namespace CADability.UserInterface
             }
         }
         /// <summary>
+        /// Whether the <see cref="ActiveLanguage"/> is a global setting (default true): loading the global settings
+        /// (<see cref="Settings.GlobalSettings"/>) sets the active language from their "Language" setting, adds that setting
+        /// when it is missing, and the user chooses the language there in the control center.
+        /// <para>
+        /// Set it to false when the application determines the language itself by setting <see cref="ActiveLanguage"/>,
+        /// e.g. from the user logged into the application. Set it before the first access to <see cref="Settings"/>,
+        /// because that access loads the global settings. Then loading the global settings leaves the active language
+        /// as it is, the "Language" setting is neither added nor shown in the control center, and changing it does not
+        /// change the active language. A "Language" setting that is already in the global settings file is kept and
+        /// saved unchanged, because other CADability applications of the same user may share the file.
+        /// </para>
+        /// </summary>
+        public static bool LanguageFromGlobalSettings { get; set; } = true;
+        /// <summary>
         /// Delegate definition for the <see cref="ActiveLanguageChangedEvent"/>.
         /// </summary>
         /// <param name="newActiveLanguage">the name of the new active language</param>
@@ -155,18 +215,12 @@ namespace CADability.UserInterface
         /// </summary>
         public static event ActiveLanguageChangedDelegate ActiveLanguageChangedEvent;
         /// <summary>
-        /// Adds the strings of the given xml document to the string table.
-        /// </summary>
-        /// <param name="doc">xml document to parse</param>
-        /// <remarks>
-        /// See file "StringTable.xml" for the required xml schema.
-        /// </remarks>
-        /// <summary>
         /// Adds a single string to the Stringtable. This can be used for adding new strings or
         /// overriding existing strings.
         /// </summary>
         /// <param name="language">the language of the string</param>
         /// <param name="resourceID">the ID of the string</param>
+        /// <param name="cat">the category of the string (label, info or tip)</param>
         /// <param name="text">the string</param>
         public static void AddString(string language, string resourceID, Category cat, string text)
         {
@@ -232,6 +286,22 @@ namespace CADability.UserInterface
             // kein Fallback auf unterem Level...
             if (Name == null) return "null!!!";
             string res = null;
+            if (Name.StartsWith("@"))
+            {   // this is an immediate string
+                string label, info;
+                int ind = Name.IndexOf("@", 1);
+                if (ind > 0)
+                {
+                    label = Name.Substring(1, ind - 1);
+                    info = Name.Substring(ind + 1);
+                } else 
+                {
+                    label = Name.Substring(1);
+                    info = "";
+                }
+                if (cat == Category.label) return label;
+                else return info;
+            }
             Dictionary<string, Strings> entry;
             if (allStrings.TryGetValue(Name, out entry))
             {
@@ -276,15 +346,10 @@ namespace CADability.UserInterface
             {
                 if (string.IsNullOrWhiteSpace(Name)) return "";
 #if DEBUG
-                if (!notifiedMissingString.Contains(Name))
+                // no file is written here: a library does not write to a fixed path, and several threads may come here
+                if (missingStrings.TryAdd(Name, Interlocked.Increment(ref missingStringCount)))
                 {
-                    notifiedMissingString.Add(Name);
-                    string txt = $@"
-    <data name=""{Name}"">
-		<label>???</label>
-		<info>???</info>
-	</data>";
-                    File.AppendAllText(@"C:\Temp\MissingString.txt", txt);
+                    System.Diagnostics.Debug.WriteLine("CADability.StringTable: missing string \"" + Name + "\"");
                 }
 #endif
                 return "missing string: " + Name;
@@ -300,55 +365,27 @@ namespace CADability.UserInterface
         /// Returns the string with the given ID in the <see cref="ActiveLanguage"/>. If the there is no 
         /// appropriate entry in the ActiveLanguage then the default language is searched. If there is still no 
         /// entry
-		/// "missing string: "+Name is returned. 
-		/// </summary>
-		/// <param name="Name">Name or ID of the string</param>
-		/// <returns>the value of the string entry</returns>
-		public static string GetString(string Name)
+        /// "missing string: "+Name is returned. 
+        /// </summary>
+        /// <param name="Name">Name or ID of the string</param>
+        /// <returns>the value of the string entry</returns>
+        public static string GetString(string Name)
         {
             if (Name.EndsWith(".Label")) return GetString(Name.Substring(0, Name.Length - 6), Category.label);
             else if (Name.EndsWith(".ShortInfo")) return GetString(Name.Substring(0, Name.Length - 10), Category.tip);
             else if (Name.EndsWith(".DetailedInfo")) return GetString(Name.Substring(0, Name.Length - 13), Category.info);
             else return GetString(Name, Category.label);
-            //if (Name == null) return "null!!!";
-            //try
-            //{
-            //    Dictionary<string, string> entry = allStrings[Name]; // wirft ggf. KeyNotFoundException
-            //    try
-            //    {
-            //        return entry[activeLanguage];
-            //    }
-            //    catch (KeyNotFoundException)
-            //    {
-            //        try
-            //        {
-            //            return entry[defaultLanguage];
-            //        }
-            //        catch (KeyNotFoundException)
-            //        {
-            //            foreach (string val in entry.Values)
-            //            {
-            //                return val;
-            //            }
-            //            return "missing string: " + Name;
-            //        }
-            //    }
-            //}
-            //catch (KeyNotFoundException)
-            //{
-            //    return "missing string: " + Name;
-            //}
         }
         /// <summary>
-		/// Returns a formatted string. The string with the ID "Name" from the string resource
-		/// is formatted by substituting the {0}, {1} ... substring with the string values
-		/// of the args objects.
-		/// If there is a formatting error, the unformatted string will be returned.
-		/// </summary>
-		/// <param name="Name">Name or ID of the string</param>
-		/// <param name="args">Variable number of arguments for formatting</param>
-		/// <returns>The formatted string</returns>
-		public static string GetFormattedString(string Name, params object[] args)
+        /// Returns a formatted string. The string with the ID "Name" from the string resource
+        /// is formatted by substituting the {0}, {1} ... substring with the string values
+        /// of the args objects.
+        /// If there is a formatting error, the unformatted string will be returned.
+        /// </summary>
+        /// <param name="Name">Name or ID of the string</param>
+        /// <param name="args">Variable number of arguments for formatting</param>
+        /// <returns>The formatted string</returns>
+        public static string GetFormattedString(string Name, params object[] args)
         {
             string str = GetString(Name);
             try
@@ -367,7 +404,7 @@ namespace CADability.UserInterface
         /// </summary>
         /// <param name="Name">Name or ID of the string</param>
         /// <returns>The exploded string</returns>
-        public static string[] GetSplittedStrings(string Name)
+        public static string[] GetSplitStrings(string Name)
         {
             string org = GetString(Name);
             string[] spl = org.Split(org[0]); // der erste string ist leer
@@ -388,22 +425,35 @@ namespace CADability.UserInterface
             }
             return res.ToArray();
         }
+        /// <summary>
+        /// Sets the <see cref="ActiveLanguage"/> to the language with the given index in the order of
+        /// <see cref="GetLanguageNames"/>. An index outside that list, e.g. -1 for "no language setting", leaves the active
+        /// language unchanged.
+        /// </summary>
+        /// <param name="index">Index of the language</param>
         public static void SetActiveLanguage(int index)
         {
-            int i = 0;
-            foreach (KeyValuePair<string, string> lan in allLanguages)
-            {
-                if (i >= index) // index kann auch -1 sein
-                {
-                    ActiveLanguage = lan.Key;
-                    break;
-                }
-                ++i;
-            }
+            string language = LanguageAt(index);
+            if (language != null) ActiveLanguage = language;
             // darf nur einmal aufgerufen werden. Es wird genau beim Laden der GlobalSettings aufgerufen
             // damit der event nicht zweimal drinsteht wird er zuerst entfernt. Wenn er noch nicht drin war, so macht das nichts
             Settings.GlobalSettings.SettingChangedEvent -= new SettingChangedDelegate(OnGlobalSettingsChanged);
             Settings.GlobalSettings.SettingChangedEvent += new SettingChangedDelegate(OnGlobalSettingsChanged);
+        }
+        /// <summary>
+        /// Returns the id of the language with the given index in the order of <see cref="GetLanguageNames"/>, or null if
+        /// the index is outside that list.
+        /// </summary>
+        private static string LanguageAt(int index)
+        {
+            if (index < 0) return null;
+            int i = 0;
+            foreach (KeyValuePair<string, string> lan in allLanguages)
+            {
+                if (i == index) return lan.Key;
+                ++i;
+            }
+            return null;
         }
         internal static int GetActiveLanguage()
         {
@@ -446,25 +496,11 @@ namespace CADability.UserInterface
 
         static void OnGlobalSettingsChanged(string Name, object NewValue)
         {
-            if (Name == "Language")
+            // The new value is the index of the selected language. RemoveSetting reports null, other values are ignored.
+            if (Name == "Language" && LanguageFromGlobalSettings && NewValue is int index)
             {
-                try
-                {
-                    int index = (int)NewValue;
-                    int i = 0;
-                    foreach (KeyValuePair<string, string> lan in allLanguages)
-                    {
-                        if (i >= index) // index kann auch -1 sein
-                        {
-                            ActiveLanguage = lan.Key;
-                            string msg = StringTable.GetString("Language.ChangeMessage");
-                            //System.Windows.Forms.MessageBox.Show(msg, System.Windows.Forms.Application.ProductName, System.Windows.Forms.MessageBoxButtons.OK);
-                            break;
-                        }
-                        ++i;
-                    }
-                }
-                catch (InvalidCastException) { } // NewValue muss int sein
+                string language = LanguageAt(index);
+                if (language != null) ActiveLanguage = language;
             }
         }
     }

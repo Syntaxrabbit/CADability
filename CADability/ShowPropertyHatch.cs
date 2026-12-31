@@ -5,7 +5,8 @@ using System.Collections.Generic;
 namespace CADability.UserInterface
 {
     /// <summary>
-    /// 
+    /// Property entry for a <see cref="Hatch"/> object in the property grid: shows the area of the hatch (read-only) and the
+    /// attribute properties (hatch style, layer, colour etc.) and provides the context menu of the object.
     /// </summary>
     internal class ShowPropertyHatch : PropertyEntryImpl, ICommandHandler, IGeoObjectShowProperty
     {
@@ -45,8 +46,8 @@ namespace CADability.UserInterface
             get
             {
                 List<MenuWithHandler> items = new List<MenuWithHandler>(MenuResource.LoadMenuDefinition("MenuId.Object.Hatch", false, this));
-                CreateContextMenueEvent?.Invoke(this, items);
-                hatch.GetAdditionalContextMenue(this, Frame, items);
+                CreateContextMenuEvent?.Invoke(this, items);
+                hatch.GetAdditionalContextMenu(this, Frame, items);
                 return items.ToArray();
             }
         }
@@ -85,7 +86,7 @@ namespace CADability.UserInterface
                             GeoObjectList toSelect = hatch.Decompose();
                             addTo.Remove(hatch);
                             foreach (var t in toSelect)
-	                            addTo.Add(t);
+                                addTo.Add(t);
                             
                             SelectObjectsAction soa = Frame.ActiveAction as SelectObjectsAction;
                             soa.SetSelectedObjects(toSelect); // alle Teilobjekte markieren
@@ -108,7 +109,7 @@ namespace CADability.UserInterface
         void ICommandHandler.OnSelected(MenuWithHandler selectedMenuItem, bool selected) { }
         #endregion
         #region IGeoObjectShowProperty Members
-        public event CADability.GeoObject.CreateContextMenueDelegate CreateContextMenueEvent;
+        public event CADability.GeoObject.CreateContextMenuDelegate CreateContextMenuEvent;
         IGeoObject IGeoObjectShowProperty.GetGeoObject()
         {
             return hatch;

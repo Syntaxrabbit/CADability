@@ -8,11 +8,11 @@ namespace CADability.Attribute
 {
     /// <summary>
     /// The DimensionStyleList contains the list of available dimension styles (<see cref="DimensionStyle"/>). It is
-    /// owned by the project or the global settings. It implements IShowProperty to
+    /// owned by the project or the global settings. It implements IPropertyEntry to
     /// make it available in the tree voew of the control center.
     /// </summary>
     [Serializable]
-    public class DimensionStyleList : IShowPropertyImpl, ISerializable,
+    public class DimensionStyleList : PropertyEntryImpl, ISerializable,
         ICommandHandler, IAttributeList, IDeserializationCallback
     {
         private IAttributeListContainer owner;
@@ -20,13 +20,25 @@ namespace CADability.Attribute
         private DimensionStyle[] unsortedEntries; // zunächst mal nur zum Speichern/Restaurieren
         private DimensionStyle current;
         internal string menuResourceId;
-        private IShowProperty[] showProperties; // Anzeige der Liste
+        private IPropertyEntry[] showProperties; // Anzeige der Liste
+        /// <summary>
+        /// Creates an empty list that belongs to no project or settings (<see cref="Owner"/> is null). Applications normally do not create
+        /// lists themselves but use <see cref="Project.DimensionStyleList"/> or <see cref="Settings.DimensionStyleList"/> of
+        /// <see cref="Settings.GlobalSettings"/>.
+        /// </summary>
         public DimensionStyleList()
         {
             entries = new SortedList();
             resourceIdInternal = "DimensionStyleList";
         }
 
+        /// <summary>
+        /// Returns the dimension style at the given position. The entries are kept in alphabetical order of their names, so the index of
+        /// a style changes when styles are added, removed or renamed.
+        /// </summary>
+        /// <param name="Index">Position in the list, from 0 to <see cref="Count"/> - 1</param>
+        /// <returns>The dimension style at that position</returns>
+        /// <exception cref="ArgumentOutOfRangeException">When <paramref name="Index"/> is outside the list</exception>
         public DimensionStyle this[int Index]
         {
             get
@@ -64,31 +76,29 @@ namespace CADability.Attribute
             {
                 throw new NameAlreadyExistsException(this, ToAdd, ToAdd.Name);
             }
-            ToAdd.Parent = this; // der einzelne Stil braucht z.B. die ColorList
-            // dazu sucht er Parent und über IAttributeList.Owner findet er die ColorList
-            // ToAdd.LayerChangedEvent += new Condor.Layer.LayerChangedDelegate(OnLayerChanged);
-            // wie die Benachrichtigung läuft, muss noch geklärt werden
+            ToAdd.Parent = this; // the style needs e.g. the ColorList: it finds it through Parent and IAttributeList.Owner
             entries.Add(ToAdd.Name, ToAdd);
             if (entries.Count == 1)
                 current = this[0];
             // if (DidModify!=null) DidModify(null,null);
-            if (base.propertyTreeView != null)
+            if (base.propertyPage != null)
             {
                 showProperties = null; // damit anschiließend neu erzeugt wird
-                base.propertyTreeView.Refresh(this);
+                base.propertyPage.Refresh(this);
             }
             if (DidModifyEvent != null) DidModifyEvent(this, null); // ist das ok? der Modelview brauchts
         }
-        /// <summary>
-        /// Implements <see cref="CADability.Attribute.IAttributeList.Find (string)"/>
-        /// </summary>
-        /// <param name="Name"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public DimensionStyle Find(string Name)
         {
             return entries[Name] as DimensionStyle; // null, wenns ihn nicht gibt
         }
 
+        /// <summary>
+        /// The dimension style used for newly created dimensions: the <see cref="Project"/> assigns it to a <see cref="Dimension"/> that
+        /// is added without a style, and the property grid shows it in bold. When no current style has been set, the first entry is
+        /// returned; null for an empty list. Setting it does not raise <see cref="DidModifyEvent"/>.
+        /// </summary>
         public DimensionStyle Current
         {
             get
@@ -116,7 +126,7 @@ namespace CADability.Attribute
                 }
                 entries.Remove(ToRemove.Name);
                 showProperties = null;
-                if (propertyTreeView != null) propertyTreeView.Refresh(this);
+                if (propertyPage != null) propertyPage.Refresh(this);
             }
             if (DidModifyEvent != null) DidModifyEvent(this, null); // ist das ok? der Modelview brauchts
         }
@@ -124,8 +134,13 @@ namespace CADability.Attribute
         {
             entries.Clear();
             showProperties = null;
-            if (propertyTreeView != null) propertyTreeView.OpenSubEntries(this, false); // zuklappen
+            if (propertyPage != null) propertyPage.OpenSubEntries(this, false); // zuklappen
         }
+        /// <summary>
+        /// Raised when a style has been added to the list (<see cref="Add(DimensionStyle)"/>) or after a call to <see cref="Remove(DimensionStyle)"/>, also when nothing
+        /// was removed. The handler gets this list as sender and null as arguments. Changes to the properties of a single style are
+        /// reported through <see cref="DimensionStyle.PropertyChangedEvent"/> instead.
+        /// </summary>
         public event CADability.DidModifyDelegate DidModifyEvent;
         #region ISerializable Members
         /// <summary>
@@ -147,10 +162,11 @@ namespace CADability.Attribute
             current = (DimensionStyle)(info.GetValue("CurrentDimensionStyle", typeof(DimensionStyle)));
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             // info.AddValue("Entries",entries);
@@ -186,7 +202,7 @@ namespace CADability.Attribute
             }
         }
         #endregion
-        #region IShowProperty Members
+        #region IPropertyEntry Members
         //public override string InfoText
         //{
         //    get
@@ -194,46 +210,25 @@ namespace CADability.Attribute
         //        return  StringTable.GetString("DimensionStyleList.InfoText");
         //    }
         //}
-        public override ShowPropertyLabelFlags LabelType
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.Selectable | ShowPropertyLabelFlags.ContextMenu;
+                PropertyEntryType flags = PropertyEntryType.ContextMenu | PropertyEntryType.Selectable;
+                flags |= PropertyEntryType.GroupTitle;
+                if (entries.Count > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>,
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
-        {
-            get
-            {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>,
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return entries.Count;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (showProperties == null)
                 {
-                    showProperties = new IShowProperty[entries.Count];
+                    showProperties = new IPropertyEntry[entries.Count];
                     for (int i = 0; i < entries.Count; i++)
                     {
                         DimensionStyle l = entries.GetByIndex(i) as DimensionStyle;
@@ -244,6 +239,7 @@ namespace CADability.Attribute
                 return showProperties;
             }
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -263,11 +259,11 @@ namespace CADability.Attribute
                     return true;
                 case "MenuId.DimStyleList.New":
                     ICommandHandler sub = (Current as ICommandHandler);
-                    if (sub != null && propertyTreeView != null)
+                    if (sub != null && propertyPage != null)
                     {
-                        propertyTreeView.OpenSubEntries(this, true);
+                        propertyPage.OpenSubEntries(this, true);
                         sub.OnCommand("MenuId.DimStyleEntry.Clone");
-                        propertyTreeView.SelectEntry(sub as IPropertyEntry);
+                        propertyPage.SelectEntry(sub as IPropertyEntry);
                     }
                     return true;
                 case "MenuId.DimStyleList.RemoveUnused":
@@ -400,6 +396,9 @@ namespace CADability.Attribute
             if (toAdd is DimensionStyle && Find(toAdd.Name) == null)
                 Add((DimensionStyle)toAdd);
         }
+        /// <summary>
+        /// The number of dimension styles in the list.
+        /// </summary>
         public int Count
         {
             get
@@ -413,6 +412,11 @@ namespace CADability.Attribute
             return entries.GetByIndex(Index) as INamedAttribute;
         }
 
+        /// <summary>
+        /// The <see cref="Project"/> or <see cref="Settings"/> this list belongs to, null for a standalone list. The owner provides the
+        /// <see cref="ColorList"/>, <see cref="LineWidthList"/> and other attribute lists the styles refer to, is asked before a style is
+        /// removed (it refuses to remove the last style and asks the user when the style is still in use) and is informed about changes to the styles.
+        /// </summary>
         public IAttributeListContainer Owner
         {
             get

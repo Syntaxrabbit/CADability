@@ -8,6 +8,14 @@
 		<label>Linie</label>
 		<info>Die Eigenschaften der Linie</info>
 	</data>
+	<data name="Ray.Object">
+		<label>Strahl</label>
+		<info>Die Eigenschaften des Strahls (einseitig unendliche Konstruktionslinie)</info>
+	</data>
+	<data name="XLine.Object">
+		<label>Konstruktionslinie</label>
+		<info>Die Eigenschaften der Konstruktionslinie (beidseitig unendlich)</info>
+	</data>
 	<data name="Line.StartPoint">
 		<label>Startpunkt</label>
 		<info>Anzeige für den Startpunkt der Linie\n. Eingabe des Startpunktes, x und y durch Leerzeichen getrennt</info>
@@ -752,7 +760,7 @@
 		<label>|Standard|Hintergrund|2D|3D|Text|Bemaßung</label>
 	</data>
 	<data name="StyleList.Default">
-		<label>|2D:2D,rot,dünn,durchgezogen|3D:3D,blau,dünn,durchgezogen|Text:Text,blau,-,-|Bemaßung:Bemaßung,blau,-,-</label>
+		<label>|2D:2D,Rot,Dünn,Durchgezogen|3D:3D,Blau,Dünn,Durchgezogen|Text:Text,Blau,-,-|Bemaßung:Bemaßung,Blau,-,-</label>
 	</data>
 	<data name="LayerName">
 		<label>Ebene</label>
@@ -790,12 +798,15 @@
 		<info>Größe der Hotspots zum Verändern der markierten Objekte (Skalieren, Drehen, Verschieben, Fixpunkt)</info>
 	</data>
 	<data name="ActionTabPage">
+		<label>Aktion</label>
 		<info>Informationen und Eingabemöglichkeiten für die gerade aktive Aktion (z.B. Markieren, Zeichnen, Verändern)</info>
 	</data>
 	<data name="ProjectTabPage">
+		<label>Projekt</label>
 		<info>Anzeige und Änderungsmöglichkeit für die Vorgaben der projektbezogenen Systemeinstellungen</info>
 	</data>
 	<data name="GlobalTabPage">
+		<label>Einstellungen</label>
 		<info>Anzeige und Änderungsmöglichkeit für die Vorgaben der globalen Systemeinstellungen</info>
 	</data>
 	<data name="ViewTabPage">
@@ -805,6 +816,7 @@
 		<info>Symbole zur Verwendung im Projekt</info>
 	</data>
 	<data name="ModellingTabPage">
+		<label>Modellieren</label>
 		<info>Modellierwerkzeuge zum Verändern der Geometrie eines Körpers</info>
 	</data>
 	<data name="Line.Length">
@@ -850,6 +862,10 @@
 	<data name="MenuId.Snap.Surface">
 		<label>Oberfläche</label>
 		<info>Fangen auf einen Punkt der berührten Oberfläche</info>
+	</data>
+	<data name="MenuId.Snap.ShowAxis">
+		<label>Achsen anzeigen</label>
+		<info>Achsen von Bohrungen und rotationssymmetrischen Flächen anzeigen</info>
 	</data>
 	<data name="DxfDwg.ReadingFile">
 		<label>DXF/DWG Datei wird gelesen</label>
@@ -1232,6 +1248,10 @@
 		<label>Startpunkt</label>
 		<info>Bitte den Startpunkt des Rechtecks angeben</info>
 	</data>
+  <data name="Rect.CenterPoint">
+    <label>Mittelpunkt</label>
+    <info>Mittelpunkt des Rechtecks</info>
+  </data>
 	<data name="Rect.SecondPoint">
 		<label>2. Punkt</label>
 		<info>Bitte den zweiten Punkt der Rechteck-Grundlinie angeben</info>
@@ -1610,6 +1630,13 @@
 	<data name="Constr.BSpline.Mode.Values">
 		<label>|Geschlossen|Offen</label>
 	</data>
+	<data name="BSpline.Periodic">
+		<label>Periodisch</label>
+		<info>Ein periodischer Spline schließt sich glatt. Auch ein nicht periodischer Spline kann geschlossen sein, wenn er dort endet, wo er beginnt.</info>
+	</data>
+	<data name="BSpline.Periodic.Values">
+		<label>|Periodisch|Nicht periodisch</label>
+	</data>
 	<data name="BSpline.Object">
 		<label>Spline</label>
 		<info>Eigenschaften des Spline; Durchgangspunkte und Kontrollpunkte</info>
@@ -1785,13 +1812,16 @@
 		<label>Trimmen</label>
 		<info>Bitte geben Sie die Stelle auf dem Objekt an, die weggetrimmt werden soll</info>
 	</data>
-	<data name="ToolsTrimSplit.Object">
-		<label>Aufteilen</label>
-		<info>Bitte geben Sie die Stelle auf dem Objekt an, die aufgeteilt werden soll</info>
-	</data>
 	<data name="ToolsTrim.SourceObject">
 		<label>Woran trimmen</label>
 		<info>Bitte geben Sie das Objekt an, bis zu dem getrimmt werden soll. Bei sofortiger Wiederholung des Trimmens bleibt dieses Objekt erhalten zum Mehrfachtrimmen an einer Grenze. Klicken ins Leere deaktiviert das Objekt.    </info>
+	</data>
+	<data name="ToolsTrim.Mode">
+		<label>Modus</label>
+		<info>Legt fest, ob die Objekte getrimmt oder in ihre Teile aufgeteilt werden</info>
+	</data>
+	<data name="ToolsTrim.Mode.Values">
+		<label>|Trimmen|Aufteilen, zu Pfad verbinden|Aufteilen in Einzelobjekte</label>
 	</data>
 	<data name="ToolsExpand">
 		<label>Objekt Verlängern</label>
@@ -1837,6 +1867,13 @@
 		<label>Radius</label>
 		<info>Bitte geben Sie den Radius an, mit dem gerundet werden soll</info>
 	</data>
+	<data name="ToolsRound.Mode">
+		<label>Modus</label>
+		<info>Die angesteuerte Ecke runden, oder alle Ecken des Objekts auf einmal</info>
+	</data>
+	<data name="ToolsRound.Mode.Values">
+		<label>|Diese Ecke|Alle Ecken</label>
+	</data>
 	<data name="ToolsRoundIn">
 		<label>Objekte kehlen</label>
 		<info>Objekte können gekehlt werden. Entweder Schnittpunkt anfahren oder Einzelauswahl der zwei Kehlungsobjekte</info>
@@ -1875,11 +1912,11 @@
 	</data>
 	<data name="ToolsCutOff.Angle">
 		<label>Winkel</label>
-		<info>Bitte geben Sie den Fasenwinkel gegen den Fasenabschnitt an</info>
+		<info>Bitte geben Sie den Winkel der Fase gegen das erste Objekt an, das Objekt, an dem entlang Sie die Ecke anfahren; bei der Methode Mittellinie die Neigung gegen die symmetrische Fase (0°).</info>
 	</data>
 	<data name="ToolsCutOff.Method">
 		<label>Methode</label>
-		<info>Bitte geben Sie die Methode an, mit der gefast werden soll.</info>
+		<info>Bitte geben Sie an, was die Länge bedeutet: Abschnitt auf dem ersten Objekt von der Ecke aus, Länge der Fase oder Abstand von der Ecke auf der Mittellinie.</info>
 	</data>
 	<data name="ToolsCutOff.Method.Values">
 		<label>|Objektabschnitt|Fasenlänge|Mittellinie</label>
@@ -2111,6 +2148,10 @@
 	<data name="Text.TextSize">
 		<label>Schriftgröße</label>
 		<info>Die Schriftgröße des Textes kann durch Tastatureingabe oder den Hotspot geändert werden</info>
+	</data>
+	<data name="Text.ColumnWidth">
+		<label>Spaltenbreite</label>
+		<info>Breite für den automatischen Zeilenumbruch: der Text wird an Wortgrenzen umbrochen, so dass keine Zeile breiter als dieser Wert wird. 0 bedeutet kein automatischer Umbruch, der Text bricht nur an expliziten Zeilenumbrüchen um.</info>
 	</data>
 	<data name="Text.Font">
 		<label>Schriftart</label>
@@ -2349,6 +2390,10 @@
 	<data name="MenuId.Navigate.Forward">
 		<label>Vor</label>
 		<info>Zum nächsten Hilfeeintrag vorgehen</info>
+	</data>
+	<data name="MenuId.Navigate.Index">
+		<label>Index</label>
+		<info>Das Stichwortverzeichnis der Hilfe anzeigen</info>
 	</data>
 	<data name="MenuId.Length.ModifyWithMouse">
 		<label>Mit der Maus</label>
@@ -4487,26 +4532,12 @@
 		<label>Export Einstellungen</label>
 		<info>Einstellungen zum Export</info>
 	</data>
-	<data name="DxfDwg.Format">
-		<label>DXF/DWG Format</label>
-		<info>Auswahl des gewünschten DXF/DWG Formats</info>
-	</data>
-	<data name="DxfDwg.Format.Values">
-		<label>|DWG|DXF|DXB</label>
-	</data>
 	<data name="DxfDwg.Version">
 		<label>DXF/DWG Version</label>
-		<info>Auswahl der gewünschten DXF/DWG Version</info>
+		<info>Auswahl der gewünschten DXF/DWG Version. DWG wird mindestens als AutoCAD 2004 geschrieben, 2007 als 2010.</info>
 	</data>
 	<data name="DxfDwg.Version.Values">
-		<label>|2.5|2.6|9|10|11/12|13|14|2000|2004|2007</label>
-	</data>
-	<data name="DxfDwg.Text">
-		<label>DXF/DWG Text</label>
-		<info>Ausgabe des Textes</info>
-	</data>
-	<data name="DxfDwg.Text.Values">
-		<label>|Einpassen|Original</label>
+		<label>|2.5|2.6|9|10|11/12|13|14|2000|2004|2007|2010|2013|2018</label>
 	</data>
 	<data name="DxfDwg.ImportDimension">
 		<label>Import Bemaßung</label>
@@ -4795,9 +4826,6 @@
 	<data name="File.STL.Filter">
 		<label>STL Dateien (*.stl)|*.stl;*.stla;*.stlb</label>
 	</data>
-	<data name="File.Html.Filter">
-		<label>Html Dateien (*.html)|*.html;*.htm</label>
-	</data>
 	<data name="Select.FrameColor">
 		<label>Rahmenfarbe</label>
 		<info>Farbe des Markierrahmens (wenn eingeschaltet)</info>
@@ -4847,7 +4875,7 @@
 	</data>
 	<data name="Constr.Fillet">
 		<label>Kanten runden</label>
-		<info>Die Kanten einer Schale oder eines Körpers können abgerundet werden</info>
+		<info>Konvexe oder konkave Kanten einer Schale oder eines Körpers abrunden</info>
 	</data>
 	<data name="Constr.Fillet.Edges">
 		<label>Kanten</label>
@@ -4871,7 +4899,7 @@
 	</data>
 	<data name="Constr.Chamfer.Face">
 		<label>Ausgangsfläche</label>
-		<info>Alle oder einige Kanten dieser Ausgangsfläche anfasen</info>
+		<info>Alle oder einige Kanten dieser Ausgangsfläche anfasen; der erste Abstand wird auf dieser Fläche gemessen</info>
 	</data>
 	<data name="Constr.Chamfer.Edges">
 		<label>Kanten</label>
@@ -4884,6 +4912,78 @@
 	<data name="Constr.Chamfer.Dist2">
 		<label>Abstand 2</label>
 		<info>Fasenabschnitt auf der zweiten Fläche zur jetzigen Kante</info>
+	</data>
+	<data name="MenuId.PushPull">
+		<label>Flächen verschieben</label>
+		<info>Flächen eines Körpers oder einer Schale entlang ihrer Normalen verschieben; die angrenzenden Flächen werden verlängert oder gekürzt</info>
+	</data>
+	<data name="MenuId.MakeHollow">
+		<label>Körper aushöhlen</label>
+		<info>Einen Körper mit einer vorgegebenen Wandstärke aushöhlen, wahlweise mit Öffnungen</info>
+	</data>
+	<data name="MenuId.Constr.Solid.SelectedFillet">
+		<label>Kanten runden</label>
+		<info>Die markierten Kanten eines Körpers oder einer Schale abrunden (im Modus "Nur Kanten" markieren)</info>
+	</data>
+	<data name="MenuId.Constr.Solid.SelectedChamfer">
+		<label>Kanten fasen</label>
+		<info>Die markierten Kanten eines Körpers oder einer Schale fasen (im Modus "Nur Kanten" markieren)</info>
+	</data>
+	<data name="MenuId.Constr.Solid.SelectedPushPull">
+		<label>Flächen verschieben</label>
+		<info>Die markierten Flächen eines Körpers oder einer Schale entlang ihrer Normalen verschieben (im Modus "Nur Flächen" markieren)</info>
+	</data>
+	<data name="MenuId.Constr.Solid.SelectedMakeHollow">
+		<label>Aushöhlen</label>
+		<info>Den markierten Körper aushöhlen, oder den Körper der markierten Flächen, die zu Öffnungen werden</info>
+	</data>
+	<data name="Constr.PushPull">
+		<label>Flächen verschieben</label>
+		<info>Flächen eines Körpers oder einer Schale entlang ihrer Normalen verschieben; die angrenzenden Flächen werden verlängert oder gekürzt</info>
+	</data>
+	<data name="Constr.PushPull.Faces">
+		<label>Flächen</label>
+		<info>Die zu verschiebenden Flächen anklicken; ein erneuter Klick auf eine gewählte Fläche hebt die Auswahl auf</info>
+	</data>
+	<data name="Constr.PushPull.Distance">
+		<label>Abstand</label>
+		<info>Abstand entlang der Flächennormalen: positive Werte ziehen die Flächen nach außen, negative drücken sie nach innen</info>
+	</data>
+	<data name="Constr.MakeHollow">
+		<label>Körper aushöhlen</label>
+		<info>Einen Körper mit einer vorgegebenen Wandstärke aushöhlen; die Flächen des Körpers bleiben die Außenhaut</info>
+	</data>
+	<data name="Constr.MakeHollow.Solid">
+		<label>Körper</label>
+		<info>Den auszuhöhlenden Körper anklicken</info>
+	</data>
+	<data name="Constr.MakeHollow.OpenFaces">
+		<label>Öffnungen</label>
+		<info>Die zu entfernenden Flächen (Öffnungen) anklicken; ohne Öffnungen entsteht ein geschlossener Hohlraum im Körper</info>
+	</data>
+	<data name="Constr.MakeHollow.Thickness">
+		<label>Wandstärke</label>
+		<info>Stärke der Wände, von den Flächen des Körpers nach innen gemessen</info>
+	</data>
+	<data name="Constr.MakeHollow.Error.EverythingOpen">
+		<label>Keine Wand übrig: Alle Flächen sind Öffnungen</label>
+		<info>Zu den Öffnungen gehören alle Flächen, die auf derselben geometrischen Fläche (derselben Ebene, Kugel, demselben Zylinder oder Torus) liegen wie eine ausgewählte. Bei diesem Körper sind das alle seine Flächen, es bliebe nichts übrig. Weniger Öffnungen auswählen.</info>
+	</data>
+	<data name="Constr.MakeHollow.Error.OpeningsFailed">
+		<label>Die Öffnungen lassen sich nicht herstellen</label>
+		<info>Die ausgewählten Flächen konnten nicht geöffnet werden. Andere Flächen als Öffnungen wählen oder die Wandstärke ändern.</info>
+	</data>
+	<data name="Constr.MakeHollow.Error.NoCavity">
+		<label>Die Wand ist zu dick: Es bleibt kein Hohlraum</label>
+		<info>Mit dieser Wandstärke füllen die Wände den ganzen Körper aus. Eine kleinere Wandstärke eingeben.</info>
+	</data>
+	<data name="Constr.MakeHollow.Error.NotClosed">
+		<label>Das Ergebnis ist kein geschlossener Körper</label>
+		<info>Die Innenwände ließen sich nicht zu einem geschlossenen Körper verbinden. Die Wandstärke oder die Öffnungen ändern.</info>
+	</data>
+	<data name="Constr.MakeHollow.Error.Failed">
+		<label>Der Körper lässt sich mit diesen Werten nicht aushöhlen</label>
+		<info>Der Hohlkörper konnte nicht berechnet werden. Die Wandstärke oder die Öffnungen ändern.</info>
 	</data>
 	<data name="Error.FileNotFound">
 		<label>Datei "{0}" nicht gefunden</label>
@@ -5375,6 +5475,14 @@
 		<label>Anzeigen</label>
 		<info>Bewegte Objekte anzeigen</info>
 	</data>
+	<data name="MenuId.GeoObjectList.Remove">
+		<label>Entfernen</label>
+		<info>Dieses Objekt aus der Liste entfernen</info>
+	</data>
+	<data name="MenuId.GeoObjectList.Show">
+		<label>Anzeigen</label>
+		<info>Dieses Objekt anzeigen, indem es in der Ansicht markiert wird</info>
+	</data>
 	<data name="Drive.NullPosition">
 		<label>Ausgangsposition</label>
 		<info>An dieser Position befindet sich der Antrieb bei der Definition</info>
@@ -5667,7 +5775,7 @@
 		<info>Bitmap-Bild immer rechtwinklig darstellen</info>
 	</data>
 	<data name="Picture.Open.Filter">
-		<label>Bitmap Dateien|*.bmp;*.gif;*.exig;*.jpg;*.png;*.tiff|Alle Dateien (*.*)|*.*</label>
+		<label>Bilddateien|*.png;*.jpg;*.jpeg;*.gif;*.bmp|Alle Dateien (*.*)|*.*</label>
 	</data>
 	<data name="UnscaledGeoObject.Location">
 		<label>Position</label>
@@ -5701,26 +5809,6 @@
 		<label>Neue Animationsansicht</label>
 		<info>Definieren Sie eine neue Animationsansicht</info>
 	</data>
-	<data name="MenuId.View.NewGDIView">
-		<label>Neue GDI 2D-Ansicht</label>
-		<info>Definieren Sie eine neue GDI 2D-Ansicht</info>
-	</data>
-	<data name="MenuId.GDI2DView.Show">
-		<label>Anzeigen</label>
-		<info>Diese 2D-Ansicht anzeigen (um darin zu zeichnen)</info>
-	</data>
-	<data name="MenuId.GDI2DView.Rename">
-		<label>Umbenennen</label>
-		<info>Diese 2D-Ansicht umbenennen</info>
-	</data>
-	<data name="MenuId.GDI2DView.Remove">
-		<label>Löschen</label>
-		<info>Diese 2D-Ansicht löschen</info>
-	</data>
-	<data name="GDI2DView">
-		<label>GDI 2D-Ansicht</label>
-		<info>GDI 2D-Ansicht (ohne OpenGL): Eigenschaften</info>
-	</data>
 	<data name="MenuId.SelectedObject.ToBackground">
 		<label>In den Hintergrund</label>
 		<info>Dieses Objekt in den Hintergrund verschieben</info>
@@ -5745,9 +5833,6 @@
 		<label>Ebenen Ordnung</label>
 		<info>GDI-Drucken mit Berücksichtigung der Ebenen Ordnung (langsamer)</info>
 	</data>
-	<data name="GDI2DView.Default.Name">
-		<label>GDI Ansicht {0:##}</label>
-	</data>
 	<data name="AnimatedView.Default.Name">
 		<label>Animationsansicht {0:##}</label>
 	</data>
@@ -5758,36 +5843,6 @@
 	<data name="MenuId.CurveDriveCurve.Set">
 		<label>Kurve setzen</label>
 		<info>Die Kurve des Antriebs auf die ausgewählte Kurve setzen</info>
-	</data>
-	<data name="MenuId.GDI2DView.Print">
-		<label>Drucken</label>
-		<info>Diese Ansicht drucken. Verwenden Sie ggf. zuvor die Blatt-Einstellungen.</info>
-	</data>
-	<data name="GDI2DView.PaperSettings">
-		<label>Blatt-Einstellungen</label>
-		<info>Einstellungen für das druckbare Blatt (Breite, Höhe, Sichtbarkeit)</info>
-	</data>
-	<data name="GDI2DView.PaperSettings.PaperWidth">
-		<label>Breite</label>
-		<info>Breite des Papiers in mm</info>
-	</data>
-	<data name="GDI2DView.PaperSettings.PaperHeight">
-		<label>Höhe</label>
-		<info>Höhe des Papiers in mm</info>
-	</data>
-	<data name="GDI2DView.PaperSettings.ShowPaper">
-		<label>Anzeigen</label>
-		<info>Blatt im Hintergrund anzeigen</info>
-	</data>
-	<data name="GDI2DView.PaperSettings.ShowPaperValues">
-		<label>|Anzeigen|Nicht anzeigen</label>
-	</data>
-	<data name="GDI2DView.UseDisplayOrder">
-		<label>Z-Index verwenden</label>
-		<info>Anzeige in der Reihenfolge der Z-Indizes der Layer</info>
-	</data>
-	<data name="GDI2DView.UseDisplayOrderValues">
-		<label>|verwenden|nicht verwenden</label>
 	</data>
 	<data name="DualCurveDrive">
 		<label>Gekoppelte Kurven</label>
@@ -5893,6 +5948,18 @@
 		<label>nicht-periodische Flächen</label>
 		<info>Möglichst nicht-periodische Flächen beim Import verwenden</info>
 	</data>
+	<data name="SvgImport">
+		<label>SVG Datei import</label>
+		<info>Einstellungen für den Import von SVG Dateien</info>
+	</data>
+	<data name="SvgImport.StrokeToFaces">
+		<label>Striche als Flächen</label>
+		<info>Strich-Konturen (Linienbreite, Enden, Ecken, Strichmuster) als Flächen erzeugen statt nur die Mittellinie</info>
+	</data>
+	<data name="SvgImport.RespectPaintOrder">
+		<label>Zeichenreihenfolge berücksichtigen</label>
+		<info>Spätere Flächen von früheren abziehen (SVG-Paint-Order), sodass disjunkte, überlappungsfreie Flächen entstehen</info>
+	</data>
 	<data name="ToolsExpand2Curves.Object1">
 		<label>1. Objekt</label>
 		<info>1. Objekt, das verbunden werden soll</info>
@@ -5994,26 +6061,6 @@
 		<label>Achsenposition</label>
 		<info>Position der Achse ändern</info>
 	</data>
-	<data name="MenuId.MakeTransparent">
-		<label>Transparent machen</label>
-		<info>Dieses Objekt transparent darstellen</info>
-	</data>
-	<data name="MenuId.Solid.Hide">
-		<label>Verbergen</label>
-		<info>Diesen Körper verbergen</info>
-	</data>
-	<data name="MenuId.Selection.Set">
-		<label>Als ausgewählt festlegen</label>
-		<info>Dieses Objekt als einziges ausgewähltes Objekt festlegen</info>
-	</data>
-	<data name="MenuId.Selection.Add">
-		<label>Zur Auswahl hinzufügen</label>
-		<info>Dieses Objekt zu den ausgewählten Objekten hinzufügen</info>
-	</data>
-	<data name="MenuId.Remove">
-		<label>Dieses Objekt entfernen</label>
-		<info>Dieses Objekt aus dem Modell entfernen</info>
-	</data>
 	<data name="MenuId.AddToSelection">
 		<label>Zur Auswahl hinzufügen</label>
 		<info>Dieses Objekt zu den ausgewählten Objekten hinzufügen</info>
@@ -6036,10 +6083,6 @@
 	</data>
 	<data name="MenuId.Solid.ShellToSolid">
 		<label>Schale zu Körper</label>
-	</data>
-	<data name="MenuId.MakeOpaque">
-		<label>Opake Darstellung</label>
-		<info>Dieses Objekt opak (nicht transparent) darstellen</info>
 	</data>
 	<data name="TextToValue.Failed">
 		<label>Ungültige Eingabe</label>
@@ -6075,5 +6118,92 @@
 	<data name="Construct.Plane.DircetionY">
 		<label>Y-Achse der Ebene</label>
 		<info>Y-Achse der Ebene</info>
+	</data>
+	<data name="Constr.Parametrics.Angle">
+		<label>Winkel zwischen Flächen</label>
+		<info>Den Winkel zwischen Flächen eines Körpers ändern</info>
+	</data>
+	<data name="Parametrics.Angle.FaceToRotate">
+		<label>Zu drehende Fläche</label>
+		<info>Die Fläche wählen, die gedreht wird</info>
+	</data>
+	<data name="Parametrics.Angle.MoreFacesToRotate">
+		<label>Weitere zu drehende Flächen</label>
+		<info>Weitere Flächen wählen, die mit der ersten Fläche gedreht werden</info>
+	</data>
+	<data name="Parametrics.Angle.Reference">
+		<label>Bezugsfläche für den Winkel</label>
+		<info>Die Bezugsfläche für den Winkel wählen</info>
+	</data>
+	<data name="Parametrics.Angle.Angle">
+		<label>Drehwinkel</label>
+		<info>Der Winkel, um den die Flächen gedreht werden</info>
+	</data>
+	<data name="Constr.Polygon">
+		<label>Regelmäßiges Polygon</label>
+		<info>Regelmäßiges Polygon zeichnen</info>
+	</data>
+	<data name="Rect.Polygon.Center">
+		<label>Mittelpunkt</label>
+		<info>Mittelpunkt des regelmäßigen Polygons</info>
+	</data>
+	<data name="Rect.Polygon.DiagonalPoint1">
+		<label>Diagonalpunkt</label>
+		<info>1. Diagonalpunkt des regelmäßigen Polygons</info>
+	</data>
+	<data name="Rect.Polygon.DiagonalPoint2">
+		<label>Diagonalpunkt</label>
+		<info>2. Diagonalpunkt des regelmäßigen Polygons</info>
+	</data>
+	<data name="Rect.Polygon.NumberOfSides">
+		<label>Anzahl der Seiten</label>
+		<info>Anzahl der Seiten des regelmäßigen Polygons</info>
+	</data>
+	<data name="Rect.Polygon.Angle">
+		<label>Winkel</label>
+		<info>Winkel eines Eckpunkts</info>
+	</data>
+	<data name="Rect.Polygon.Radius">
+		<label>Radius</label>
+		<info>Innen- oder Außenradius des regelmäßigen Polygons</info>
+	</data>
+	<data name="Rect.Polygon.SideLength">
+		<label>Seitenlänge</label>
+		<info>Seitenlänge des regelmäßigen Polygons</info>
+	</data>
+	<data name="Rect.Polygon.RadiusMode">
+		<label>Radius</label>
+		<info>Innen oder Außenradius spezifizieren</info>
+	</data>
+	<data name="Rect.Polygon.RadiusMode.Values">
+		<label>|Außenradius|Innenradius</label>
+	</data>
+	<data name="MenuId.Constr.Polygon">
+		<label>Regelmäßiges Polygon</label>
+		<info>Regelmäßiges Polygon zeichnen</info>
+	</data>
+	<data name="Polygon.Center">
+		<label>Mittelpunkt</label>
+		<info>Mittelpunkt des regelmäßigen Polygons</info>
+	</data>
+	<data name="Polygon.OuterRadius">
+		<label>Äußerer Radius</label>
+		<info>Äußerer Radius des regelmäßigen Polygons</info>
+	</data>
+	<data name="Polygon.InnerRadius">
+		<label>Innerer Radius</label>
+		<info>Innerer Radius des regelmäßigen Polygons</info>
+	</data>
+	<data name="Polygon.NumberOfSides">
+		<label>Anzahl der Seiten</label>
+		<info>Anzahl der Seiten des regelmäßigen Polygons</info>
+	</data>
+	<data name="Polygon.RotationAngle">
+		<label>Winkel</label>
+		<info>Winkel eines Eckpunktes des regelmäßigen Polygons</info>
+	</data>
+	<data name="Polyline.Polygon">
+		<label>Polygon</label>
+		<info>Daten des regelmäßigen Polygons</info>
 	</data>
 </root>

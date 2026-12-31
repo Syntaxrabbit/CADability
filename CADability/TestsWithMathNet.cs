@@ -13,6 +13,12 @@ using Microsoft.Win32.SafeHandles;
 
 namespace CADability
 {
+    /// <summary>
+    /// Experimental numerical algorithms based on the MathNet optimizers (Newton, Levenberg-Marquardt, trust region): positions of
+    /// points on surfaces, intersections of curves and surfaces and fitting of planes, lines, cones, tori, cylinders and quadrics to
+    /// points. Most of them are alternatives to the methods of <see cref="GaussNewtonMinimizer"/> and are only kept for comparison;
+    /// <see cref="ConeFit"/> is used when a shell is reconstructed from a triangulation. Internal helper, not an entry point of the API.
+    /// </summary>
     static public partial class BoxedSurfaceExtension
     {
         static private double quad(double x) { return x * x * x * x; }
@@ -29,12 +35,12 @@ namespace CADability
         /// <returns></returns>
         public static bool PositionOfMN(ISurface surface, GeoPoint p3d, ref GeoPoint2D res, out double mindist)
         {
-            NewtonMinimizer nm = new NewtonMinimizer(1e-12, 30);
+            NewtonMinimizer nm = new NewtonMinimizer(1e-11, 30);
             IObjectiveFunction iof = ObjectiveFunction.GradientHessian(
                 new Func<Vector<double>, (double, Vector<double>, Matrix<double>)>(delegate (Vector<double> vd)
                 {
                     GeoPoint2D uv = new GeoPoint2D(vd[0], vd[1]);
-                    surface.Derivation2At(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv);
+                    surface.Derivative2At(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv);
                     double val = (p3d.x - loc.x) * (p3d.x - loc.x) + (p3d.y - loc.y) * (p3d.y - loc.y) + (p3d.z - loc.z) * (p3d.z - loc.z);
                     double u = -2 * du.x * (p3d.x - loc.x) - 2 * du.y * (p3d.y - loc.y) - 2 * du.z * (p3d.z - loc.z);
                     double v = -2 * dv.x * (p3d.x - loc.x) - 2 * dv.y * (p3d.y - loc.y) - 2 * dv.z * (p3d.z - loc.z);
@@ -82,7 +88,7 @@ namespace CADability
                 new Func<Vector<double>, Vector<double>, Matrix<double>>(delegate (Vector<double> vd, Vector<double> ox) // derivatives
                 {   // these are the derivations for PointAt(uv)-p3d in x, y and z
                     GeoPoint2D uv = new GeoPoint2D(vd[0], vd[1]);
-                    surface.DerivationAt(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv);
+                    surface.DerivativeAt(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv);
                     var prime = new DenseMatrix(3, 2);
                     prime[0, 0] = du.x;
                     prime[0, 1] = dv.x;
@@ -97,7 +103,14 @@ namespace CADability
                 NonlinearMinimizationResult mres = lm.FindMinimum(iom, new DenseVector(new double[] { res.x, res.y }));
                 res = new GeoPoint2D(mres.MinimizingPoint[0], mres.MinimizingPoint[1]);
                 mindist = (p3d.x - mres.MinimizedValues[0]) * (p3d.x - mres.MinimizedValues[0]) + (p3d.y - mres.MinimizedValues[1]) * (p3d.y - mres.MinimizedValues[1]) + (p3d.z - mres.MinimizedValues[2]) * (p3d.z - mres.MinimizedValues[2]);
+                if (mres.ReasonForExit == ExitCondition.RelativePoints || mres.ReasonForExit == ExitCondition.RelativeGradient || mres.ReasonForExit == ExitCondition.Converged)
+                {
                 return true;
+            }
+                else
+                {
+                    return false;
+                }
             }
             catch
             {
@@ -106,7 +119,228 @@ namespace CADability
                 return false;
             }
         }
-        public static void Test()
+        public static bool FindTangentialIntersectionPoint(GeoPoint planeLocation, GeoVector planeNormal, ISurface surface1, ISurface surface2, out GeoPoint2D uv1, out GeoPoint2D uv2,
+            GeoPoint2D? uv1s = null, GeoPoint2D? uv2s = null)
+        {
+            if (uv1s.HasValue && uv2s.HasValue)
+            {
+                uv1 = uv1s.Value;
+                uv2 = uv2s.Value;
+            }
+            else
+            {
+                uv1 = surface1.PositionOf(planeLocation);
+                uv2 = surface2.PositionOf(planeLocation);
+            }
+            // System.Diagnostics.Trace.WriteLine("ohne Jacobi");
+
+            var pHat = planeNormal.Normalized;
+
+            // Parametervektor p = [u1, v1, u2, v2]
+            var p0 = Vector<double>.Build.DenseOfArray(new[] { uv1.x, uv1.y, uv2.x, uv2.y });
+
+            // ---- Residuenfunktion r(p) (ignoriert observedX) ----
+            Func<Vector<double>, Vector<double>, Vector<double>> residual = (p, observedXdumy) =>
+            {
+                double u1 = p[0], v1 = p[1], u2 = p[2], v2 = p[3];
+                //System.Diagnostics.Trace.WriteLine($"uv: {u1}; {v1}; {u2}; {v2}");
+                surface1.DerivativeAt(new GeoPoint2D(u1, v1), out var P1, out var Su1, out var Sv1);
+                surface2.DerivativeAt(new GeoPoint2D(u2, v2), out var P2, out var Su2, out var Sv2);
+                // Residuenblöcke
+                var rp = P1 - P2;                          // 3
+                double rpi = pHat * (P1 - planeLocation);  // 1
+                var n1 = (Su1 ^ Sv1).Normalized;
+                var n2 = (Su2 ^ Sv2).Normalized;
+                var rn = n1 ^ n2;                           // 3  (parallel/antiparallel => 0)
+
+                // Gewichte (bei Bedarf anpassen/parametrisieren)
+                double wp = 1.0;   // Positionsfehler
+                double wpi = 2.0;  // Ebenenbedingung
+                double wn = 0.5;   // Normalenparallelität
+
+                return Vector<double>.Build.DenseOfArray(new double[] {
+                    Math.Sqrt(wp)*rp.x, Math.Sqrt(wp)*rp.y, Math.Sqrt(wp)*rp.z,
+                    Math.Sqrt(wpi)*rpi,
+                    Math.Sqrt(wn)*rn.x, Math.Sqrt(wn)*rn.y, Math.Sqrt(wn)*rn.z });
+            };
+
+            // Länge des Residuenvektors für observedY/weight bestimmen (hier 7)
+            int m = 7;
+
+            // ---- Dummy-Observations ----
+            // Variante A: Leerer X-Vektor (wenn deine MathNet-Version das akzeptiert)
+            // var observedX = Vector<double>.Build.Dense(0);
+
+            // Variante B (robust): Ein Dummy-X, das du in f(...) ignorierst
+            var observedX = Vector<double>.Build.Dense(m, 0.0);
+
+            // Zielwerte y = 0 (wir minimieren ||r(p)||^2)
+            var observedY = Vector<double>.Build.Dense(m, 0.0);
+
+            // (Optional) separater Weight-Vektor, falls du Gewichte NICHT in r eingearbeitet hast:
+            Vector<double> weight = null; // oder: DenseOfArray(new[]{ wp,wp,wp, wpi, wn,wn,wn });
+
+            // ObjectiveModel bauen
+            var model = ObjectiveFunction.NonlinearModel(residual, observedX, observedY, weight, accuracyOrder: 2);
+
+            var lm = new LevenbergMarquardtMinimizer();
+            SolverTrace.Record("MathNet.LM");
+            var result = lm.FindMinimum(model, p0);
+
+            // Akzeptanz prüfen (zusätzlich mit expliziten Toleranzen)
+            var r = residual(result.MinimizingPoint, observedX);
+            double rpNorm = Math.Sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+            double rpiAbs = Math.Abs(r[3]);
+            double rnNorm = Math.Sqrt(r[4] * r[4] + r[5] * r[5] + r[6] * r[6]);
+
+            // Toleranzen ggf. skalieren an deine Längeneinheit:
+            const double epsPos = 1e-3;
+            const double epsPlane = 1e-3;
+            const double epsNorm = 1e-3;
+
+            bool ok = (result.ReasonForExit == ExitCondition.Converged || result.ReasonForExit == ExitCondition.RelativePoints || result.ReasonForExit == ExitCondition.RelativeGradient)
+                      && rpNorm <= epsPos && rpiAbs <= epsPlane && rnNorm <= epsNorm;
+
+            if (!ok) return false;
+
+            uv1 = new GeoPoint2D(result.MinimizingPoint[0], result.MinimizingPoint[1]);
+            uv2 = new GeoPoint2D(result.MinimizingPoint[2], result.MinimizingPoint[3]);
+            return true;
+        }
+
+
+        public static bool FindTangentialIntersectionPointJ(GeoPoint planeLocation, GeoVector planeNormal, ISurface s1, ISurface s2, out GeoPoint2D uv1, out GeoPoint2D uv2)
+        {
+            uv1 = s1.PositionOf(planeLocation);
+            uv2 = s2.PositionOf(planeLocation);
+
+            var pHat = planeNormal.Normalized;
+            var p0 = Vector<double>.Build.DenseOfArray(new[] { uv1.x, uv1.y, uv2.x, uv2.y });
+            //System.Diagnostics.Trace.WriteLine("mit Jacobi");
+
+            // Gewichte (je nach Maßstab ggf. anpassen)
+            double wp = 1.0, wpi = 2.0, wn = 0.5;
+            double swp = Math.Sqrt(wp), swpi = Math.Sqrt(wpi), swn = Math.Sqrt(wn);
+
+            // Hilfsfunktion: Oberflächen & Ableitungen auswerten
+            void Eval(double u1, double v1, double u2, double v2,
+                      out GeoPoint P1, out GeoVector Su1, out GeoVector Sv1, out GeoVector Suu1, out GeoVector Svv1, out GeoVector Suv1,
+                      out GeoPoint P2, out GeoVector Su2, out GeoVector Sv2, out GeoVector Suu2, out GeoVector Svv2, out GeoVector Suv2,
+                      out GeoVector n1, out GeoVector n2, out GeoVector nh1, out GeoVector nh2,
+                      out double n1Norm, out double n2Norm)
+            {
+                s1.Derivative2At(new GeoPoint2D(u1, v1), out P1, out Su1, out Sv1, out Suu1, out Svv1, out Suv1);
+                s2.Derivative2At(new GeoPoint2D(u2, v2), out P2, out Su2, out Sv2, out Suu2, out Svv2, out Suv2);
+                n1 = Su1 ^ Sv1; n2 = Su2 ^ Sv2;
+                n1Norm = n1.Length; n2Norm = n2.Length;
+                nh1 = n1 / n1Norm; nh2 = n2 / n2Norm; // normalisierte Normalen
+            }
+
+            // Residuen-Vektor r(p)
+            Func<Vector<double>, Vector<double>, Vector<double>> function = (p, obsX) =>
+            {
+                double u1 = p[0], v1 = p[1], u2 = p[2], v2 = p[3];
+                //System.Diagnostics.Trace.WriteLine($"uv: {u1}; {v1}; {u2}; {v2}");
+
+                s1.DerivativeAt(new GeoPoint2D(u1, v1), out var P1, out var Su1, out var Sv1);
+                s2.DerivativeAt(new GeoPoint2D(u2, v2), out var P2, out var Su2, out var Sv2);
+                GeoVector n1 = Su1 ^ Sv1, n2 = Su2 ^ Sv2;
+                GeoVector nh1 = n1.Normalized, nh2 = n2.Normalized;
+                var rp = P1 - P2;                         // 3
+                double rpi = pHat * (P1 - planeLocation); // 1
+                var rn = nh1 ^ nh2;                       // 3
+
+                return Vector<double>.Build.DenseOfArray(new double[] {
+                    swp*rp.x, swp*rp.y, swp*rp.z,
+                    swpi*rpi,
+                    swn*rn.x, swn*rn.y, swn*rn.z });
+            };
+
+            // Jacobian J = ∂r/∂p  (7 x 4)
+            Func<Vector<double>, Vector<double>, Matrix<double>> derivatives = (p, obsX) =>
+            {
+                double u1 = p[0], v1 = p[1], u2 = p[2], v2 = p[3];
+
+                Eval(u1, v1, u2, v2,
+                     out var P1, out var Su1, out var Sv1, out var Suu1, out var Svv1, out var Suv1,
+                     out var P2, out var Su2, out var Sv2, out var Suu2, out var Svv2, out var Suv2,
+                     out var n1, out var n2, out var nh1, out var nh2,
+                     out var n1Norm, out var n2Norm);
+
+                var J = Matrix<double>.Build.Dense(7, 4);
+
+                // r_p (Zeilen 0..2): P1-P2
+                // ∂/∂u1,v1: +S1u, +S1v ; ∂/∂u2,v2: -S2u, -S2v
+                // Zeile 0 -> x, 1 -> y, 2 -> z
+                J[0, 0] = swp * Su1.x; J[0, 1] = swp * Sv1.x; J[0, 2] = -swp * Su2.x; J[0, 3] = -swp * Sv2.x;
+                J[1, 0] = swp * Su1.y; J[1, 1] = swp * Sv1.y; J[1, 2] = -swp * Su2.y; J[1, 3] = -swp * Sv2.y;
+                J[2, 0] = swp * Su1.z; J[2, 1] = swp * Sv1.z; J[2, 2] = -swp * Su2.z; J[2, 3] = -swp * Sv2.z;
+
+                // r_pi (Zeile 3): pHat·(P1-planeLocation)
+                J[3, 0] = swpi * pHat * (Su1);
+                J[3, 1] = swpi * pHat * (Sv1);
+                J[3, 2] = 0.0;
+                J[3, 3] = 0.0;
+
+                // r_n (Zeilen 4..6): nh1 x nh2
+                // dnh = (I - nh nh^T) * dn / ||n||
+                // dn1/du1 = Suu1 x Sv1 + Su1 x Suv1,  dn1/dv1 = Suv1 x Sv1 + Su1 x Svv1
+                // dn2/du2 = Suu2 x Sv2 + Su2 x Suv2,  dn2/dv2 = Suv2 x Sv2 + Su2 x Svv2
+                GeoVector Proj(GeoVector nh, GeoVector v) => v - (nh * v) * nh; // (I - nh nh^T) v
+
+                var dn1_du1 = Suu1 ^ Sv1 + Su1 ^ Suv1;
+                var dn1_dv1 = Suv1 ^ Sv1 + Su1 ^ Svv1;
+                var dn2_du2 = Suu2 ^ Sv2 + Su2 ^ Suv2;
+                var dn2_dv2 = Suv2 ^ Sv2 + Su2 ^ Svv2;
+
+                var dnh1_du1 = Proj(nh1, dn1_du1) / n1Norm;
+                var dnh1_dv1 = Proj(nh1, dn1_dv1) / n1Norm;
+                var dnh2_du2 = Proj(nh2, dn2_du2) / n2Norm;
+                var dnh2_dv2 = Proj(nh2, dn2_dv2) / n2Norm;
+
+                var drn_du1 = dnh1_du1 ^ nh2;
+                var drn_dv1 = dnh1_dv1 ^ nh2;
+                var drn_du2 = nh1 ^ dnh2_du2;
+                var drn_dv2 = nh1 ^ dnh2_dv2;
+
+                // in Zeilen 4..6 eintragen (x,y,z)
+                // Skalenfaktor swn nicht vergessen
+                J[4, 0] = swn * drn_du1.x; J[4, 1] = swn * drn_dv1.x; J[4, 2] = swn * drn_du2.x; J[4, 3] = swn * drn_dv2.x;
+                J[5, 0] = swn * drn_du1.y; J[5, 1] = swn * drn_dv1.y; J[5, 2] = swn * drn_du2.y; J[5, 3] = swn * drn_dv2.y;
+                J[6, 0] = swn * drn_du1.z; J[6, 1] = swn * drn_dv1.z; J[6, 2] = swn * drn_du2.z; J[6, 3] = swn * drn_dv2.z;
+
+                return J;
+            };
+
+            // Dummy-Observations (werden nicht benutzt, müssen aber die richtige Länge haben)
+            int m = 7;
+            var observedX = Vector<double>.Build.Dense(m, 0.0); // ignoriert
+            var observedY = Vector<double>.Build.Dense(m, 0.0); // Minimiert ||r||^2
+
+            var model = ObjectiveFunction.NonlinearModel(function, derivatives, observedX, observedY, weight: null);
+            var lm = new LevenbergMarquardtMinimizer();
+            SolverTrace.Record("MathNet.LM");
+            var result = lm.FindMinimum(model, p0);
+
+            // Erfolg prüfen (optionale Toleranzen)
+            var r = function(result.MinimizingPoint, observedX);
+            double rpNorm = Math.Sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+            double rpiAbs = Math.Abs(r[3]);
+            double rnNorm = Math.Sqrt(r[4] * r[4] + r[5] * r[5] + r[6] * r[6]);
+
+            const double epsPos = 1e-6, epsPlane = 1e-6, epsNorm = 1e-3;
+
+            bool ok = (result.ReasonForExit == ExitCondition.Converged)
+                      && rpNorm <= epsPos && rpiAbs <= epsPlane && rnNorm <= epsNorm;
+
+            if (!ok) { return false; }
+
+            uv1 = new GeoPoint2D(result.MinimizingPoint[0], result.MinimizingPoint[1]);
+            uv2 = new GeoPoint2D(result.MinimizingPoint[2], result.MinimizingPoint[3]);
+            return true;
+        }
+
+        internal static void Test() // an empty probe, public by mistake up to 1.9.3
         {
         }
         public static bool CurveIntersection2D(ICurve2D curve1, double spar1, double epar1, ICurve2D curve2, double spar2, double epar2, ref double par1, ref double par2, ref GeoPoint2D ip)
@@ -143,48 +377,16 @@ namespace CADability
                 return false;
             }
         }
+        /// <summary>
+        /// The intersection of <paramref name="curve"/> and <paramref name="surface"/> from a start value that may be far
+        /// away, see <see cref="SurfaceIntersectionNewton.CurveAndSurface"/>. That replaced the Newton minimizer of the
+        /// squared distance (with second derivatives) below, which threw a MaximumIterationsException wherever it did not
+        /// converge - the most frequent exception of the BRep operations.
+        /// </summary>
         public static bool CurveSurfaceIntersection(ISurface surface, ICurve curve, ref GeoPoint2D uvOnSurface, ref double uOnCurve, out GeoPoint ip)
         {
-            NewtonMinimizer nm = new NewtonMinimizer(1e-12, 30, true);
-            GeoPoint lastIp = GeoPoint.Origin;
-            IObjectiveFunction iof = ObjectiveFunction.GradientHessian(
-                new Func<Vector<double>, (double, Vector<double>, Matrix<double>)>(delegate (Vector<double> vd)
-                {
-                    GeoPoint2D uv = new GeoPoint2D(vd[0], vd[1]); // parameter on surface
-                    surface.Derivation2At(uv, out GeoPoint s, out GeoVector su, out GeoVector sv, out GeoVector suu, out GeoVector svv, out GeoVector suv);
-                    double t = vd[2]; // parameter on curve
-                    curve.TryPointDeriv2At(t, out GeoPoint c, out GeoVector ct, out GeoVector ctt);
-                    double val = c & s; // the squared distance between the two points, which newton has to minimize
-                    lastIp = new GeoPoint(c, s); // remember last intersection point
-                    Vector<double> gradient = new DenseVector(new double[] {
-                        2 * (s.x - c.x) * su.x + 2 * (s.y - c.y) * su.y + 2 * (s.z - c.z) * su.z,
-                        2 * (s.x - c.x) * sv.x + 2 * (s.y - c.y) * sv.y + 2 * (s.z - c.z) * sv.z,
-                        -2 * (s.x - c.x) * ct.x - 2 * (s.y - c.y) * ct.y - 2 * (s.z - c.z) * ct.z
-                    });
-                    Matrix<double> hessian = new DenseMatrix(3, 3);
-                    hessian[0, 0] = 2 * (s.x - c.x) * suu.x + 2 * su.x * su.x + 2 * (s.y - c.y) * suu.y + 2 * su.y * su.y + 2 * (s.z - c.z) * suu.z + 2 * su.z * su.z;
-                    hessian[1, 1] = 2 * (s.x - c.x) * svv.x + 2 * sv.x * sv.x + 2 * (s.y - c.y) * svv.y + 2 * sv.y * sv.y + 2 * (s.z - c.z) * svv.z + 2 * sv.z * sv.z;
-                    hessian[2, 2] = 2 * ct.x * ct.x - 2 * ctt.x * (s.x - c.x) + 2 * ct.y * ct.y - 2 * ctt.y * (s.y - c.y) + 2 * ct.z * ct.z - 2 * ctt.z * (s.z - c.z);
-                    hessian[0, 1] = hessian[1, 0] = 2 * su.x * sv.x + 2 * (s.x - c.x) * suv.x + 2 * su.y * sv.y + 2 * (s.y - c.y) * suv.y + 2 * su.z * sv.z + 2 * (s.z - c.z) * suv.z;
-                    hessian[0, 2] = hessian[2, 0] = -2 * ct.x * su.x - 2 * ct.y * su.y - 2 * ct.z * su.z;
-                    hessian[1, 2] = hessian[2, 1] = -2 * ct.x * sv.x - 2 * ct.y * sv.y - 2 * ct.z * sv.z;
-                    return (val, gradient, hessian);
-                }));
-            try
-            {
-                MinimizationResult mres = nm.FindMinimum(iof, new DenseVector(new double[] { uvOnSurface.x, uvOnSurface.y, uOnCurve }));
-                uvOnSurface = new GeoPoint2D(mres.MinimizingPoint[0], mres.MinimizingPoint[1]);
-                uOnCurve = mres.MinimizingPoint[2];
-                ip = lastIp;
-                return true;
+            return SurfaceIntersectionNewton.CurveAndSurface(surface, curve, ref uvOnSurface, ref uOnCurve, out ip);
             }
-            catch (Exception)
-            {
-                ip = GeoPoint.Origin;
-                return false;
-            }
-        }
-
         public static bool CurveSurfaceIntersection(ISurface surface, ICurve curve, BoundingRect surfaceBounds, double uOnCurveMin, double uOnCurveMax, ref GeoPoint2D uvOnSurface, ref double uOnCurve, out GeoPoint ip)
         {
             Vector<double> observedX = new DenseVector(3); // there is no need to set values, index 0 is for x, 1 for y and 2 for z
@@ -204,7 +406,7 @@ namespace CADability
                 new Func<Vector<double>, Vector<double>, Matrix<double>>(delegate (Vector<double> vd, Vector<double> ox) // derivatives
                 {   // these are the derivations for PointAt(uv)-p3d in x, y and z
                     GeoPoint2D uv = new GeoPoint2D(vd[0], vd[1]);
-                    surface.DerivationAt(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv);
+                    surface.DerivativeAt(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv);
                     double t = vd[2]; // parameter on curve
                     GeoVector dt = curve.DirectionAt(t);
                     var prime = new DenseMatrix(3, 3);
@@ -260,7 +462,7 @@ namespace CADability
                 new Func<Vector<double>, Vector<double>, Matrix<double>>(delegate (Vector<double> vd, Vector<double> ox) // derivatives
                 {   // these are the derivations for PointAt(uv)-p3d in x, y and z
                     GeoPoint2D uv = new GeoPoint2D(vd[0], vd[1]);
-                    surface.DerivationAt(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv);
+                    surface.DerivativeAt(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv);
                     double t = vd[2]; // parameter on curve
                     GeoVector dt = curve.DirectionAt(t);
                     var prime = new DenseMatrix(3, 3);
@@ -315,9 +517,9 @@ namespace CADability
                     return new DenseVector(new double[] { p.x - c.x, p.y - c.y, p.z - c.z });
                 }),
                 new Func<Vector<double>, Vector<double>, Matrix<double>>(delegate (Vector<double> vd, Vector<double> ox) // derivatives
-                {   // these are the derivations for PointAt(uv)-p3d in x, y and z
+                {   // these are the derivatives for PointAt(uv)-p3d in x, y and z
                     GeoPoint2D uv = new GeoPoint2D(vd[0], vd[1]);
-                    surface.DerivationAt(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv);
+                    surface.DerivativeAt(uv, out GeoPoint loc, out GeoVector du, out GeoVector dv);
                     double t = vd[2]; // parameter on curve
                     GeoVector dt = curve.DirectionAt(t);
                     var prime = new DenseMatrix(3, 3);
@@ -347,48 +549,153 @@ namespace CADability
             }
         }
 
+
+        public static bool CurveSurfaceIntersectionLM_Tangential(ISurface surface, ICurve curve, ref GeoPoint2D uvOnSurface, ref double uOnCurve, out GeoPoint ip)
+        {
+            // 4 residuals: 3 for position difference, 1 for tangency constraint
+            Vector<double> observedX = new DenseVector(4);
+            Vector<double> observedY = new DenseVector(new double[] { 0, 0, 0, 0 });
+
+            GeoPoint lastip = GeoPoint.Origin;
+
+            // More iterations are often needed near tangency.
+            var lm = new LevenbergMarquardtMinimizer(maximumIterations: 25);
+
+            // Curve access (index: 0 point, 1 first deriv, 2 second deriv)
+            static void CurvePDT(ICurve c, double t, out GeoPoint P, out GeoVector Dt, out GeoVector Dtt)
+            {
+                var pd = c.PointAndDerivativesAt(t, 2);
+                GeoVector pv = pd[0];
+                GeoVector d1 = pd[1];
+                GeoVector d2 = pd[2];
+
+                P = new GeoPoint(pv.x, pv.y, pv.z);
+                Dt = d1;
+                Dtt = d2;
+            }
+
+            // Adaptive weight for tangency equation:
+            // - scaled by |Su x Sv| and |Ct| to avoid unit problems
+            // - increased when the positional residual is already small (near the intersection locus)
+            static double TangencyWeight(GeoVector r, GeoVector N, GeoVector Ct)
+            {
+                double rLen = r.Length;
+                double scale = (N.Length * (Ct.Length + 1e-30)) + 1e-30;
+                double w = 1.0 / scale;
+
+                // ramp up weight close to the intersection (important for tangency)
+                w *= 1.0 + (1.0 / (1e-6 + rLen));
+                return w;
+            }
+
+            IObjectiveModel iom = ObjectiveFunction.NonlinearModel(
+                // Function: residual vector (length 4)
+                new Func<Vector<double>, Vector<double>, Vector<double>>((vd, ox) =>
+                {
+                    double u = vd[0];
+                    double v = vd[1];
+                    double t = vd[2];
+
+                    // Surface derivatives up to second order
+                    surface.Derivative2At(
+                        new GeoPoint2D(u, v),
+                        out GeoPoint S,
+                        out GeoVector Su, out GeoVector Sv,
+                        out GeoVector Suu, out GeoVector Svv, out GeoVector Suv);
+
+                    // Curve point + first/second derivative
+                    CurvePDT(curve, t, out GeoPoint C, out GeoVector Ct, out GeoVector Ctt);
+
+                    // Positional residual r = S - C
+                    GeoVector r = S - C;
+
+                    // Tangency residual q = (Su x Sv) · Ct
+                    GeoVector N = Su ^ Sv;
+                    double q = N * Ct;
+
+                    double w = TangencyWeight(r, N, Ct);
+
+                    lastip = new GeoPoint(C, S);
+
+                    return new DenseVector(new double[] { r.x, r.y, r.z, w * q });
+                }),
+
+                // Derivatives: Jacobian matrix (4x3)
+                new Func<Vector<double>, Vector<double>, Matrix<double>>((vd, ox) =>
+                {
+                    double u = vd[0];
+                    double v = vd[1];
+                    double t = vd[2];
+
+                    surface.Derivative2At(
+                        new GeoPoint2D(u, v),
+                        out GeoPoint S,
+                        out GeoVector Su, out GeoVector Sv,
+                        out GeoVector Suu, out GeoVector Svv, out GeoVector Suv);
+
+                    CurvePDT(curve, t, out GeoPoint C, out GeoVector Ct, out GeoVector Ctt);
+
+                    GeoVector r = S - C;
+
+                    GeoVector N = Su ^ Sv;
+                    double w = TangencyWeight(r, N, Ct);
+
+                    // Jacobian: rows correspond to residual components
+                    // columns correspond to variables (u, v, t)
+                    var J = new DenseMatrix(4, 3);
+
+                    // r = S - C
+                    // dr/du = Su, dr/dv = Sv, dr/dt = -Ct
+                    J[0, 0] = Su.x; J[0, 1] = Sv.x; J[0, 2] = -Ct.x;
+                    J[1, 0] = Su.y; J[1, 1] = Sv.y; J[1, 2] = -Ct.y;
+                    J[2, 0] = Su.z; J[2, 1] = Sv.z; J[2, 2] = -Ct.z;
+
+                    // q = (Su x Sv) · Ct
+                    // N = Su x Sv
+                    // dN/du = Suu x Sv + Su x Suv
+                    // dN/dv = Suv x Sv + Su x Svv
+                    GeoVector Nu = Suu ^ Sv + Su ^ Suv;
+                    GeoVector Nv = Suv ^ Sv + Su ^ Svv;
+
+                    // dq/du = Nu · Ct
+                    // dq/dv = Nv · Ct
+                    // dq/dt = N  · Ctt
+                    double dqdu = Nu * Ct;
+                    double dqdv = Nv * Ct;
+                    double dqdt = N * Ctt;
+
+                    J[3, 0] = w * dqdu;
+                    J[3, 1] = w * dqdv;
+                    J[3, 2] = w * dqdt;
+
+                    return J;
+                }),
+                observedX, observedY);
+
+            try
+            {
+                var start = new DenseVector(new double[] { uvOnSurface.x, uvOnSurface.y, uOnCurve });
+                NonlinearMinimizationResult mres = lm.FindMinimum(iom, start);
+
+                uvOnSurface = new GeoPoint2D(mres.MinimizingPoint[0], mres.MinimizingPoint[1]);
+                uOnCurve = mres.MinimizingPoint[2];
+
+                ip = lastip;
+                return mres.ReasonForExit == ExitCondition.Converged || mres.ReasonForExit == ExitCondition.RelativePoints || mres.ReasonForExit == ExitCondition.RelativeGradient;
+            }
+            catch
+            {
+                ip = lastip;
+                return false;
+            }
+        }
+
         public static bool SurfacesIntersectionLM(ISurface surface1, ISurface surface2, ISurface surface3, ref GeoPoint2D uv1, ref GeoPoint2D uv2, ref GeoPoint2D uv3, ref GeoPoint ip)
         {
-            //Polynom implicitSurface1 = null, implicitSurface2 = null, implicitSurface3 = null;
-            //if (surface1 is ISurfaceImpl si1) implicitSurface1 = si1.GetImplicitPolynomial();
-            //if (surface2 is ISurfaceImpl si2) implicitSurface2 = si2.GetImplicitPolynomial();
-            //if (surface3 is ISurfaceImpl si3) implicitSurface3 = si3.GetImplicitPolynomial();
-            //List<ISurface> notimpl = new List<ISurface>();
-            //notimpl.Add(surface1); notimpl.Add(surface2); notimpl.Add(surface3);
-            //List<Polynom> polynoms = new List<Polynom>();
-            //List<GeoPoint2D> luv = new List<GeoPoint2D>(new GeoPoint2D[] { uv1, uv2, uv3 });
-            //if (implicitSurface3 != null)
-            //{
-            //    notimpl.RemoveAt(2);
-            //    luv.RemoveAt(2);
-            //    polynoms.Add(implicitSurface3);
-            //}
-            //if (implicitSurface2 != null)
-            //{
-            //    notimpl.RemoveAt(1);
-            //    luv.RemoveAt(1);
-            //    polynoms.Add(implicitSurface2);
-            //}
-            //if (implicitSurface1 != null)
-            //{
-            //    notimpl.RemoveAt(0);
-            //    luv.RemoveAt(0);
-            //    polynoms.Add(implicitSurface1);
-            //}
-            //if (polynoms.Count == 3)
-            //{
-            //    if (SurfacesIntersectionLM(polynoms[0], polynoms[1], polynoms[2], ref ip))
-            //    {
-            //        uv1 = surface1.PositionOf(ip);
-            //        uv2 = surface2.PositionOf(ip);
-            //        uv3 = surface3.PositionOf(ip);
-            //        return true;
-            //    }
-            //}
             Vector<double> observedX = new DenseVector(9); // there is no need to set values
             Vector<double> observedY = new DenseVector(new double[] { 0, 0, 0, 0, 0, 0, 0, 0, 0 }); // this is the data we want to achieve
             GeoPoint lastip = GeoPoint.Origin;
-            LevenbergMarquardtMinimizer lm = new LevenbergMarquardtMinimizer(maximumIterations: 10);
+            LevenbergMarquardtMinimizer lm = new LevenbergMarquardtMinimizer(maximumIterations: 20);
             IObjectiveModel iom = ObjectiveFunction.NonlinearModel(
                 new Func<Vector<double>, Vector<double>, Vector<double>>(delegate (Vector<double> vd, Vector<double> ox) // function
                 {
@@ -399,9 +706,9 @@ namespace CADability
                 }),
                 new Func<Vector<double>, Vector<double>, Matrix<double>>(delegate (Vector<double> vd, Vector<double> ox) // derivatives
                 {   // these are the derivations for p1-p2, p2-3 and p3-p1 in x, y and z
-                    surface1.DerivationAt(new GeoPoint2D(vd[0], vd[1]), out GeoPoint loc1, out GeoVector du1, out GeoVector dv1);
-                    surface2.DerivationAt(new GeoPoint2D(vd[2], vd[3]), out GeoPoint loc2, out GeoVector du2, out GeoVector dv2);
-                    surface3.DerivationAt(new GeoPoint2D(vd[4], vd[5]), out GeoPoint loc3, out GeoVector du3, out GeoVector dv3);
+                    surface1.DerivativeAt(new GeoPoint2D(vd[0], vd[1]), out GeoPoint loc1, out GeoVector du1, out GeoVector dv1);
+                    surface2.DerivativeAt(new GeoPoint2D(vd[2], vd[3]), out GeoPoint loc2, out GeoVector du2, out GeoVector dv2);
+                    surface3.DerivativeAt(new GeoPoint2D(vd[4], vd[5]), out GeoPoint loc3, out GeoVector du3, out GeoVector dv3);
                     var prime = new DenseMatrix(9, 6);
                     prime[0, 0] = du1.x;
                     prime[0, 1] = dv1.x;
@@ -461,14 +768,16 @@ namespace CADability
                 }), observedX, observedY);
             try
             {
+                SolverTrace.Record("MathNet.LM");
                 NonlinearMinimizationResult mres = lm.FindMinimum(iom, new DenseVector(new double[] { uv1.x, uv1.y, uv2.x, uv2.y, uv3.x, uv3.y }));
-                if (mres.ReasonForExit == ExitCondition.Converged)
+                if (mres.ReasonForExit == ExitCondition.Converged || mres.ReasonForExit == ExitCondition.RelativeGradient || mres.ReasonForExit == ExitCondition.RelativePoints)
                 {
                     uv1 = new GeoPoint2D(mres.MinimizingPoint[0], mres.MinimizingPoint[1]);
                     uv2 = new GeoPoint2D(mres.MinimizingPoint[2], mres.MinimizingPoint[3]);
                     uv3 = new GeoPoint2D(mres.MinimizingPoint[4], mres.MinimizingPoint[5]);
                     GeoPoint p1 = surface1.PointAt(uv1);
                     ip = new GeoPoint(surface1.PointAt(uv1), surface2.PointAt(uv2), surface3.PointAt(uv3));
+                    // we could use the distances of the three points to decide whether the result is good
                     return true;
                 }
                 else
@@ -751,7 +1060,6 @@ namespace CADability
             //dfdnx: diff(f, a, 1);
             //dfdny: diff(f, b, 1);
             //dfdt: diff(f, t, 1);
-            //stringout("C:/Temp/coneapprox.txt", values);
             // yields:
             //f: (dz * (pz - cz) + dy * (py - cy) + dx * (px - cx)) ^ 2 - (dz ^ 2 + dy ^ 2 + dx ^ 2) * ((pz - cz) ^ 2 + (py - cy) ^ 2 + (px - cx) ^ 2) * cos(t) ^ 2;
             //dfdcx: 2 * (dz ^ 2 + dy ^ 2 + dx ^ 2) * (px - cx) * cos(t) ^ 2 - 2 * dx * (dz * (pz - cz) + dy * (py - cy) + dx * (px - cx));
@@ -867,7 +1175,6 @@ namespace CADability
             //dfdny: diff(f, ny, 1);
             //dfdnz: diff(f, nz, 1);
             //dfdr: diff(f, r, 1);
-            //stringout("C:/Temp/torusapprox.txt", values);
 
             // parameters: { cx,cy,cz,nx,ny,nz,r} wher xc,cy,cz is the center of the torus, nx,ny,nz the normal, length of (nx,ny,nz) the major radius, r the minor radius
             Vector<double> observedX = new DenseVector(points.Length); // there is no need to set values
@@ -970,7 +1277,6 @@ namespace CADability
             //dfda: diff(f, a, 1);
             //dfdb: diff(f, b, 1);
             //dfdr: diff(f, r, 1);
-            //stringout("C:/Temp/cylapprox.txt", values);
             /*
                 f:r^2+sin(b)^2*(pz-cz)^2-(pz-cz)^2+sin(a)^2*cos(b)^2*(py-cy)^2-(py-cy)^2+cos(a)^2*cos(b)^2*(px-cx)^2-(px-cx)^2;
                 dfdcx:2*(px-cx)-2*cos(a)^2*cos(b)^2*(px-cx);
@@ -1068,7 +1374,6 @@ namespace CADability
             // q: a*x^2 + b*y^2 + c*x*y + d*x + e*y -f;
             // solve ([q,diff(q,x)],[x,y]);
             // solve ([q,diff(q,y)],[x,y]);
-            // stringout("C:/Temp/quadric2d.txt", values);
             // dx: [[x = -(c * sqrt((4 * a ^ 2 * b - a * c ^ 2) * f + a ^ 2 * e ^ 2 - a * c * d * e + a * b * d ^ 2) + a * c * e - 2 * a * b * d) / (a * c ^ 2 - 4 * a ^ 2 * b),y = (2 * sqrt((4 * a ^ 2 * b - a * c ^ 2) * f + a ^ 2 * e ^ 2 - a * c * d * e + a * b * d ^ 2) + 2 * a * e - c * d) / (c ^ 2 - 4 * a * b)],[x = (c * sqrt((4 * a ^ 2 * b - a * c ^ 2) * f + a ^ 2 * e ^ 2 - a * c * d * e + a * b * d ^ 2) - a * c * e + 2 * a * b * d) / (a * c ^ 2 - 4 * a ^ 2 * b),y = -(2 * sqrt((4 * a ^ 2 * b - a * c ^ 2) * f + a ^ 2 * e ^ 2 - a * c * d * e + a * b * d ^ 2) - 2 * a * e + c * d) / (c ^ 2 - 4 * a * b)]];
             // dy: [[x = -(2 * sqrt((4 * a * b ^ 2 - b * c ^ 2) * f + a * b * e ^ 2 - b * c * d * e + b ^ 2 * d ^ 2) + c * e - 2 * b * d) / (c ^ 2 - 4 * a * b),y = (c * sqrt((4 * a * b ^ 2 - b * c ^ 2) * f + a * b * e ^ 2 - b * c * d * e + b ^ 2 * d ^ 2) + 2 * a * b * e - b * c * d) / (b * c ^ 2 - 4 * a * b ^ 2)],[x = (2 * sqrt((4 * a * b ^ 2 - b * c ^ 2) * f + a * b * e ^ 2 - b * c * d * e + b ^ 2 * d ^ 2) - c * e + 2 * b * d) / (c ^ 2 - 4 * a * b),y = -(c * sqrt((4 * a * b ^ 2 - b * c ^ 2) * f + a * b * e ^ 2 - b * c * d * e + b ^ 2 * d ^ 2) - 2 * a * b * e + b * c * d) / (b * c ^ 2 - 4 * a * b ^ 2)]];
 
@@ -1153,7 +1458,7 @@ namespace CADability
             {   // this might be the case when the optimal plane geos through the origin
                 // then we need to move the point cloud
                 // a goo direction seems to be the axis direction where the extent is smallest
-                BoundingCube ext = new BoundingCube(points.ToArray());
+                BoundingBox ext = new BoundingBox(points.ToArray());
                 int ind;
                 if (ext.XDiff < ext.YDiff && ext.XDiff < ext.ZDiff) ind = 0;
                 else if (ext.YDiff < ext.XDiff && ext.YDiff < ext.ZDiff) ind = 1;
@@ -1214,7 +1519,7 @@ namespace CADability
                 A[i, 8] = 2 * points[i].z;
                 B[i] = -1;
             }
-            double size = new BoundingCube(points.ToArray()).Size;
+            double size = new BoundingBox(points.ToArray()).Size;
             Vector res = (Vector)A.Transpose().Multiply(A).Solve(A.Transpose().Multiply(B));
             if (res.IsValid())
             {
@@ -1261,7 +1566,7 @@ namespace CADability
                 Matrix Sinv = (Matrix)S.Inverse();
                 for (int i = 0; i < points.Length; i++)
                 {
-                    dbgp[i] = Sinv * (points[i] - new GeoVector(translate[0], translate[1], translate[2]));
+                    dbgp[i] = GeoPoint.Multiply(Sinv, (points[i] - new GeoVector(translate[0], translate[1], translate[2])));
                 }
                 ModOp mtoOrigin = new ModOp(Sinv.ToArray(), new GeoVector(0, 0, 0)) * ModOp.Translate(-new GeoVector(translate[0], translate[1], translate[2]));
                 for (int i = 0; i < points.Length; i++)
@@ -1269,126 +1574,6 @@ namespace CADability
                     dbgp[i] = mtoOrigin * points[i];
                 }
             }
-            return double.MaxValue;
-        }
-        public static double QuadricFitOld(IArray<GeoPoint> points)
-        {
-            Vector<double> observedX = new DenseVector(points.Length); // there is no need to set values
-            Vector<double> observedY = new DenseVector(points.Length); // this is the data we want to achieve, namely 0.0
-
-            // translate the points to a cloud around the origin
-            GeoPoint center = new GeoPoint(points.ToArray());
-            GeoVector translation = center.ToVector();
-            for (int i = 0; i < points.Length; i++)
-            {
-                points[i] -= translation;
-            }
-            DenseMatrix derivs = DenseMatrix.Create(points.Length, 9, 0); // Jacobi Matrix 
-            for (int i = 0; i < points.Length; i++)
-            {
-                double x = points[i].x;
-                double y = points[i].y;
-                double z = points[i].z;
-
-                derivs[i, 0] = x * x;
-                derivs[i, 1] = 2 * x * y;
-                derivs[i, 2] = 2 * x * z;
-                derivs[i, 3] = 2 * x;
-                derivs[i, 4] = y * y;
-                derivs[i, 5] = 2 * y * z;
-                derivs[i, 6] = 2 * y;
-                derivs[i, 7] = z * z;
-                derivs[i, 8] = 2 * z;
-            }
-            // the quadric has the form a*x² + 2*b*x*y + 2*c*x*z + 2*d*x + e*y^2 + 2*f*y*z + 2*g*y + h*z^2 + 2*i*z == 1
-            LevenbergMarquardtMinimizer lm = new LevenbergMarquardtMinimizer(gradientTolerance: 1e-15, maximumIterations: 40);
-            IObjectiveModel iom = ObjectiveFunction.NonlinearModel(
-                new Func<Vector<double>, Vector<double>, Vector<double>>(delegate (Vector<double> vd, Vector<double> ox) // function
-                {
-                    DenseVector values = new double[points.Length];
-                    double A = vd[0];
-                    double B = vd[1];
-                    double C = vd[2];
-                    double D = vd[3];
-                    double E = vd[4];
-                    double F = vd[5];
-                    double G = vd[6];
-                    double H = vd[7];
-                    double I = vd[8];
-                    double J = -1.0;
-                    for (int i = 0; i < points.Length; i++)
-                    {
-                        double x = points[i].x;
-                        double y = points[i].y;
-                        double z = points[i].z;
-                        values[i] = H * z * z + 2 * F * y * z + 2 * C * x * z + 2 * I * z + E * y * y + 2 * B * x * y + 2 * G * y + A * x * x + 2 * D * x + J;
-                    }
-                    return values;
-                }),
-                new Func<Vector<double>, Vector<double>, Matrix<double>>(delegate (Vector<double> vd, Vector<double> ox) // derivatives
-                {
-                    return derivs; // this is independant of parameters
-                }), observedX, observedY);
-            NonlinearMinimizationResult mres;
-            System.Diagnostics.Stopwatch stopWatch = new System.Diagnostics.Stopwatch();
-            stopWatch.Start();
-            mres = lm.FindMinimum(iom, new DenseVector(new double[] { 1, 1, 1, 1, 1, 1, 1, 1, 1 }));
-            stopWatch.Stop();
-            if (mres.ReasonForExit == ExitCondition.Converged || mres.ReasonForExit == ExitCondition.RelativeGradient)
-            {
-                double A = mres.MinimizingPoint[0];
-                double B = mres.MinimizingPoint[1];
-                double C = mres.MinimizingPoint[2];
-                double D = mres.MinimizingPoint[3];
-                double E = mres.MinimizingPoint[4];
-                double F = mres.MinimizingPoint[5];
-                double G = mres.MinimizingPoint[6];
-                double H = mres.MinimizingPoint[7];
-                double I = mres.MinimizingPoint[8];
-                // matrix A according to https://de.wikipedia.org/wiki/Quadrik#Eigenschaften is [ [ a, b, c], [b, e, f], [c, f, h] ], matrix b is [d, g, i]
-                // the quadric has the form a*x² + 2*b*x*y + 2*c*x*z + 2*d*x + e*y^2 + 2*f*y*z + 2*g*y + h*z² + 2*i*z == 1
-                // intersection with xy-plane:
-                // E*y² + 2*B*x*y + 2*G*y + A*x² + 2*D*x == 1
-                Matrix AA = new DenseMatrix(3, 3, new double[] { A, B, C, B, E, F, C, F, H });
-                Evd<double> AAEvd = AA.Evd(Symmetricity.Symmetric);
-                Matrix<double> S = AAEvd.EigenVectors;
-                Matrix<double> dbg = S.Transpose().Multiply(AA.Multiply(S));
-                GeoPoint[] dbgp = new GeoPoint[points.Length];
-                Matrix Sinv = (Matrix)S.Inverse();
-                for (int i = 0; i < points.Length; i++)
-                {
-                    dbgp[i] = Sinv * points[i];
-                }
-                // dbgp ist Zylinder in Richtung x-Achse
-
-                GeoPoint2D[] xy = Solve2D(A, E, 2 * B, 2 * D, 2 * G, 1);
-                double d1 = xy[0] | xy[1];
-                double d2 = xy[2] | xy[3];
-                GeoPoint2D c1 = new GeoPoint2D(xy[0], xy[1]);
-                GeoPoint2D c2 = new GeoPoint2D(xy[2], xy[3]);
-                Geometry.PrincipalAxis(xy[0] - c1, xy[2] - c1, out GeoVector2D majorAxis, out GeoVector2D minorAxis);
-                Ellipse2D exy = new Ellipse2D(c1, majorAxis, minorAxis);
-                IGeoObject go = exy.MakeGeoObject(Plane.XYPlane);
-                go.Modify(ModOp.Translate(translation));
-                Line l1 = Line.TwoPoints(Plane.XYPlane.ToGlobal(xy[0]), Plane.XYPlane.ToGlobal(xy[1]));
-                l1.Modify(ModOp.Translate(translation));
-                Line l2 = Line.TwoPoints(Plane.XYPlane.ToGlobal(xy[2]), Plane.XYPlane.ToGlobal(xy[3]));
-                l2.Modify(ModOp.Translate(translation));
-                Line l3 = Line.TwoPoints(Plane.XYPlane.ToGlobal(xy[4]), Plane.XYPlane.ToGlobal(xy[5]));
-                l3.Modify(ModOp.Translate(translation));
-                Line l4 = Line.TwoPoints(Plane.XYPlane.ToGlobal(xy[6]), Plane.XYPlane.ToGlobal(xy[7]));
-                l4.Modify(ModOp.Translate(translation));
-                DebuggerContainer dc = new DebuggerContainer();
-                dc.Add(go);
-                dc.Add(l1);
-                dc.Add(l2);
-                dc.Add(l3);
-                dc.Add(l4);
-            }
-            else
-            {
-            }
-
             return double.MaxValue;
         }
 

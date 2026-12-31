@@ -81,6 +81,10 @@ namespace CADability.Curve2D
             RecalcAxis();
             RecalcUnitCircle();
         }
+        /// <summary>
+        /// Creates an uninitialized ellipse: center and axes are zero. The library itself does not use it; use
+        /// <see cref="Ellipse2D(GeoPoint2D, GeoVector2D, GeoVector2D)"/> or one of the static factory methods to create a usable ellipse.
+        /// </summary>
         public Ellipse2D()
         {
         }
@@ -111,6 +115,7 @@ namespace CADability.Curve2D
         /// <param name="center">Center of the ellipse</param>
         /// <param name="majorAxis">Major axis of the ellipse</param>
         /// <param name="minorAxis">Minor axis of the ellipse</param>
+        /// <param name="counterClock">true if the ellipse is oriented counterclockwise, false if clockwise</param>
         /// <param name="left">left extremum of the ellipse</param>
         /// <param name="right">right extremum of the ellipse</param>
         /// <param name="bottom">bottom extremum of the ellipse</param>
@@ -134,6 +139,14 @@ namespace CADability.Curve2D
             majaxsin = Math.Sin(majorAxis.Angle);
             majaxcos = Math.Cos(majorAxis.Angle);
         }
+        /// <summary>
+        /// Creates the ellipse through five points (see <see cref="FromFivePoints(GeoPoint2D[])"/>), oriented so that the points
+        /// follow each other in the direction of the curve. When <paramref name="isFull"/> is false the result is trimmed to the
+        /// arc from <c>p[0]</c> through <c>p[2]</c> to <c>p[4]</c> and is an <see cref="EllipseArc2D"/>.
+        /// </summary>
+        /// <param name="p">five points on the ellipse in their order along the curve; only the first five are used</param>
+        /// <param name="isFull">true for the full ellipse, false for the arc from the first to the last point</param>
+        /// <returns>the ellipse or elliptical arc, or null when no ellipse passes through the points</returns>
         public static Ellipse2D FromFivePoints(GeoPoint2D[] p, bool isFull)
         {
             Ellipse2D res = FromFivePoints(p);
@@ -170,6 +183,13 @@ namespace CADability.Curve2D
             }
             return res;
         }
+        /// <summary>
+        /// Creates the ellipse through five points by solving the equation of the conic section through them. The result runs
+        /// counterclockwise. The method does not verify that the conic is an ellipse: for points on a hyperbola or a parabola it may
+        /// return an ellipse that does not pass through them.
+        /// </summary>
+        /// <param name="p">five points; only the first five are used</param>
+        /// <returns>the ellipse, or null when the system of equations is singular or degenerate</returns>
         public static Ellipse2D FromFivePoints(GeoPoint2D[] p)
         {
             Matrix m = new DenseMatrix(5, 5);
@@ -233,6 +253,13 @@ namespace CADability.Curve2D
             Ellipse2D res = new Ellipse2D(new GeoPoint2D(mp[0], mp[1]), MajorRadius * new GeoVector2D(MajorAngle), MinorRadius * new GeoVector2D(MinorAngle));
             return res;
         }
+        /// <summary>
+        /// Fits an ellipse to any number of points (at least five) in the least squares sense: the affine map that takes the points
+        /// as close as possible to the unit circle is found by a Levenberg-Marquardt minimization, and the ellipse is its inverse
+        /// image of the unit circle.
+        /// </summary>
+        /// <param name="points">the points to approximate</param>
+        /// <returns>the fitted ellipse, or null when the minimization does not converge</returns>
         public static Ellipse2D FromPoints(IEnumerable<GeoPoint2D> points)
         {
             GeoPoint2D[] pnts = null;
@@ -299,6 +326,7 @@ namespace CADability.Curve2D
                 }), observedX, observedY);
 
             BoundingRect ext = new BoundingRect(pnts);
+            SolverTrace.Record("MathNet.LM");
             NonlinearMinimizationResult mres = lm.FindMinimum(iom, new DenseVector(new double[] { 2.0 / ext.Width, 0, -ext.GetCenter().x, 0, 2.0 / ext.Height, -ext.GetCenter().y }));
             if (mres.ReasonForExit == ExitCondition.Converged || mres.ReasonForExit == ExitCondition.RelativeGradient)
             {
@@ -314,12 +342,7 @@ namespace CADability.Curve2D
         }
 
         #region ICurve2D Members
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.TangentPoints (GeoPoint2D, GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="FromHere"></param>
-        /// <param name="CloseTo"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D[] TangentPoints(GeoPoint2D FromHere, GeoPoint2D CloseTo)
         {
             GeoPoint2D StartU = toUnitCircle * FromHere;
@@ -334,11 +357,7 @@ namespace CADability.Curve2D
             }
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.MakeGeoObject (Plane)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IGeoObject MakeGeoObject(Plane p)
         {
             Ellipse e = Ellipse.Construct();
@@ -347,12 +366,7 @@ namespace CADability.Curve2D
             if (!counterClock) (e as ICurve).Reverse();
             return e;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Project (Plane, Plane)"/>
-        /// </summary>
-        /// <param name="fromPlane"></param>
-        /// <param name="toPlane"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D Project(Plane fromPlane, Plane toPlane)
         {
             // TODO: was ist mit der Richtung
@@ -360,10 +374,7 @@ namespace CADability.Curve2D
             e.SetEllipseCenterAxis(fromPlane.ToGlobal(center), fromPlane.ToGlobal(majorAxis), fromPlane.ToGlobal(minorAxis));
             return e.GetProjectedCurve(toPlane);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.GetExtent ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override BoundingRect GetExtent()
         {
             BoundingRect res = BoundingRect.EmptyBoundingRect;
@@ -373,12 +384,7 @@ namespace CADability.Curve2D
             res.MinMax(right);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.HitTest (ref BoundingRect, bool)"/>
-        /// </summary>
-        /// <param name="Rect"></param>
-        /// <param name="IncludeControlPoints"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(ref BoundingRect Rect, bool IncludeControlPoints)
         {
             Angle majorang = majorAxis.Angle;
@@ -391,11 +397,7 @@ namespace CADability.Curve2D
             if (clr.EllipseArcHitTest(center, radiusx, radiusy, majorang, 3, bottom, right)) return true;
             return false;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Intersect (ICurve2D)"/>
-        /// </summary>
-        /// <param name="IntersectWith"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2DWithParameter[] Intersect(ICurve2D IntersectWith)
         {	// gesucht sind alle Schnittpunkte, also auch in der Verlängerung!
             Line2D l2d = IntersectWith as Line2D;
@@ -518,36 +520,27 @@ namespace CADability.Curve2D
             ip.par1 = e1.PositionOf(ip.p); // richtige Werte auch für Arc
             ip.par2 = e2.PositionOf(ip.p);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Intersect (GeoPoint2D, GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="StartPoint"></param>
-        /// <param name="EndPoint"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2DWithParameter[] Intersect(GeoPoint2D StartPoint, GeoPoint2D EndPoint)
         {
             return Intersect(new Line2D(StartPoint, EndPoint));
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.GetModified (ModOp2D)"/>
-        /// </summary>
-        /// <param name="m"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D GetModified(ModOp2D m)
         {
-            return new Ellipse2D(m * center, m * majorAxis, m * minorAxis); // Hauptachsentransformation im Konstruktor
+            // a degenerate ellipse has no fromUnitCircle (it is the identity)
+            if (majorAxis.IsNullVector() || minorAxis.IsNullVector()) return new Ellipse2D(m * center, m * majorAxis, m * minorAxis);
+            // the ellipse is the image of the unit circle under fromUnitCircle, PointAt runs backwards around it in these cases
+            double sweep = counterClock == fromUnitCircle.Determinant < 0 ? -2.0 * Math.PI : 2.0 * Math.PI;
+            return Circle2D.ModifiedArc(m * fromUnitCircle, GeoPoint2D.Origin, 1.0, 0.0, sweep, true);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.PositionOf (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double PositionOf(GeoPoint2D p)
         {
             GeoPoint2D p0 = toUnitCircle * p;
             double a = Math.Atan2(p0.y, p0.x);
             if (a < 0.0) a += 2.0 * Math.PI;
-            if (!counterClock) a = 2.0 * Math.PI - a;
+            if (counterClock == fromUnitCircle.Determinant < 0) a = 2.0 * Math.PI - a; // the same as in PointAt
             return a / (2.0 * Math.PI);
         }
         internal double ParamOf(GeoPoint2D p)
@@ -576,55 +569,187 @@ namespace CADability.Curve2D
             return from * new GeoVector2D(-maj * Math.Sin(a), min * Math.Cos(a));
         }
         /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.PerpendicularFoot (GeoPoint2D)"/>
+        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.PerpendicularFoot (GeoPoint2D)"/>. Returns all points of the
+        /// ellipse where the line to <paramref name="fromHere"/> is perpendicular to the ellipse (up to four), computed exactly in the
+        /// frame of the axes. An <see cref="EllipseArc2D"/> returns only those inside the arc.
         /// </summary>
-        /// <param name="FromHere"></param>
-        /// <returns></returns>
+        /// <param name="fromHere">from this point</param>
+        /// <returns>the foot points</returns>
         public override GeoPoint2D[] PerpendicularFoot(GeoPoint2D fromHere)
         {
-            return base.PerpendicularFoot(fromHere);
+            GeoPoint2D[] feet = FootPoints(fromHere, false);
+            if (feet == null) return base.PerpendicularFoot(fromHere); // degenerated ellipse
+            return feet;
         }
+        /// <summary>
+        /// Returns the point of the full (extended) ellipse which is closest to <paramref name="fromHere"/>. The point is computed
+        /// with <see cref="DistanceCandidates"/>, not with the triangulation based <see cref="PerpendicularFoot"/>, which is
+        /// imprecise on flat ellipses. For an <see cref="EllipseArc2D"/> the result may lie outside of the arc.
+        /// </summary>
+        /// <param name="fromHere">the point to project</param>
+        /// <returns>the closest point of the full ellipse</returns>
         protected GeoPoint2D ClosestPerpendicularFoot(GeoPoint2D fromHere)
         {
-            //GeoPoint2D p0 = toUnitCircle * fromHere;
-            //double a = Math.Atan2(p0.y, p0.x);
-            //if (a < 0.0) a += 2.0 * Math.PI;
-            //if (!counterClock) a = 2.0 * Math.PI - a;
-            //double u = a / (2 * Math.PI);
-            //GeoPoint2D[] res = new GeoPoint2D[2];
-            //return PointAt(NewtonPerpendicular(fromHere, u));
-            GeoPoint2D[] pf = PerpendicularFoot(fromHere);
-            double mindist = double.MaxValue;
-            int ind = -1;
-            for (int i = 0; i < pf.Length; i++)
+            GeoPoint2D[] candidates = DistanceCandidates(fromHere);
+            GeoPoint2D res = candidates[0];
+            double mindist = res | fromHere;
+            for (int i = 1; i < candidates.Length; i++)
             {
-                double dist = pf[i] | fromHere;
+                double dist = candidates[i] | fromHere;
                 if (dist < mindist)
                 {
                     mindist = dist;
-                    ind = i;
+                    res = candidates[i];
                 }
             }
-            if (ind >= 0) return pf[ind];
-            // the following will probably never be called:
-            // see: http://www.geometrictools.com/Documentation/DistancePointToEllipse2.pdf
-            // they seem to prefer Newton too, otherwise solve an equation of degree 4.
-            double a, b;
-            ModOp2D to, from;
-            GetAxisAlignedEllipse(out a, out b, out to, out from);
-            GeoPoint2D p = to * fromHere;
-            double x = 0.0, y = 0.0;
-            int iter = 0;
-            double d = Geometry.DistancePointEllipse(p.x, p.y, a, b, Precision.eps, 16, ref iter, ref x, ref y);
-            p = from * new GeoPoint2D(x, y);
-            double par = ParamOf(p);
-            return PointAtParam(par);
+            return res;
         }
         /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Distance (GeoPoint2D)"/>
+        /// Returns points of the full ellipse among which are all the points where the distance to <paramref name="fromHere"/> has a
+        /// local minimum. So the closest point of the ellipse, and the closest point of any arc of it which is not an end point of that
+        /// arc, is one of the returned points. These are the foot points of the full ellipse and, as a safeguard for points very close
+        /// to one of the axes, the four vertices.
         /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <param name="fromHere">the point to project</param>
+        /// <returns>candidate points on the ellipse, never empty</returns>
+        internal GeoPoint2D[] DistanceCandidates(GeoPoint2D fromHere)
+        {
+            GeoPoint2D[] res = FootPoints(fromHere, true);
+            if (res != null) return res;
+            // degenerated ellipse, no axis frame available
+            GeoPoint2D[] pf = base.PerpendicularFoot(fromHere);
+            if (pf.Length > 0) return pf;
+            return new GeoPoint2D[] { StartPoint, EndPoint };
+        }
+        /// <summary>
+        /// The foot points of the full ellipse (see <see cref="FootPointsAxisAligned"/>), optionally with the four vertices, or null
+        /// for a degenerated ellipse.
+        /// </summary>
+        private GeoPoint2D[] FootPoints(GeoPoint2D fromHere, bool withVertices)
+        {
+            GetAxisAlignedEllipse(out double maj, out double min, out ModOp2D to, out ModOp2D from);
+            if (maj == 0.0 || min == 0.0) return null;
+            GeoPoint2D p = to * fromHere;
+            List<GeoPoint2D> axisFrame = FootPointsAxisAligned(p.x, p.y, maj, min);
+            if (withVertices)
+            {
+                axisFrame.Add(new GeoPoint2D(maj, 0.0));
+                axisFrame.Add(new GeoPoint2D(-maj, 0.0));
+                axisFrame.Add(new GeoPoint2D(0.0, min));
+                axisFrame.Add(new GeoPoint2D(0.0, -min));
+            }
+            GeoPoint2D[] res = new GeoPoint2D[axisFrame.Count];
+            for (int i = 0; i < res.Length; i++)
+            {   // put the point exactly onto the ellipse, so that a slightly imprecise root can only make the distance larger
+                double t = Math.Atan2(axisFrame[i].y / min, axisFrame[i].x / maj);
+                res[i] = from * new GeoPoint2D(maj * Math.Cos(t), min * Math.Sin(t));
+            }
+            return res;
+        }
+        /// <summary>
+        /// The foot points of the perpendiculars from the point (u, v) onto the ellipse (x/a)² + (y/b)² = 1.
+        /// </summary>
+        /// <remarks>
+        /// With a ≥ b and the point reflected into the first quadrant, the foot points are (a²u/(s+c), b²v/s) with c = a² − b², where s
+        /// is a root of F(s) = (au/(s+c))² + (bv/s)² − 1. There is exactly one root with s &gt; 0 (the closest point, first quadrant)
+        /// and exactly one with s &lt; −c (the farthest point, third quadrant). On (−c, 0) F is convex with its minimum at
+        /// s = −c/(1+k), k = (au/bv)^(2/3), so there are none, one or two roots there (fourth quadrant). Every root is found by
+        /// bisection on a monotonic part of F, which is robust for arbitrarily flat ellipses. Points on an axis are handled separately.
+        /// </remarks>
+        private static List<GeoPoint2D> FootPointsAxisAligned(double u, double v, double a, double b)
+        {
+            List<GeoPoint2D> res = new List<GeoPoint2D>(4);
+            if (a < b)
+            {   // the formulas below need the major axis in x-direction
+                List<GeoPoint2D> transposed = FootPointsAxisAligned(v, u, b, a);
+                for (int i = 0; i < transposed.Count; i++) res.Add(new GeoPoint2D(transposed[i].y, transposed[i].x));
+                return res;
+            }
+            double su = u < 0.0 ? -1.0 : 1.0;
+            double sv = v < 0.0 ? -1.0 : 1.0;
+            u = Math.Abs(u);
+            v = Math.Abs(v);
+            double c = (a - b) * (a + b);
+            double au = a * u, bv = b * v;
+            if (u > 0.0 && v > 0.0)
+            {
+                double r = Math.Sqrt(au * au + bv * bv);
+                // first quadrant: F(s) decreases from +∞ (s → 0) to −1, F(r) ≤ 0
+                double s = Bisect(x => Sqr(au / (x + c)) + Sqr(bv / x) - 1.0, 0.0, r, true);
+                res.Add(new GeoPoint2D(a * au / (s + c), b * bv / s));
+                // third quadrant, with w = −(s + c): F(w) decreases from +∞ (w → 0) to −1, F(r) ≤ 0
+                double w = Bisect(x => Sqr(au / x) + Sqr(bv / (x + c)) - 1.0, 0.0, r, true);
+                res.Add(new GeoPoint2D(-a * au / w, -b * bv / (w + c)));
+                if (c > 0.0)
+                {   // fourth quadrant; the part left of the minimum uses r = s + c to avoid cancellation
+                    double k = Math.Pow(au / bv, 2.0 / 3.0);
+                    double rm = c * k / (1.0 + k);
+                    double sm = -c / (1.0 + k);
+                    double fm = Sqr(au / rm) + Sqr(bv / sm) - 1.0;
+                    if (fm == 0.0) res.Add(new GeoPoint2D(a * au / rm, b * bv / sm)); // tangential: one double root
+                    else if (fm < 0.0)
+                    {
+                        double r1 = Bisect(x => Sqr(au / x) + Sqr(bv / (x - c)) - 1.0, 0.0, rm, true);
+                        res.Add(new GeoPoint2D(a * au / r1, b * bv / (r1 - c)));
+                        double s2 = Bisect(x => Sqr(au / (x + c)) + Sqr(bv / x) - 1.0, sm, 0.0, false);
+                        res.Add(new GeoPoint2D(a * au / (s2 + c), b * bv / s2));
+                    }
+                }
+            }
+            else if (v > 0.0)
+            {   // on the minor axis: both vertices on that axis, and two symmetric foot points on the opposite side inside the evolute
+                res.Add(new GeoPoint2D(0.0, b));
+                res.Add(new GeoPoint2D(0.0, -b));
+                if (bv < c)
+                {
+                    double y = -b * bv / c;
+                    double x = a * Math.Sqrt(Math.Max(0.0, 1.0 - Sqr(y / b)));
+                    res.Add(new GeoPoint2D(x, y));
+                    res.Add(new GeoPoint2D(-x, y));
+                }
+            }
+            else
+            {   // on the major axis (or the center): both vertices on that axis, and two symmetric closest points inside the evolute
+                res.Add(new GeoPoint2D(a, 0.0));
+                res.Add(new GeoPoint2D(-a, 0.0));
+                if (au < c)
+                {
+                    double x = a * au / c;
+                    double y = b * Math.Sqrt(Math.Max(0.0, 1.0 - Sqr(x / a)));
+                    res.Add(new GeoPoint2D(x, y));
+                    res.Add(new GeoPoint2D(x, -y));
+                }
+            }
+            for (int i = 0; i < res.Count; i++)
+            {
+                if (double.IsNaN(res[i].x) || double.IsNaN(res[i].y) || double.IsInfinity(res[i].x) || double.IsInfinity(res[i].y))
+                {
+                    res.RemoveAt(i);
+                    --i;
+                }
+                else res[i] = new GeoPoint2D(su * res[i].x, sv * res[i].y);
+            }
+            return res;
+        }
+        private static double Sqr(double x) { return x * x; }
+        /// <summary>
+        /// Finds the root of a monotonic function in (lo, hi) by bisection until the interval cannot be split any more. The function
+        /// is not evaluated at the bounds, which may be poles.
+        /// </summary>
+        private static double Bisect(Func<double, double> f, double lo, double hi, bool decreasing)
+        {
+            for (int i = 0; i < 2200; i++)
+            {
+                double m = 0.5 * (lo + hi);
+                if (m <= lo || m >= hi) break;
+                double fm = f(m);
+                if (fm == 0.0) return m;
+                if ((fm > 0.0) == decreasing) lo = m;
+                else hi = m;
+            }
+            return 0.5 * (lo + hi);
+        }
+        /// <inheritdoc/>
         public override double Distance(GeoPoint2D p)
         {
             double res = double.MaxValue;
@@ -632,29 +757,17 @@ namespace CADability.Curve2D
             if (d < res) res = d;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.MinDistance (ICurve2D)"/>
-        /// </summary>
-        /// <param name="Other"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double MinDistance(ICurve2D Other)
         {
             return base.MinDistance(Other);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.MinDistance (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double MinDistance(GeoPoint2D p)
         {
             return Distance(p); // geschlossen ist hier das selbe
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.PointAt (double)"/>
-        /// </summary>
-        /// <param name="Position"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D PointAt(double Position)
         {
             double a = Position * 2.0 * Math.PI;
@@ -663,11 +776,7 @@ namespace CADability.Curve2D
             GeoVector2D dbgy = fromUnitCircle * GeoVector2D.YAxis;
             return fromUnitCircle * new GeoPoint2D(Math.Cos(a), Math.Sin(a));
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.DirectionAt (double)"/>
-        /// </summary>
-        /// <param name="Position"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector2D DirectionAt(double Position)
         {
             double sweepParameter;
@@ -694,6 +803,7 @@ namespace CADability.Curve2D
             //// res.Norm(); // sollte nicht genormt werden, oder?
             //return res;
         }
+        /// <inheritdoc/>
         public override bool TryPointDeriv2At(double position, out GeoPoint2D point, out GeoVector2D deriv1, out GeoVector2D deriv2)
         {
             double sweepParameter;
@@ -710,6 +820,7 @@ namespace CADability.Curve2D
             deriv2 = ppp * new GeoVector2D(-fromUnitCircle[0, 1] * su - fromUnitCircle[0, 0] * cu, -fromUnitCircle[1, 1] * su - fromUnitCircle[1, 0] * cu);
             return true;
         }
+        /// <inheritdoc/>
         public override bool TryPointDeriv3At(double position, out GeoPoint2D point, out GeoVector2D deriv1, out GeoVector2D deriv2, out GeoVector2D deriv3)
         {
             double sweepParameter;
@@ -732,6 +843,14 @@ namespace CADability.Curve2D
             deriv3 = pppp * new GeoVector2D(fromUnitCircle[0, 0] * su - fromUnitCircle[0, 1] * cu, fromUnitCircle[1, 0] * su - fromUnitCircle[1, 1] * cu);
             return true;
         }
+        /// <summary>
+        /// Refines the parameter of a perpendicular foot point from <paramref name="fromHere"/> by a Newton minimization of the
+        /// squared scalar product of the connection to the curve with the direction of the curve, starting at
+        /// <paramref name="position"/>. Uses the derivatives from <see cref="TryPointDeriv3At"/>.
+        /// </summary>
+        /// <param name="fromHere">the point to project onto the ellipse</param>
+        /// <param name="position">normalized start parameter, close to the expected foot point</param>
+        /// <returns>the refined normalized parameter; the last evaluated parameter when the minimization fails</returns>
         public double NewtonPerpendicular(GeoPoint2D fromHere, double position)
         {
             NewtonMinimizer nm = new NewtonMinimizer(1e-6, 10);
@@ -751,6 +870,7 @@ namespace CADability.Curve2D
                 }));
             try
             {
+                SolverTrace.Record("MathNet.Newton");
                 MinimizationResult mres = nm.FindMinimum(iof, new DenseVector(new double[] { position }));
                 return mres.MinimizingPoint[0];
             }
@@ -759,18 +879,19 @@ namespace CADability.Curve2D
                 return iof.Point[0];
             }
         }
+        /// <inheritdoc/>
         public override double Length
         {
             get
             {
-                // Umfang der Ellipse gemäß http://mathworld.wolfram.com/Ellipse.html
-                double a = majorAxis.Length;
-                double b = minorAxis.Length;
-                double h = (a - b) / (a + b);
-                h = h * h;
-                return Math.PI * (a + b) * (1 + (3 * h) / (10 + Math.Sqrt(4 - 3 * h)));
+                // the exact circumference, Ramanujan's approximation, which was used here, has a relative error
+                // which grows with the eccentricity
+                // fromUnitCircle maps the unit circle to perpendicular axes with the lengths of majorAxis and
+                // minorAxis (or to the unit circle itself, when one of them is degenerate)
+                return ArcLength.OfEllipse(majorAxis * majorAxis, minorAxis * minorAxis, 0.0, 0.0, 2.0 * Math.PI);
             }
         }
+        /// <inheritdoc/>
         public override double Sweep
         {
             get
@@ -779,12 +900,7 @@ namespace CADability.Curve2D
                 else return SweepAngle.FullReverse;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Trim (double, double)"/>
-        /// </summary>
-        /// <param name="StartPos"></param>
-        /// <param name="EndPos"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D Trim(double StartPos, double EndPos)
         {
             if (StartPos < EndPos)
@@ -797,11 +913,7 @@ namespace CADability.Curve2D
                 return EllipseArc2D.Create(center, majorAxis, minorAxis, PointAt(StartPos), PointAt(EndPos), counterClock);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Split (double)"/>
-        /// </summary>
-        /// <param name="Position"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D[] Split(double Position)
         {
             if (Position > 0.0 && Position < 1.0)
@@ -810,9 +922,7 @@ namespace CADability.Curve2D
             }
             return new ICurve2D[] { Clone() };
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Reverse ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void Reverse()
         {
             counterClock = !counterClock;
@@ -820,42 +930,14 @@ namespace CADability.Curve2D
             // vor allem, wenn ein Ellipsenbogen umgedreht wird, denn dann wird es dort sondt falsch
             // Recalc bezieht sich nicht auf counterClock. Deshalb sollte es auch nicht nötig sein
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Move (double, double)"/>
-        /// </summary>
-        /// <param name="dx"></param>
-        /// <param name="dy"></param>
+        /// <inheritdoc/>
         public override void Move(double dx, double dy)
         {
             center.x += dx;
             center.y += dy;
             Recalc();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.AddToGraphicsPath (System.Drawing.Drawing2D.GraphicsPath, bool)"/>
-        /// </summary>
-        /// <param name="path"></param>
-        /// <param name="forward"></param>
-        public override void AddToGraphicsPath(System.Drawing.Drawing2D.GraphicsPath path, bool forward)
-        {
-            // aus dem Bogen übernommen, evtl besser in Kreisbögen zerlegen...
-            int n = 36;
-            PointF[] pnts = new PointF[n + 1]; // der erste und letzte Punkt ist identisch
-            double step = 1.0 / n;
-            for (int i = 0; i < n; ++i)
-            {
-                GeoPoint2D p = this.PointAt(i * step);
-                pnts[i] = new PointF((float)p.x, (float)p.y);
-            }
-            GeoPoint2D endPoint = this.PointAt(1.0);
-            pnts[n] = new PointF((float)endPoint.x, (float)endPoint.y);
-            if (!forward) Array.Reverse(pnts);
-            path.AddCurve(pnts);
-        }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D Clone()
         {
             Ellipse2D res = new Ellipse2D(center, majorAxis, minorAxis);
@@ -874,11 +956,7 @@ namespace CADability.Curve2D
             res.UserData.CloneFrom(this.UserData);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.CloneReverse (bool)"/>
-        /// </summary>
-        /// <param name="reverse"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D CloneReverse(bool reverse)
         {
             Ellipse2D res = Clone() as Ellipse2D;
@@ -889,10 +967,7 @@ namespace CADability.Curve2D
             res.UserData.CloneFrom(this.UserData);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Copy (ICurve2D)"/>
-        /// </summary>
-        /// <param name="toCopyFrom"></param>
+        /// <inheritdoc/>
         public override void Copy(ICurve2D toCopyFrom)
         {
             Ellipse2D c = toCopyFrom as Ellipse2D;
@@ -910,6 +985,7 @@ namespace CADability.Curve2D
             UserData.CloneFrom(c.UserData);
 
         }
+        /// <inheritdoc/>
         public override bool IsClosed
         {
             get
@@ -917,6 +993,7 @@ namespace CADability.Curve2D
                 return true;
             }
         }
+        /// <inheritdoc/>
         public override GeoVector2D StartDirection
         {
             get
@@ -934,6 +1011,7 @@ namespace CADability.Curve2D
                 return res;
             }
         }
+        /// <inheritdoc/>
         public override GeoVector2D EndDirection
         {
             get
@@ -941,6 +1019,7 @@ namespace CADability.Curve2D
                 return StartDirection;
             }
         }
+        /// <inheritdoc/>
         public override GeoPoint2D StartPoint
         {
             get
@@ -953,6 +1032,7 @@ namespace CADability.Curve2D
                     throw new ApplicationException("cannot set StartPoint of Ellipse2D");
             }
         }
+        /// <inheritdoc/>
         public override GeoPoint2D EndPoint
         {
             get
@@ -967,10 +1047,7 @@ namespace CADability.Curve2D
                     throw new ApplicationException("cannot set EndPoint of Ellipse2D");
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.GetArea ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double GetArea()
         {   // es geht um die Fläche vom Nullpunkt aus gesehen, aber hier egal, da geschlossen
             if (counterClock) return majrad * minrad * Math.PI;
@@ -978,6 +1055,10 @@ namespace CADability.Curve2D
         }
 
         #endregion
+        /// <summary>
+        /// The center of the ellipse. Setting it moves the ellipse and recomputes the derived data (extreme points, mapping to the
+        /// unit circle).
+        /// </summary>
         public GeoPoint2D Center
         {
             get { return center; }
@@ -987,6 +1068,11 @@ namespace CADability.Curve2D
                 Recalc();
             }
         }
+        /// <summary>
+        /// The major axis of the ellipse as a vector from the center to the end of the axis. Read only in effect: the setter throws
+        /// <see cref="NotImplementedException"/>, because both axes have to be changed together to stay perpendicular; create a new
+        /// ellipse instead.
+        /// </summary>
         public GeoVector2D MajorAxis
         {
             get { return majorAxis; }
@@ -998,6 +1084,11 @@ namespace CADability.Curve2D
                 throw new NotImplementedException("Ellipse2D: Set MajorAxis");
             }
         }
+        /// <summary>
+        /// The minor axis of the ellipse as a vector from the center to the end of the axis. Read only in effect: the setter throws
+        /// <see cref="NotImplementedException"/>, because both axes have to be changed together to stay perpendicular; create a new
+        /// ellipse instead.
+        /// </summary>
         public GeoVector2D MinorAxis
         {
             get { return minorAxis; }
@@ -1031,10 +1122,11 @@ namespace CADability.Curve2D
             Recalc();
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public override void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("Center", center, typeof(GeoPoint2D));

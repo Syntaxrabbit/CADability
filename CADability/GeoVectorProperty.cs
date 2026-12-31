@@ -1,26 +1,43 @@
 ﻿using System;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Action = CADability.Actions.Action;
 
 namespace CADability.UserInterface
 {
+    /// <summary>
+    /// A hotspot (<see cref="IHotSpot"/>) that stands in for a <see cref="GeoVectorProperty"/> in the drawing area: a draggable handle
+    /// at <see cref="Position"/> through which the user can modify the vector with the mouse. Selecting the hotspot selects the property
+    /// entry in the control center, dragging it calls <see cref="EditableProperty{T}.StartModifyWithMouse"/> on the property, and its
+    /// context menu and menu commands are those of the property. The owner of the property (e.g. the property entry of a text, a
+    /// bitmap or an ellipse) creates the hotspot and updates <see cref="Position"/> when the object changes.
+    /// </summary>
     public class GeoVectorHotSpot : IHotSpot, ICommandHandler
     {
         private readonly GeoVectorProperty geoVectorProperty;
+        /// <summary>
+        /// The position of the hotspot in world coordinates, returned by <see cref="GetHotspotPosition"/>. The owner of the hotspot
+        /// keeps it up to date, typically the point where the vector is attached to the object.
+        /// </summary>
         public GeoPoint Position;
+        /// <summary>
+        /// Creates a hotspot that manipulates the given vector property.
+        /// </summary>
+        /// <param name="geoVectorProperty">The property whose vector is modified when the hotspot is dragged</param>
         public GeoVectorHotSpot(GeoVectorProperty geoVectorProperty)
         {
             this.geoVectorProperty = geoVectorProperty;
         }
         #region IHotSpot Members
-        /// <summary>
-        /// Implements <see cref="CADability.IHotSpot.GetHotspotPosition ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public GeoPoint GetHotspotPosition()
         {
             return Position;
         }
+        /// <summary>
+        /// The selection state of the hotspot, which is the selection state of the associated <see cref="GeoVectorProperty"/> on its property page:
+        /// selecting the hotspot selects the property entry in the control center and vice versa.
+        /// </summary>
         public bool IsSelected
         {
             get
@@ -32,17 +49,23 @@ namespace CADability.UserInterface
                 geoVectorProperty.IsSelected = value;
             }
         }
-        /// <summary>
-        /// Implements <see cref="CADability.IHotSpot.StartDrag(IFrame)"/>
-        /// </summary>
+        /// <inheritdoc/>
         public void StartDrag(IFrame frame)
         {
             geoVectorProperty.StartModifyWithMouse();
         }
+        /// <summary>
+        /// Returns the tooltip text of the hotspot, which is the label of the associated <see cref="GeoVectorProperty"/>.
+        /// </summary>
+        /// <param name="Level">Requested info level; ignored, the label is returned for every level</param>
+        /// <returns>The label text of the associated property</returns>
         public string GetInfoText(CADability.UserInterface.InfoLevelMode Level)
         {
             return geoVectorProperty.Label;
         }
+        /// <summary>
+        /// The resource id of the associated <see cref="GeoVectorProperty"/>, which identifies its label text.
+        /// </summary>
         public string ResourceId
         {
             get { return geoVectorProperty.ResourceId; }
@@ -54,12 +77,27 @@ namespace CADability.UserInterface
                 return geoVectorProperty.ContextMenu;
             }
         }
+        /// <summary>
+        /// True when the associated property is read-only; the hotspot is then not displayed.
+        /// </summary>
         public bool Hidden { get { return geoVectorProperty.ReadOnly; } }
         #endregion
+        /// <summary>
+        /// Forwards the menu command to the associated <see cref="GeoVectorProperty"/>, which processes the commands of its context menu
+        /// (modify with mouse, direction of a curve or a surface, direction from two points, format settings).
+        /// </summary>
+        /// <param name="MenuId">Id of the menu command</param>
+        /// <returns>true if the property handled the command, false otherwise</returns>
         virtual public bool OnCommand(string MenuId)
         {
             return ((ICommandHandler)geoVectorProperty).OnCommand(MenuId);
         }
+                /// <summary>
+                /// Forwards the request for the state of a menu item to the associated <see cref="GeoVectorProperty"/>.
+                /// </summary>
+                /// <param name="MenuId">Id of the menu command</param>
+                /// <param name="CommandState">State object to modify (enabled, checked)</param>
+                /// <returns>true if the property handled the request, false otherwise</returns>
                 virtual public bool OnUpdateCommand(string MenuId, CommandState CommandState)
         {
             return ((ICommandHandler)geoVectorProperty).OnUpdateCommand(MenuId, CommandState);
@@ -67,6 +105,19 @@ namespace CADability.UserInterface
         void ICommandHandler.OnSelected(MenuWithHandler selectedMenuItem, bool selected) { }
     }
 
+    /// <summary>
+    /// Property entry for the control center that displays and edits a <see cref="GeoVector"/>, e.g. the direction of a line or the
+    /// axis of an ellipse. The vector is connected to its owner via the base class mechanisms of <see cref="EditableProperty{T}"/>: a
+    /// get/set delegate pair, reflection on a named property of the owning object, or <see cref="EditableProperty{T}.OnGetValue"/> and
+    /// <see cref="EditableProperty{T}.OnSetValue"/>. The value is always a vector in the global coordinate system. It is displayed
+    /// either by its x, y and z components (in the drawing plane of the active view when the "Formatting.System" setting selects the
+    /// local system) or, when <see cref="IsAngle"/> is set, as an angle in degrees in <see cref="PlaneForAngle"/>. The entry can be
+    /// expanded to sub entries for the single components (or for longitude and latitude). Its context menu ("MenuId.Vector") offers to
+    /// modify the vector with the mouse, to take the direction of a curve or a surface, to define it by two points, to store it as a
+    /// named value and to open the format settings; <see cref="FilterCommandEvent"/> lets the owner take part in these commands.
+    /// Number format and digits are taken from the formatting settings of the <see cref="IFrame"/>. A <see cref="GeoVectorHotSpot"/>
+    /// shows the entry as a draggable handle in the drawing area.
+    /// </summary>
     public class GeoVectorProperty : EditableProperty<GeoVector>, IUserData, ICommandHandler
     {
         private NumberFormatInfo numberFormatInfo;
@@ -94,17 +145,38 @@ namespace CADability.UserInterface
         /// </summary>
         public event SelectionChangedDelegate SelectionChangedEvent;
         private IPropertyEntry[] subItems;
+        /// <summary>
+        /// Creates a vector property entry that is not yet connected to a value. Set <see cref="EditableProperty{T}.OnGetValue"/> and
+        /// <see cref="EditableProperty{T}.OnSetValue"/> before the entry is used.
+        /// </summary>
+        /// <param name="frame">The frame whose formatting settings (coordinate system, digits, decimal separator, vector and angle mode)
+        /// are used for the display</param>
+        /// <param name="resourceId">Resource id of the label text and the tooltip, or null</param>
         public GeoVectorProperty(IFrame frame, string resourceId = null) : base(resourceId, "MenuId.Vector")
         {
             InitFormat(frame);
         }
 
+        /// <summary>
+        /// Creates a vector property entry that reads and writes the value through the given delegates.
+        /// </summary>
+        /// <param name="getValueDelegate">Returns the current vector (in global coordinates) from the object that owns it</param>
+        /// <param name="setValueDelegate">Transfers a new vector (in global coordinates) to the owning object</param>
+        /// <param name="frame">The frame whose formatting settings are used for the display</param>
+        /// <param name="resourceId">Resource id of the label text and the tooltip, or null</param>
         public GeoVectorProperty(GetValueDelegate getValueDelegate, SetValueDelegate setValueDelegate, IFrame frame, string resourceId = null) : base(getValueDelegate, setValueDelegate, resourceId, "MenuId.Vector")
         {
             InitFormat(frame);
         }
 
-        public GeoVectorProperty(object ObjectWithGeoVector, string PropertyName, string resourceId, IFrame frame, bool autoModifyWithMouse = true)
+        /// <summary>
+        /// Creates a vector property entry that reads and writes the value through reflection on a property of the owning object.
+        /// </summary>
+        /// <param name="ObjectWithGeoVector">The object that owns the value, e.g. a line or a surface</param>
+        /// <param name="PropertyName">Name of a (public or non-public) instance property of type <see cref="GeoVector"/> on <paramref name="ObjectWithGeoVector"/></param>
+        /// <param name="resourceId">Resource id of the label text and the tooltip</param>
+        /// <param name="frame">The frame whose formatting settings are used for the display</param>
+        public GeoVectorProperty(object ObjectWithGeoVector, string PropertyName, string resourceId, IFrame frame)
             : base(ObjectWithGeoVector, PropertyName, resourceId, "MenuId.Vector")
         {
             InitFormat(frame);
@@ -112,23 +184,23 @@ namespace CADability.UserInterface
 
         private void InitFormat(IFrame frame)
         {
-			if (frame.GetSetting("Formatting.System") is MultipleChoiceSetting formattingSystem && formattingSystem.CurrentSelection >= 0)
-			{
-				displayCoordinateSystem = (DisplayCoordinateSystem)formattingSystem.CurrentSelection;
-			}
-			else
-			{
-				displayCoordinateSystem = DisplayCoordinateSystem.local;
-			}
-			if (frame.GetSetting("Formatting.Coordinate.ZValue") is MultipleChoiceSetting formattingZValue && formattingZValue.CurrentSelection >= 0)
-			{
-				displayZComponent = formattingZValue.CurrentSelection == 0;
-			}
-			else
-			{
-				displayZComponent = true;
-			}
-			alwaysAbsoluteCoordinateSystem = false;
+            if (frame.GetSetting("Formatting.System") is MultipleChoiceSetting formattingSystem && formattingSystem.CurrentSelection >= 0)
+            {
+                displayCoordinateSystem = (DisplayCoordinateSystem)formattingSystem.CurrentSelection;
+            }
+            else
+            {
+                displayCoordinateSystem = DisplayCoordinateSystem.local;
+            }
+            if (frame.GetSetting("Formatting.Coordinate.ZValue") is MultipleChoiceSetting formattingZValue && formattingZValue.CurrentSelection >= 0)
+            {
+                displayZComponent = formattingZValue.CurrentSelection == 0;
+            }
+            else
+            {
+                displayZComponent = true;
+            }
+            alwaysAbsoluteCoordinateSystem = false;
             displayMode = (DisplayMode)frame.GetIntSetting("Formatting.Vector.Mode", 0);
             numberFormatInfo = (NumberFormatInfo)CultureInfo.CurrentCulture.NumberFormat.Clone();
             int decsym = Settings.GlobalSettings.GetIntValue("Formatting.Decimal", 0); // Systemeinstellung | Punkt | Komma
@@ -142,9 +214,27 @@ namespace CADability.UserInterface
             this.Frame = frame;
         }
 
+        /// <summary>
+        /// Counterpart of <see cref="GeoPointProperty.DisplayZComponent"/>. A vector is currently always displayed with all three
+        /// components, so this value has no effect on the display.
+        /// </summary>
         public bool DisplayZComponent { get; set; } = true;
+        /// <summary>
+        /// Counterpart of <see cref="GeoPointProperty.AlwaysZComponent"/>; currently without effect, see <see cref="DisplayZComponent"/>.
+        /// </summary>
         public bool AlwaysZComponent { get; set; }
+        /// <summary>
+        /// Counterpart of <see cref="GeoPointProperty.UseLocalSystem"/>. For a vector the coordinate system of the display is chosen by
+        /// the "Formatting.System" setting of the frame, this value is currently not evaluated.
+        /// </summary>
         public bool UseLocalSystem { get; set; }
+        /// <summary>
+        /// When true, the vector is a direction that is displayed and entered as an angle in degrees, measured in <see cref="PlaneForAngle"/>
+        /// (or in the drawing plane of the active view when no valid plane is set): a single number is the angle in the plane, two numbers
+        /// are longitude and latitude. The sub entries then show the angle(s) instead of the x, y and z components. When false (the
+        /// default), the vector is displayed by its components. Construct actions set it for direction inputs, e.g. the direction of a line.
+        /// Setting the value refreshes the entry on the property page.
+        /// </summary>
         public bool IsAngle
         {
             get
@@ -157,6 +247,11 @@ namespace CADability.UserInterface
                 propertyPage?.Refresh(this);
             }
         }
+        /// <summary>
+        /// The plane in which the angle is measured when <see cref="IsAngle"/> is true: the displayed angle is the angle between the x-axis
+        /// of the plane and the projection of the vector onto the plane. When the plane is not valid (the default), the drawing plane of
+        /// the active view is used. Setting the value refreshes the entry on the property page.
+        /// </summary>
         public Plane PlaneForAngle
         {
             get { return planeForAngle; }
@@ -166,6 +261,10 @@ namespace CADability.UserInterface
                 propertyPage?.Refresh(this);
             }
         }
+        /// <summary>
+        /// Marks the vector as a pure direction whose length is irrelevant (e.g. the direction of a line); owners set it together with
+        /// <see cref="IsAngle"/>. The display currently does not depend on it, setting it only refreshes the entry on the property page.
+        /// </summary>
         public bool IsNormedVector
         {
             get
@@ -247,6 +346,10 @@ namespace CADability.UserInterface
             SetValue(LocalToGlobal(p), true);
         }
 
+        /// <summary>
+        /// The x component of the value in the coordinate system used for the display (the drawing plane of the active view when the "Formatting.System" setting selects the local system, the global system otherwise). Not used by the sub entries of this class, which work with delegates; available to derived classes.
+        /// Setting it transfers the modified value to the owning object and records the component in <see cref="InputFromSubEntries"/>.
+        /// </summary>
         protected double X
         {
             get
@@ -261,6 +364,10 @@ namespace CADability.UserInterface
                 SetValue(LocalToGlobal(p), true);
             }
         }
+        /// <summary>
+        /// The y component of the value in the coordinate system used for the display (the drawing plane of the active view when the "Formatting.System" setting selects the local system, the global system otherwise). Not used by the sub entries of this class, which work with delegates; available to derived classes.
+        /// Setting it transfers the modified value to the owning object and records the component in <see cref="InputFromSubEntries"/>.
+        /// </summary>
         protected double Y
         {
             get
@@ -275,6 +382,10 @@ namespace CADability.UserInterface
                 SetValue(LocalToGlobal(p), true);
             }
         }
+        /// <summary>
+        /// The z component of the value in the coordinate system used for the display (the drawing plane of the active view when the "Formatting.System" setting selects the local system, the global system otherwise). Not used by the sub entries of this class, which work with delegates; available to derived classes.
+        /// Setting it transfers the modified value to the owning object and records the component in <see cref="InputFromSubEntries"/>.
+        /// </summary>
         protected double Z
         {
             get
@@ -289,27 +400,41 @@ namespace CADability.UserInterface
                 SetValue(LocalToGlobal(p), true);
             }
         }
+        /// <summary>
+        /// Sets the vector: transfers it to the owning object (through the set delegate or the reflected property) and refreshes the
+        /// display. Used by the owner and by actions that construct the value.
+        /// </summary>
+        /// <param name="l">The new vector in the global coordinate system</param>
         public void SetGeoVector(GeoVector l)
         {
             SetValue(l, true);
         }
+        /// <summary>
+        /// Returns the current vector as read from the owning object (or the value held by this entry when no object is connected).
+        /// </summary>
+        /// <returns>The vector in the global coordinate system</returns>
         public GeoVector GetGeoVector()
         {
             return GetValue();
         }
+        /// <summary>
+        /// Must be called by the owner when the vector has been changed from outside (not through this entry), so that the displayed
+        /// value is refreshed. Has no effect while the entry is not on a property page.
+        /// </summary>
         public void GeoVectorChanged()
         {
             propertyPage?.Refresh(this);
         }
 
+        static readonly string InputPattern =
+@"^\s*(?<x>[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))(?:\s+(?<y>[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))(?:\s+(?<z>[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)))?)?\s*$";
         protected override bool TextToValue(string text, out GeoVector val)
         {
-            string trimmed = text;
-            trimmed = trimmed.Replace("°", ""); // remove the degree character
-            char[] WhiteSpace = new char[] { (char)0x9, (char)0xA, (char)0xB, (char)0xC, (char)0xD, (char)0x20, (char)0xA0, (char)0x2000, (char)0x2001, (char)0x2002, (char)0x2003, (char)0x2004, (char)0x2005, (char)0x2006, (char)0x2007, (char)0x2008, (char)0x2009, (char)0x200A, (char)0x200B, (char)0x3000, (char)0xFEFF };
-            string[] Parts = trimmed.Split(WhiteSpace);
-            GeoVector v = new GeoVector(0.0, 0.0, 0.0);
-            bool success = false;
+
+            text = text.Trim();
+            val = GeoVector.Invalid;
+            if (string.IsNullOrEmpty(text)) return false;
+
             if (isAngle)
             {
                 Plane pl = planeForAngle;
@@ -317,129 +442,79 @@ namespace CADability.UserInterface
                 {
                     pl = Frame.ActiveView.Projection.DrawingPlane;
                 }
-                if (Parts.Length == 1)
-                {
+                Match m = Match.Empty;
+                if (numberFormatInfo.NumberDecimalSeparator == ".") m = Regex.Match(text, @"^\s*-?\d+(\.\d*)?\s*$");
+                if (numberFormatInfo.NumberDecimalSeparator == ",") m = Regex.Match(text, @"^\s*-?\d+(,\d*)?\s*$");
+                if (m.Success)
+                {   // this seems to be a valid double literal
+                    //Remove duplicate NumberDecimalSeparator from end to start.
+                    text = StringHelper.RemoveExtraStrings(text, numberFormatInfo.NumberDecimalSeparator);
+
                     try
                     {
                         Angle a = new Angle();
-                        a.Degree = double.Parse(Parts[0], numberFormatInfo);
-                        v = pl.ToGlobal(new GeoVector2D(a));
-                        success = true;
+                        a.Degree = double.Parse(text, numberFormatInfo);
+                        val = pl.ToGlobal(new GeoVector2D(a));
+                        return true;
                     }
-                    catch (System.FormatException)
+                    catch (FormatException)
                     {
-                        if (Parts[0] == "-") success = true; // allow to start with "-", v will be unchanged
+                        if (text == "-") return true; // allow to start with "-"
                     }
-                }
-                else if (Parts.Length == 2)
+                    catch (OverflowException)
                 {
-                    try
-                    {
-                        Angle longitude = new Angle(), latitude = new Angle();
-                        longitude.Degree = double.Parse(Parts[0], numberFormatInfo);
-                        latitude.Degree = double.Parse(Parts[1], numberFormatInfo);
-                        v = pl.ToGlobal(new GeoVector(longitude, latitude));
-                        success = true;
-                    }
-                    catch (System.FormatException)
-                    {
-                        if (Parts[0] == "-" || Parts[1] == "-") success = true; // allow to start with "-"
-                    }
                 }
             }
             else
             {
-                if (Parts.Length >= 3)
-                {
                     try
                     {
-                        v.x = double.Parse(Parts[0], numberFormatInfo);
-                        v.y = double.Parse(Parts[1], numberFormatInfo);
-                        v.z = double.Parse(Parts[2], numberFormatInfo);
-                        success = true;
-                    }
-                    catch (System.FormatException)
+                        object o = Evaluator.Evaluate(text, Frame.Project.NamedValues.Table);
+                        if (o is double dd)
                     {
-                        if (Parts[0] == "-" || Parts[1] == "-" || Parts[2] == "-") success = true; // allow to start with "-", some v components will be 0
+                            Angle a = new Angle();
+                            a.Degree = dd;
+                            val = pl.ToGlobal(new GeoVector2D(a));
+                            return true;
+                        }
+                    } catch { }
                     }
                 }
-                else if (Parts.Length == 2)
+            else
                 {
-                    try
+                var m = Regex.Match(text, InputPattern);
+                if (m.Success)
                     {
-                        v.x = double.Parse(Parts[0], numberFormatInfo);
-                        v.y = double.Parse(Parts[1], numberFormatInfo);
-                        v.z = 0.0;
-                        success = true;
-                    }
-                    catch (System.FormatException)
-                    {
-                        if (Parts[0] == "-" || Parts[1] == "-") success = true; // allow to start with "-", some v components will be 0
-                    }
-                }
-                else if (Parts.Length == 1)
-                {
-                    try
-                    {
-                        v.x = double.Parse(Parts[0], numberFormatInfo);
-                        v.y = 0.0;
-                        v.z = 0.0;
-                        success = true;
-                    }
-                    catch (System.FormatException)
-                    {
-                        if (Parts[0] == "-") success = true; // allow to start with "-", some v components will be 0
-                    }
-                }
-            }
-            if (success)
-            {   // ggf. lokale Eingabe berücksichtigen
+                    GeoVector v = GeoVector.NullVector;
+                    if (m.Groups["x"].Success) v.x = double.Parse(m.Groups["x"].Value, numberFormatInfo);
+                    if (m.Groups["y"].Success) v.y = double.Parse(m.Groups["y"].Value, numberFormatInfo);
+                    if (m.Groups["z"].Success) v.z = double.Parse(m.Groups["z"].Value, numberFormatInfo);
+                    if (m.Groups["x"].Success)
+                    {   // the text value might be in a local coordinate system, the value itself is always in the global system
                 val = LocalToGlobal(v);
                 return true;
             }
+                }
             else
             {
-                if (isAngle)
-                {
                     try
                     {
-                        //Scripting s = new Scripting();
-                        //if (Frame != null)
-                        //{
-                        //    Plane pl = planeForAngle;
-                        //    if (!pl.IsValid())
-                        //    {
-                        //        pl = Frame.ActiveView.Projection.DrawingPlane;
-                        //    }
-                        //    Angle a = new Angle();
-                        //    a.Degree = s.GetDouble(Frame.Project.NamedValues, trimmed);
-                        //    val = pl.ToGlobal(new GeoVector2D(a));
-                        //    return true;
-                        //}
+                        object o = Evaluator.Evaluate(text, Frame.Project.NamedValues.Table);
+                        if (o is GeoVector pp)
+                        {
+                            val = pp;
+                            return true;
                     }
-                    catch //(ScriptingException)
+                    }
+                    catch
                     {
                     }
                 }
-                if (!success)
-                {
-                    try
-                    {
-                        //Scripting s = new Scripting();
-                        //if (Frame != null)
-                        //{
-                        //    val = s.GetGeoVector(Frame.Project.NamedValues, trimmed);
-                        //    return true;
-                        //}
                     }
-                    catch //(ScriptingException)
-                    {
-                    }
-                }
-                val = GeoVector.Invalid;
                 return false;
-            }
+
         }
+        /// <inheritdoc/>
         protected override string ValueToText(GeoVector p)
         {
             if (isAngle)
@@ -467,13 +542,16 @@ namespace CADability.UserInterface
                 return p.x.ToString("f", numberFormatInfo) + " " + p.y.ToString("f", numberFormatInfo) + " " + p.z.ToString("f", numberFormatInfo);
             }
         }
+        /// <inheritdoc/>
         public override void Selected(IPropertyEntry previousSelected)
         {
             if (previousSelected is GeoVectorProperty gp) SelectionChangedEvent?.Invoke(gp, false);
             SelectionChangedEvent?.Invoke(this, true);
             base.Selected(previousSelected);
         }
+        /// <inheritdoc/>
         public override PropertyEntryType Flags => base.Flags | PropertyEntryType.HasSubEntries;
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -496,7 +574,7 @@ namespace CADability.UserInterface
                                         AngleProperty ap0 = new AngleProperty(Frame, "GeoVector.Longitude");
                                         subItems[0] = ap0;
                                         ap0.OnGetValue = OnGetLongitude;
-										ap0.OnSetValue = OnSetLongitude;
+                                        ap0.OnSetValue = OnSetLongitude;
                                         ap0.AngleChanged(); // erstmalig initialisieren
                                     }
                                     break;
@@ -505,13 +583,13 @@ namespace CADability.UserInterface
                                         subItems = new IPropertyEntry[2];
                                         AngleProperty ap0 = new AngleProperty(Frame, "GeoVector.Longitude");
                                         subItems[0] = ap0;
-										ap0.OnGetValue = OnGetLongitude;
+                                        ap0.OnGetValue = OnGetLongitude;
                                         ap0.OnSetValue = OnSetLongitude;
                                         ap0.AngleChanged(); // erstmalig initialisieren
                                         AngleProperty ap1 = new AngleProperty(Frame, "GeoVector.Latitude");
                                         subItems[1] = ap1;
                                         ap1.OnGetValue = OnGetLongitude;
-										ap1.OnSetValue = OnSetLongitude;
+                                        ap1.OnSetValue = OnSetLongitude;
                                         ap1.AngleChanged(); // erstmalig initialisieren
                                     }
                                     break;
@@ -532,7 +610,7 @@ namespace CADability.UserInterface
                                         subItems[1] = dp1;
                                         DoubleProperty dp2 = new DoubleProperty(Frame, "GeoVector.ZValue");
                                         dp2.OnGetValue = OnGetZ;
-										dp2.OnSetValue = OnSetZ;
+                                        dp2.OnSetValue = OnSetZ;
                                         dp2.DecimalDigits = componentsDigits;
                                         dp2.Refresh(); // erstmalig initialisieren
                                         subItems[2] = dp2;
@@ -543,12 +621,12 @@ namespace CADability.UserInterface
                                         subItems = new IPropertyEntry[2];
                                         DoubleProperty dp0 = new DoubleProperty(Frame, "GeoVector.XValue");
                                         dp0.OnGetValue = OnGetX;
-										dp0.OnSetValue = OnSetX;
+                                        dp0.OnSetValue = OnSetX;
                                         dp0.DecimalDigits = componentsDigits;
                                         dp0.DoubleChanged(); // erstmalig initialisieren
                                         subItems[0] = dp0;
                                         DoubleProperty dp1 = new DoubleProperty(Frame, "GeoVector.YValue");
-										dp1.OnGetValue = OnGetY;
+                                        dp1.OnGetValue = OnGetY;
                                         dp1.OnSetValue = OnSetY;
                                         dp1.DecimalDigits = componentsDigits;
                                         dp1.DoubleChanged(); // erstmalig initialisieren
@@ -565,12 +643,12 @@ namespace CADability.UserInterface
                             subItems = new IPropertyEntry[2];
                             DoubleProperty dp0 = new DoubleProperty(Frame, "GeoVector.XValue");
                             dp0.OnGetValue = OnGetX;
-							dp0.OnSetValue = OnSetX;
+                            dp0.OnSetValue = OnSetX;
                             dp0.DecimalDigits = componentsDigits;
                             dp0.DoubleChanged(); // erstmalig initialisieren
                             subItems[0] = dp0;
                             DoubleProperty dp1 = new DoubleProperty(Frame, "GeoVector.YValue");
-							dp1.OnGetValue = OnGetY;
+                            dp1.OnGetValue = OnGetY;
                             dp1.OnSetValue = OnSetY;
                             dp1.DecimalDigits = componentsDigits;
                             dp1.DoubleChanged(); // erstmalig initialisieren
@@ -581,18 +659,18 @@ namespace CADability.UserInterface
                             subItems = new IPropertyEntry[3];
                             DoubleProperty dp0 = new DoubleProperty(Frame, "GeoVector.XValue");
                             dp0.OnGetValue = OnGetX;
-							dp0.OnSetValue = OnSetX;
+                            dp0.OnSetValue = OnSetX;
                             dp0.DecimalDigits = componentsDigits;
                             dp0.DoubleChanged(); // erstmalig initialisieren
                             subItems[0] = dp0;
                             DoubleProperty dp1 = new DoubleProperty(Frame, "GeoVector.YValue");
-							dp1.OnGetValue = OnGetY;
+                            dp1.OnGetValue = OnGetY;
                             dp1.OnSetValue = OnSetY;
                             dp1.DecimalDigits = componentsDigits;
                             dp1.DoubleChanged(); // erstmalig initialisieren
                             subItems[1] = dp1;
                             DoubleProperty dp2 = new DoubleProperty(Frame, "GeoVector.ZValue");
-							dp2.OnGetValue = OnGetZ;
+                            dp2.OnGetValue = OnGetZ;
                             dp2.OnSetValue = OnSetZ;
                             dp0.DecimalDigits = componentsDigits;
                             dp2.DoubleChanged(); // erstmalig initialisieren
@@ -641,8 +719,8 @@ namespace CADability.UserInterface
             switch (MenuId)
             {
                 case "MenuId.Vector.ModifyWithMouse":
-					ModifyWithMouse?.Invoke(this, false);
-					return true;
+                    ModifyWithMouse?.Invoke(this, false);
+                    return true;
                 case "MenuId.Vector.DirectionOfCurve":
                     Frame.SetAction(new CADability.Actions.ConstructDirectionOfCurve(this));
                     return true;
@@ -696,92 +774,18 @@ namespace CADability.UserInterface
         #endregion
 
         #region deprecated adaption to old implementation of GeoVectorProperty
-        [Obsolete("Parameter autoModifyWithMouse no longer supported, use GeoVectorProperty(IFrame frame, string resourceId) instead")]
-        public GeoVectorProperty(string resourceId, IFrame frame, bool autoModifyWithMouse) : this(frame, resourceId)
-        {
-        }
-        [Obsolete("use GeoVectorProperty.SetValueDelegate instead")]
-        public delegate void SetGeoVectorDelegate(GeoVectorProperty sender, GeoVector p);
-        [Obsolete("use GeoVectorProperty.GetValueDelegate instead")]
-        public delegate GeoVector GetGeoVectorDelegate(GeoVectorProperty sender);
-        [Obsolete("use delegate GeoVectorProperty.OnSetValue instead")]
-        public event SetGeoVectorDelegate SetGeoVectorEvent
-        {
-            add
-            {
-                base.OnSetValue = delegate (GeoVector l) { value(this, l); };
-            }
-            remove
-            {
-                base.OnSetValue = null;
-            }
-        }
-        [Obsolete("use delegate GeoVectorProperty.OnGetValue instead")]
-        public event GetGeoVectorDelegate GetGeoVectorEvent
-        {
-            add
-            {
-                base.OnGetValue = delegate ()
-                {
-                    return value(this);
-                };
-            }
-            remove
-            {
-                base.OnGetValue = null;
-            }
-        }
-        [Obsolete("use delegate GeoVectorProperty.ModifyWithMouse instead")]
-        public event ModifyWithMouseDelegate ModifyWithMouseEvent
-        {
-            add
-            {
-                ModifyWithMouse = delegate (IPropertyEntry pe, bool start)
-                {
-                    value(this, start);
-                };
-            }
-            remove
-            {
-                ModifyWithMouse = null;
-            }
-        }
-        [Obsolete("use delegate GeoVectorProperty.LockedChanged instead")]
-        public event LockedChangedDelegate LockedChangedEvent
-        {
-            add
-            {
-                LockedChanged = delegate (bool locked)
-                {
-                    value(locked);
-                };
-            }
-            remove
-            {
-                LockedChanged = null;
-            }
-        }
-        [Obsolete("method has no functionality, remove this call")]
-        public void CheckMouseButton(bool Check) { }
-        [Obsolete("has no funtionality")]
-        public bool TabIsSpecialKeyEvent { get; internal set; }
-        [Obsolete("use delegate GeoVectorProperty.LabelTextChanged instead")]
-        public event LabelChangedDelegate LabelChangedEvent
-        {
-            add
-            {
-                LabelTextChanged = value;
-            }
-            remove
-            {
-                LabelTextChanged = null;
-            }
-        }
-        [Obsolete("has no funtionality")]
-        public bool IsModifyingWithMouse { get; internal set; }
         #endregion
 
+        /// <summary>
+        /// Flags that record which components of the vector have been entered through the x, y and z sub entries; see
+        /// <see cref="InputFromSubEntries"/>.
+        /// </summary>
         public enum EInputFromSubEntries { x = 0x1, y = 0x2, z = 0x4 }
+        /// <summary>
+        /// Records which components of the vector the user has entered through the sub entries (the flags are set by the sub entries and
+        /// not cleared by this class). The counterpart <see cref="GeoPointProperty.InputFromSubEntries"/> is evaluated by construct
+        /// actions to recognize partially fixed input; for a vector the value is currently not evaluated.
+        /// </summary>
         public EInputFromSubEntries InputFromSubEntries = 0;
         private bool isAngle;
         private Plane planeForAngle;
@@ -803,15 +807,24 @@ namespace CADability.UserInterface
         public delegate void ModifiedByActionDelegate(GeoVectorProperty sender);
         /// <summary>
         /// This <see cref="ModifiedByActionDelegate"/> event will be raised when the GeoVector was modified by
-        /// some <see cref="Action"/>. ( The <see cref="SetGeoVectorEvent"/> will also be raised or the property will be set)
+        /// some <see cref="Action"/>. (the property is set as well)
         /// </summary>
         public event ModifiedByActionDelegate ModifiedByActionEvent;
         internal void ModifiedByAction(Action action)
         {
-			ModifiedByActionEvent?.Invoke(this);
-		}
+            ModifiedByActionEvent?.Invoke(this);
+        }
+        /// <summary>
+        /// Intended to force the display in the absolute coordinate system regardless of the "Formatting.System" setting; currently not
+        /// evaluated by this class. Can only be set from within CADability.
+        /// </summary>
         public bool ForceAbsolute { get; internal set; }
         // the following should be removed and the caller should call SetContextMenu with itself as commandhandler
+        /// <summary>
+        /// The menu id (from the menu resource) of the context menu of this entry, "MenuId.Vector" by default. Setting it replaces the
+        /// context menu by the menu with the given id and makes this entry the <see cref="ICommandHandler"/> of that menu (e.g. "MenuId.Projection.Direction" for the projection direction of a view).
+        /// Prefer <see cref="EditableProperty{T}.SetContextMenu(string, ICommandHandler)"/> with an own command handler.
+        /// </summary>
         public string ContextMenuId { get => GetContextMenuId(); set => SetContextMenu(value, this); }
         /// <summary>
         /// Delegate definition for <see cref="FilterCommandEvent"/>

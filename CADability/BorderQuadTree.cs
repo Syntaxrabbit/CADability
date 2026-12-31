@@ -1,7 +1,6 @@
-﻿using CADability.Curve2D;
 using System;
 using System.Collections.Generic;
-using Wintellect.PowerCollections;
+using CADability.Curve2D;
 
 namespace CADability.Shapes
 {
@@ -19,18 +18,19 @@ namespace CADability.Shapes
          * Sollte es beim Aufbau eines Borders Probleme geben (z.B. ein Eintrittspunkt aber kein Austrittspunkt) dann wird eine exception geworfen
          * und der Quadtree etwas verruckelt neu gemacht.
          * Jedes Quadrat enthält also maximal zwei Bordersegmente, deren Start- und Endparameter bekannt sind. Und maximal einen Schnittpunkt.
-         * Je nach Operation werden die Intervalle der Segmente aus allen Quadraten zusammengesammelt. Dabei muss man wissen, ob der Eintritts- 
+         * Je nach Operation werden die Intervalle der Segmente aus allen Quadraten zusammengesammelt. Dabei muss man wissen, ob der Eintritts-
          * oder Austrittspunkt des einen Borders innerhalb oder außerhalb des anderen Borders liegt. Dieses wird rein logisch anhand der Eintritts-
          * und Austrittspunkte bestimmt, also ohne das Border selbst zu fragen.
-         * 
+         *
          * Es wird mit einem Integer Koordinatensystem gearbeitet und die horizontalen und vertikalen Schnittpunkte der Border mit dem Quadtree
          * nur einmal bestimmt. Deshalb kann man immer gut mit Gleichheiten rechnen
          */
 
         /// <summary>
-        /// Für das Integer Koordinatensystem. Das hat den Zweck, Hash-Tabellen für horizontale und vertikale Schnitte zu ermöglichen
-        /// und exakt gleiche Ergebnisse für die gemeinsame Seite eines Quadrates zu liefern, egal aus welchem Quadrat man rechnet.
-        /// Die Breite der Quadrate ist imme eine Zweierpotenz. x, y und w sind immer positiv
+        /// A square of the quadtree in the integer coordinate system (lower left corner x, y and width w). The integer system
+        /// makes it possible to keep hash tables of the intersections with horizontal and vertical lines and to get exactly the
+        /// same results for the common side of two adjacent squares, no matter from which square the computation is started.
+        /// The width of a square is always a power of two; x, y and w are always positive.
         /// </summary>
         struct quad
         {
@@ -138,7 +138,7 @@ namespace CADability.Shapes
                     return ranges.Count > 0;
                 }
             }
-            public Pair<double, double> removeInterval(double startHere)
+            public (double Start, double End) removeInterval(double startHere)
             {
                 int ind = -1;
                 if (startHere == -1)
@@ -158,14 +158,14 @@ namespace CADability.Shapes
                 }
                 if (ind >= 0 && ind < ranges.Count)
                 {
-                    Pair<double, double> res = new Pair<double, double>(ranges[ind], ranges[ind + 1]);
+                    (double Start, double End) res = (ranges[ind], ranges[ind + 1]);
                     ranges.RemoveRange(ind, 2);
                     return res;
                 }
-                return new Pair<double, double>(-1, -1);
+                return (-1, -1);
             }
 
-            internal Pair<double, double> removeIntervalEnd(double endHere)
+            internal (double Start, double End) removeIntervalEnd(double endHere)
             {
                 int ind = -1;
                 if (endHere == -1)
@@ -185,11 +185,11 @@ namespace CADability.Shapes
                 }
                 if (ind >= 0 && ind < ranges.Count)
                 {
-                    Pair<double, double> res = new Pair<double, double>(ranges[ind], ranges[ind + 1]);
+                    (double Start, double End) res = (ranges[ind], ranges[ind + 1]);
                     ranges.RemoveRange(ind, 2);
                     return res;
                 }
-                return new Pair<double, double>(-1, -1);
+                return (-1, -1);
             }
         }
         class CriticalPosition : ApplicationException
@@ -206,17 +206,19 @@ namespace CADability.Shapes
             }
         }
         /// <summary>
-        /// Ein Quadrat des Quadtrees, wenn nicht unterteilt, dann enthält es von jedem Border nur ein Segment mit definierten Eintritts und Austrittspunkt.
-        /// Tangentiale Schnitte sind nicht erlaubt, dann muss der ganze Quadtree anders positioniert werden.
-        /// Enthält maximal einen Schnittpunkt der beiden Border.
-        /// 
-        /// Integer Koordinatensystem: so kann man einfache Hash-Tabellen machen, in denen für horizontale und vertikale Linien die Schnittpunkte erfasst werden
+        /// A square of the quadtree. If it is not subdivided (a leaf), it contains at most one segment of each border with a well
+        /// defined entry and exit point on the sides of the square, and at most one intersection point of the two borders.
+        /// Tangential intersections with the sides are not allowed; if they occur, the whole quadtree has to be positioned
+        /// differently (see <see cref="CriticalPosition"/>).
+        ///
+        /// The square is located in the integer coordinate system, which allows simple hash tables that record the intersection
+        /// points of the borders with the horizontal and vertical lines of the quadtree.
         /// </summary>
         class Node
         {
             BorderQuadTree borderQuadTree; // Rückverweis
             quad quad; // die Lage des Quadranten im int-System
-            // entweder: 
+            // entweder:
             Node[] subTree; // wenn null, dann Blatt
             // oder:
             // Eigenschaften des Blattes:
@@ -234,9 +236,12 @@ namespace CADability.Shapes
                 enter1 = leave1 = enter2 = leave2 = -1;
             }
             /// <summary>
-            /// Fügt die beiden Border in diesen Quadranten ein. Wenn es ein Problem gibt (tangentiale Schitte, Schnittpunkt der Border genau auf der Kante) dann wird false geliefet.
+            /// Inserts the two borders into this square: collects the intersections of both borders with the four sides, subdivides
+            /// the square if a border enters or leaves it more than once or if more than one intersection point of the borders lies
+            /// inside, and otherwise determines the entry and exit points of each border. If there is a problem (a tangential
+            /// intersection with a side, an odd number of side intersections, an intersection point of the borders exactly on an edge)
+            /// a <see cref="CriticalPosition"/> exception is thrown, which makes the caller rebuild the quadtree at a slightly shifted position.
             /// </summary>
-            /// <returns></returns>
             public void Init()
             {
                 intersection[] left1 = borderQuadTree.GetIntersections(quad, side.left, true);
@@ -305,13 +310,17 @@ namespace CADability.Shapes
                 }
             }
             /// <summary>
-            /// Setzt die fullInsideBdr1/2 für Quadrate, die die betreffende Border nicht enthalten
+            /// Sets the flag fullInsideBdr1 or fullInsideBdr2 for the squares which are not crossed by the respective border, i.e.
+            /// decides whether such a square lies completely inside or completely outside of that border. The decision is propagated
+            /// through the corner values: squares that are crossed by the border determine the state of their corners from their
+            /// entry and exit points, squares that are not crossed take the state of any already known corner and pass it on to all
+            /// of their corners. Recurses into the sub-squares.
             /// </summary>
-            /// <param name="border1"></param>
-            /// <param name="v0"></param>
-            /// <param name="v1"></param>
-            /// <param name="v2"></param>
-            /// <param name="v3"></param>
+            /// <param name="border1">true: evaluate the first border, false: the second border</param>
+            /// <param name="v0">State of the upper right corner: 0 outside, 1 inside, 2 unknown; updated on return</param>
+            /// <param name="v1">State of the upper left corner (see <paramref name="v0"/>)</param>
+            /// <param name="v2">State of the lower left corner (see <paramref name="v0"/>)</param>
+            /// <param name="v3">State of the lower right corner (see <paramref name="v0"/>)</param>
             public void setInside(bool border1, ref int v0, ref int v1, ref int v2, ref int v3)
             {   // v0..v3: (Quadrantennummer) von rechts oben (0) bis rechts unten(3): 0: außerhalb, 1: innerhalb, 2: unbekannt
                 // wird nur ausgeführt um fullInsideBdr1/2 zu setzen, welches nur bei fehlen entsprechender enter/leave Päärchen verwendet wird.
@@ -368,11 +377,14 @@ namespace CADability.Shapes
                 }
             }
             /// <summary>
-            /// Sammelt die für die gegebene Operation relevanten Abschnitte der beiden Borders zusammen
+            /// Collects the parts of the two borders which are relevant for the given operation: for the union the parts of each
+            /// border lying outside of the other border, for the intersection (common) the parts lying inside, for the subtraction
+            /// the parts of the first border outside of the second and the parts of the second border inside the first. The parts
+            /// are given as parameter intervals on the respective border. Recurses into the sub-squares.
             /// </summary>
-            /// <param name="bdr1parts"></param>
-            /// <param name="bdr2parts"></param>
-            /// <param name="op"></param>
+            /// <param name="bdr1parts">Receives the parameter intervals of the first border</param>
+            /// <param name="bdr2parts">Receives the parameter intervals of the second border</param>
+            /// <param name="op">The boolean operation to perform</param>
             public void collectIntervals(interval bdr1parts, interval bdr2parts, op op)
             {
                 if (subTree != null)
@@ -528,7 +540,7 @@ namespace CADability.Shapes
             }
 
             private bool inside(double par, bool border1)
-            {   // bei Gleichheit von par und enter1/2 bzw. leave1/2 liefert bdr2 true und bdr1 false. 
+            {   // bei Gleichheit von par und enter1/2 bzw. leave1/2 liefert bdr2 true und bdr1 false.
                 // damit trift, wenn par selbst das andere enter/leave ist, jeweils nur einer der beiden Überprüfungen zu
                 if (border1)
                 {
@@ -652,7 +664,7 @@ namespace CADability.Shapes
         private BorderPosition position;
 
         double precision;
-        Dictionary<int, intersection[]> horIntSect1, horIntSect2, verIntSect1, verIntSect2; // die horizontalen und vertikalen Schnittpunkte der beiden Borders. 
+        Dictionary<int, intersection[]> horIntSect1, horIntSect2, verIntSect1, verIntSect2; // die horizontalen und vertikalen Schnittpunkte der beiden Borders.
 
         const double radianEps = 1e-6; // leider fällt mir dafür nix gescheites ein
         public BorderQuadTree(Border bdr1, Border bdr2, double precision)
@@ -833,7 +845,7 @@ namespace CADability.Shapes
 #endif
             // Stücke zusammensammeln:
             bool onBdr1;
-            Pair<double, double> act;
+            (double Start, double End) act;
             if (bdr1parts.hasInterval)
             {
                 onBdr1 = true;
@@ -846,16 +858,16 @@ namespace CADability.Shapes
             }
             List<ICurve2D> currentCollection = new List<ICurve2D>();
             List<Border> borders = new List<Border>();
-            while (act.First != -1)
+            while (act.Start != -1)
             {
                 if (onBdr1)
                 {
-                    ICurve2D[] parts = bdr1.GetPart(act.First, act.Second, true);
+                    ICurve2D[] parts = bdr1.GetPart(act.Start, act.End, true);
                     currentCollection.AddRange(parts);
                 }
                 else
                 {
-                    ICurve2D[] parts = bdr2.GetPart(act.First, act.Second, true);
+                    ICurve2D[] parts = bdr2.GetPart(act.Start, act.End, true);
                     if (op == op.subtract)
                     {   // das Ergebnis muss umgedreht werden!
                         Array.Reverse(parts);
@@ -891,7 +903,7 @@ namespace CADability.Shapes
                     // nächstes Teilstück auf dem anderen Border suchen
                     if (onBdr1)
                     {
-                        if (act.Second == bdr1.Segments.Length && bdr1parts.hasInterval && bdr1parts.ranges[0] == 0.0)
+                        if (act.End == bdr1.Segments.Length && bdr1parts.hasInterval && bdr1parts.ranges[0] == 0.0)
                         {   // es geht im selben Border über "Los"
                             act = bdr1parts.removeInterval(0.0);
                         }
@@ -899,7 +911,7 @@ namespace CADability.Shapes
                         {
                             for (int i = 0; i < borderIntersection.Count; i++)
                             {
-                                if (borderIntersection[i].par1 == act.Second) // überprüfung auf Gleichheit ist ok, da dieser Parameter nur einmal berechnet wird
+                                if (borderIntersection[i].par1 == act.End) // überprüfung auf Gleichheit ist ok, da dieser Parameter nur einmal berechnet wird
                                 {
                                     if (op == op.subtract)
                                         act = bdr2parts.removeIntervalEnd(borderIntersection[i].par2);
@@ -916,7 +928,7 @@ namespace CADability.Shapes
                     {
                         if (op == op.subtract)
                         {   // das 2. Stück läuft rückwärts
-                            if (act.First == 0.0 && bdr2parts.hasInterval && bdr2parts.ranges[bdr2parts.ranges.Count - 1] == bdr2.Segments.Length)
+                            if (act.Start == 0.0 && bdr2parts.hasInterval && bdr2parts.ranges[bdr2parts.ranges.Count - 1] == bdr2.Segments.Length)
                             {   // es geht im selben Border über "Los"
                                 act = bdr2parts.removeInterval(bdr2parts.ranges[bdr2parts.ranges.Count - 2]); // das letzte Stück liefern
                             }
@@ -924,7 +936,7 @@ namespace CADability.Shapes
                             {
                                 for (int i = 0; i < borderIntersection.Count; i++)
                                 {
-                                    if (borderIntersection[i].par2 == act.First)
+                                    if (borderIntersection[i].par2 == act.Start)
                                     {
                                         act = bdr1parts.removeInterval(borderIntersection[i].par1);
                                         onBdr1 = true;
@@ -936,7 +948,7 @@ namespace CADability.Shapes
                         }
                         else
                         {
-                            if (act.Second == bdr2.Segments.Length && bdr2parts.hasInterval && bdr2parts.ranges[0] == 0.0)
+                            if (act.End == bdr2.Segments.Length && bdr2parts.hasInterval && bdr2parts.ranges[0] == 0.0)
                             {   // es geht im selben Border über "Los"
                                 act = bdr2parts.removeInterval(0.0);
                             }
@@ -944,7 +956,7 @@ namespace CADability.Shapes
                             {
                                 for (int i = 0; i < borderIntersection.Count; i++)
                                 {
-                                    if (borderIntersection[i].par2 == act.Second)
+                                    if (borderIntersection[i].par2 == act.End)
                                     {
                                         act = bdr1parts.removeInterval(borderIntersection[i].par1);
                                         onBdr1 = true;
@@ -978,7 +990,7 @@ namespace CADability.Shapes
                     SimpleShape[] ss = new SimpleShape[borders.Count];
                     for (int i = 0; i < borders.Count; ++i)
                     {
-                        ss[i] = new SimpleShape(borders[i] as Border);
+                        ss[i] = new SimpleShape(borders[i]);
                     }
                     return new CompoundShape(ss);
                 }

@@ -8,7 +8,11 @@ using System;
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Construction of an equidistant (offset) curve to a base curve at a given distance. The base curve is either
+    /// passed to the constructor or selected by the user (paths are preferred over their segments); the user enters
+    /// the distance (its sign selects the side) and optionally the inner angle below which sharp corners of the
+    /// offset are rounded by an arc. The result is computed in the plane of the base curve (or the active drawing
+    /// plane for a non-planar curve) and gets the attributes of the base curve. Menu id: "ConstructAequidist".
     /// </summary>
     internal class ConstructAequidist : ConstructAction
     {
@@ -92,12 +96,12 @@ namespace CADability.Actions
                     for (int i = 0; i < blk.Count; ++i)
                     {
                         IGeoObject go = blk.Child(i).Clone();
-                        go.CopyAttributes(theBaseCurve as IGeoObject);
+                        go.CopyAttributes(theBaseCurve);
                         if (go is Path && (go as Path).CurveCount == 1)
                         {
-                            go = (go as Path).Curves[0] as IGeoObject;
+                            go = (go as Path).Curves[0];
                         }
-                        Frame.Project.GetActiveModel().Add(go);
+                        if (go.HasValidData()) Frame.Project.GetActiveModel().Add(go);
                     }
                 }
             }
@@ -120,7 +124,7 @@ namespace CADability.Actions
             for (int i = 0; i < res.Length; ++i)
             {
                 IGeoObject go = res[i].AsPath().MakeGeoObject(pln);
-                go.CopyAttributes(theBaseCurve as IGeoObject);
+                go.CopyAttributes(theBaseCurve);
                 (go as IColorDef).ColorDef = (theBaseCurve as IColorDef).ColorDef;
                 blk.Add(go);
             }
@@ -150,7 +154,7 @@ namespace CADability.Actions
                     {
                         sender.SetSelectedCurve(TheCurves[i]);
                         theBaseCurve = Path.CreateFromModel(TheCurves[i], base.Frame.ActiveView.Model, true);
-                        (theBaseCurve as IGeoObject).CopyAttributes(TheCurves[i] as IGeoObject);
+                        theBaseCurve.CopyAttributes(TheCurves[i]);
                         if (Recalc())
                         {
                             if (up) distance.ForwardMouseInputTo = null; // jetzt Mouse Input für Abstand zulassen

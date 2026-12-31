@@ -3,11 +3,7 @@ using CADability.GeoObject;
 using CADability.UserInterface;
 using System;
 using System.Collections.Generic;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-#else
 using System.Drawing;
-#endif
 using System.IO;
 using System.Reflection;
 
@@ -56,26 +52,89 @@ namespace CADability
     /// <param name="Processed">Set to true, if you have processed this command and no further action is required, leave unmodified if CADability should process this command</param>
     public delegate void ProcessCommandDelegate(string MenuId, ref bool Processed);
     /// <summary>
-    /// 
+    /// Delegate for the <see cref="IFrame.UpdateCommandEvent"/>, which is raised when the user interface wants to know the
+    /// state (enabled, checked) of the menu item or toolbar button with the given id. A handler sets the flags in
+    /// <paramref name="CommandState"/> and sets <paramref name="Processed"/> to true to prevent the frame from determining
+    /// the state itself.
     /// </summary>
-    /// <param name="MenuId"></param>
-    /// <param name="CommandState"></param>
-    /// <param name="Processed"></param>
+    /// <param name="MenuId">Id of the menu item or command</param>
+    /// <param name="CommandState">The state to fill in</param>
+    /// <param name="Processed">Set to true when the handler has determined the state</param>
     public delegate void UpdateCommandDelegate(string MenuId, CommandState CommandState, ref bool Processed);
+    /// <summary>
+    /// Delegate for notifications about a menu item or toolbar button becoming active or inactive. Currently not used by CADability.
+    /// </summary>
+    /// <param name="MenuId">The id of the menu item (see MenuResource.xml)</param>
+    /// <param name="Active">true if the item became active, false if it became inactive</param>
     public delegate void UIEventHandler(string MenuId, bool Active);
+    /// <summary>
+    /// Delegate for the <see cref="IFrame.ProjectClosedEvent"/>, which is raised before the project in the frame is replaced by another one.
+    /// </summary>
+    /// <param name="theProject">The project that is being closed (null when there was no project)</param>
+    /// <param name="theFrame">The frame in which the project was open</param>
     public delegate void ProjectClosedDelegate(Project theProject, IFrame theFrame);
+    /// <summary>
+    /// Delegate for the <see cref="IFrame.ProjectOpenedEvent"/>, which is raised when a project has been set in the frame,
+    /// before its views are connected and displayed.
+    /// </summary>
+    /// <param name="theProject">The project that has been opened</param>
+    /// <param name="theFrame">The frame in which the project is open</param>
     public delegate void ProjectOpenedDelegate(Project theProject, IFrame theFrame);
+    /// <summary>
+    /// Delegate for the <see cref="IFrame.ViewsChangedEvent"/>, which is raised when views are created or removed, e.g. when a project is opened.
+    /// </summary>
+    /// <param name="theFrame">The frame whose views changed; <see cref="IFrame.AllViews"/> returns the current views</param>
     public delegate void ViewsChangedDelegate(IFrame theFrame);
+    /// <summary>
+    /// Delegate for the <see cref="IFrame.ControlCenterCreatedEvent"/>, which is raised when the control center (properties explorer)
+    /// is assigned to the frame.
+    /// </summary>
+    /// <param name="controlCenter">The control center that has been created</param>
     public delegate void ControlCenterCreatedDelegate(IControlCenter controlCenter);
+    /// <summary>
+    /// Delegate for the <see cref="IFrame.ActionStartedEvent"/>, which is raised when an action is started via
+    /// <see cref="IFrame.SetAction"/>, after <see cref="Action.OnSetAction"/> has been called and before the action is activated.
+    /// </summary>
+    /// <param name="action">The action that has been started</param>
     public delegate void ActionStartedDelegate(Action action);
+    /// <summary>
+    /// Delegate for the <see cref="IFrame.ActionTerminatedEvent"/>, which is raised when an action has been removed from the action
+    /// stack, after <see cref="Action.OnRemoveAction"/> has been called.
+    /// </summary>
+    /// <param name="action">The action that has terminated</param>
     public delegate void ActionTerminatedDelegate(Action action);
 
 
+    /// <summary>
+    /// The application frame: the central object that holds the open <see cref="Project"/>, its views, the stack of running
+    /// actions, the control center (properties explorer) and the user interface services, and that routes menu commands and
+    /// settings. Actions, views and property entries reach the rest of the application through this interface. The kernel
+    /// provides the implementation <see cref="FrameImpl"/>, from which the concrete application derives (e.g. <c>CadFrame</c>
+    /// in CADability.Forms). The current frame is also available as <see cref="FrameImpl.MainFrame"/>.
+    /// </summary>
     public interface IFrame
     {
+        /// <summary>
+        /// The control center (properties explorer) of the application: the tab control that shows the property pages "Action",
+        /// "Project", "Global" and "View". May be null when the application runs without a properties explorer.
+        /// </summary>
         IControlCenter ControlCenter { get; }
+        /// <summary>
+        /// Returns the property page of the control center with the given name. The names of the standard pages are "Action",
+        /// "Project", "Global" and "View".
+        /// </summary>
+        /// <param name="Name">Name of the property page</param>
+        /// <returns>The property page, or null if there is no such page or no control center</returns>
         IPropertyPage GetPropertyDisplay(string Name);
+        /// <summary>
+        /// The property entry that opened the context menu which is currently displayed or being processed. Property entries set
+        /// this before they show their context menu, so that the command handler can find out which entry a command refers to.
+        /// </summary>
         IPropertyEntry ContextMenuSource { get; set; }
+        /// <summary>
+        /// The user interface services of the application: message boxes, file and color dialogs, clipboard access, progress bar and
+        /// similar functions that the kernel needs but cannot provide itself (see <see cref="IUIService"/>).
+        /// </summary>
         IUIService UIService { get; }
         /// <summary>
         /// Returns the currently active view
@@ -93,6 +152,11 @@ namespace CADability
         /// Returns the project that is open in this frame
         /// </summary>
         Project Project { get; }
+        /// <summary>
+        /// The stack of running actions. The views forward their mouse events to it and it distributes menu commands to the actions.
+        /// For starting and terminating actions <see cref="SetAction"/>, <see cref="RemoveActiveAction"/> and <see cref="ActiveAction"/>
+        /// are usually sufficient.
+        /// </summary>
         ActionStack ActionStack { get; }
         /// <summary>
         /// Starts the provided action. The currently active action will either be aborted or
@@ -150,7 +214,22 @@ namespace CADability
         /// (set the enabled and check flags).
         /// </summary>
         event UpdateContextMenuDelegate UpdateContextMenuEvent;
+        /// <summary>
+        /// Raises the <see cref="ProcessContextMenuEvent"/>. Called by the command handlers of context menus (e.g. the selection)
+        /// before they execute a context menu command, so that the application can intercept the command.
+        /// </summary>
+        /// <param name="target">The command handler to which the command is targeted</param>
+        /// <param name="MenuId">The menu id of the command (see MenuResource.xml)</param>
+        /// <param name="Processed">Set to true by a handler that has processed the command</param>
         void ProcessContextMenu(ICommandHandler target, string MenuId, ref bool Processed);
+        /// <summary>
+        /// Raises the <see cref="UpdateContextMenuEvent"/>. Called by the command handlers of context menus before a context menu is
+        /// displayed, so that the application can set the enabled and checked state of the commands.
+        /// </summary>
+        /// <param name="target">The command handler to which the command is targeted</param>
+        /// <param name="MenuId">The menu id of the command (see MenuResource.xml)</param>
+        /// <param name="CommandState">The state (enabled, checked) of the command, which the handlers may modify</param>
+        /// <param name="Processed">Set to true by a handler that has provided the state</param>
         void UpdateContextMenu(ICommandHandler target, string MenuId, CommandState CommandState, ref bool Processed);
         /// <summary>
         /// Brings the property page with the <paramref name="Name"/> to front (in the tab control)
@@ -255,8 +334,23 @@ namespace CADability
         /// Notification that a <see cref="Action"/> terminated
         /// </summary>
         event ActionTerminatedDelegate ActionTerminatedEvent;
+        /// <summary>
+        /// Raises the <see cref="ActionStartedEvent"/>. Called by the <see cref="CADability.ActionStack"/> when an action is set;
+        /// there is no need to call it from elsewhere.
+        /// </summary>
+        /// <param name="Action">The action that has been started</param>
         void RaiseActionStartedEvent(Action Action);
+        /// <summary>
+        /// Raises the <see cref="ActionTerminatedEvent"/>. Called by the <see cref="CADability.ActionStack"/> when an action is removed;
+        /// there is no need to call it from elsewhere.
+        /// </summary>
+        /// <param name="Action">The action that has terminated</param>
         void RaiseActionTerminatedEvent(Action Action);
+        /// <summary>
+        /// Updates the list of most recently used files in the file menu of the application. The frame calls it after a file has been
+        /// opened or saved. The implementation in <see cref="FrameImpl"/> does nothing; the application overrides it to fill its menu.
+        /// </summary>
+        /// <param name="mruFiles">The full names of the most recently used files</param>
         void UpdateMRUMenu(string[] mruFiles);
     }
 
@@ -270,10 +364,7 @@ namespace CADability
         // the different kind of views
         private Dictionary<string, ModelView> modelViews;
         private List<AnimatedView> animatedViews;
-#if !WEBASSEMBLY
         private Dictionary<string, LayoutView> layoutViews;
-        private List<GDI2DView> gdiViews;
-#endif
         private IPropertyPage globalProperties; // the property page for the display of the global settings
         private IPropertyPage projectProperties; // the property page for the display of the project properties
         private IPropertyPage actionProperties; // the property page for the display of the action properties
@@ -281,6 +372,7 @@ namespace CADability
         // private PropertyPage symbolProperties; // no more symbol library, nobody uses it
         private string[] mruFiles; // the list of most recently used files
         private Make3D.SolidModellingMode solidModellingMode = Make3D.SolidModellingMode.unchanged;
+        /// <inheritdoc/>
         public Make3D.SolidModellingMode SolidModellingMode { get { return solidModellingMode; } set { solidModellingMode = value; } }
         private static double mouseWheelZoomFactor
         {   // this mechanism delays reading the global settings
@@ -290,34 +382,60 @@ namespace CADability
             }
         }
         private ICanvas canvas;
+        /// <summary>
+        /// The frame that was created last; there is usually only one frame in an application. Objects that have no access to a frame
+        /// but need its services, e.g. the active view or the <see cref="IFrame.UIService"/>, use it. May be null when no frame exists
+        /// (e.g. in tests); it is reset by <see cref="Dispose"/>.
+        /// </summary>
         public static IFrame MainFrame; // there is usually only one frame and sometimes we need services like the active view or the UIServices that we can get from here
+        /// <summary>
+        /// Creates a frame without project, control center and canvas: creates the action stack, loads the global settings and the
+        /// list of most recently used files and registers the frame as <see cref="MainFrame"/>. The derived class sets the
+        /// <see cref="ControlCenter"/>, the <see cref="Project"/> and the views afterwards.
+        /// </summary>
         public FrameImpl()
         {
-            MainFrame = this;
+            if (MainFrame == null) MainFrame = this;
             actionStack = new ActionStack(this);
             modelViews = new Dictionary<string, ModelView>();
-#if !WEBASSEMBLY
             layoutViews = new Dictionary<string, LayoutView>();
-            gdiViews = new List<GDI2DView>();
-#endif
             animatedViews = new List<AnimatedView>();
             mruFiles = MRUFiles.GetMRUFiles();
             Settings settings = Settings.GlobalSettings; // to initiate load
             Settings.GlobalSettings.SetValue("Experimental.ParallelOcttree", true);
             snapMode = (SnapPointFinder.SnapModes)Settings.GlobalSettings.GetIntValue("KeepState.SnapMode", 0);
+            Shell.FeatureAxisVisible = Settings.GlobalSettings.GetBoolValue("KeepState.ShowFeatureAxis", false);
         }
+        /// <summary>
+        /// Creates a frame that displays its views on the given canvas and its properties in the given control center. The control
+        /// center is connected to the frame and its standard property pages are created. A project has to be set afterwards.
+        /// </summary>
+        /// <param name="cc">The control center (properties explorer) of the application</param>
+        /// <param name="canvas">The canvas on which the views are displayed</param>
         public FrameImpl(IControlCenter cc, ICanvas canvas) : this()
         {
             cc.Frame = this;
             ControlCenter = cc;
             this.canvas = canvas;
         }
+        /// <summary>
+        /// Creates a frame with the given control center, opens the given project in it and makes the given model view the active
+        /// view. No canvas is involved in this configuration.
+        /// </summary>
+        /// <param name="pr">The project to open in the frame</param>
+        /// <param name="modelView">The view that becomes the active view</param>
+        /// <param name="cc">The control center (properties explorer) of the application</param>
         public FrameImpl(Project pr, ModelView modelView, IControlCenter cc) : this()
         {
             ControlCenter = cc;
             Project = pr;
             ActiveView = modelView;
         }
+        /// <summary>
+        /// Creates a frame that displays its views on the given canvas but has no control center, so no property pages are shown.
+        /// A project has to be set afterwards.
+        /// </summary>
+        /// <param name="canvas">The canvas on which the views are displayed</param>
         public FrameImpl(ICanvas canvas) : this()
         {
             this.canvas = canvas;
@@ -358,12 +476,10 @@ namespace CADability
                     project.ViewChangedEvent -= new CADability.Project.ViewChangedDelegate(OnProjectViewChanged);
                     project.RefreshEvent -= new CADability.Project.RefreshDelegate(project_RefreshEvent);
                 }
+                ReleasePaneViews(true); // they show the old project; the panes get views of the new project below
                 project = value;
                 modelViews.Clear();
-#if !WEBASSEMBLY
                 layoutViews.Clear();
-                gdiViews.Clear();
-#endif
                 animatedViews.Clear();
                 ProjectOpenedEvent?.Invoke(project, this);
                 ConstructAction.ClearLastStyles(); // müsste eigentlich über einen statischen event laufen
@@ -374,7 +490,6 @@ namespace CADability
                 SetProjectProperties();
                 FileNameChangedEvent?.Invoke(project.FileName);
                 UpdateViewMenu(true);
-                // OnSplit(ESplitMode.single); no view splitting in this implementation
                 foreach (IView view in AllViews)
                 {
                     view.Connect(canvas);
@@ -382,6 +497,7 @@ namespace CADability
                 IView active = FindView(project.ActiveViewName);
                 if (active != null) ActiveView = active;
                 else ActiveView = FirstModelView;
+                if (IsSplit) ShowPaneViews(); // the drawing area stays split, the additional panes show the new project
                 // canvas.ShowView(ActiveView); // setting the ActiveView already calls canvas.ShowView
                 // die Views in dem View Tab anzeigen
                 SetViewProperties();
@@ -393,7 +509,17 @@ namespace CADability
                 ViewsChangedEvent?.Invoke(this);
             }
         }
+        /// <summary>
+        /// The user interface services (see <see cref="IFrame.UIService"/>). Must be provided by the derived class, which usually
+        /// implements <see cref="IUIService"/> itself and returns <c>this</c>.
+        /// </summary>
         public abstract IUIService UIService { get; }
+        /// <summary>
+        /// All views currently open in the frame: the model views, followed by the layout views, the GDI views and the animated
+        /// views (layout and GDI views do not exist in the WebAssembly build). While the drawing area is split
+        /// (<see cref="SplitLayout"/>), the views of the additional panes follow at the end. The array is a snapshot; adding or
+        /// removing views does not change it.
+        /// </summary>
         public IView[] AllViews
         {
             get
@@ -403,18 +529,22 @@ namespace CADability
                 {
                     res.Add(item.Value);
                 }
-#if !WEBASSEMBLY
                 foreach (KeyValuePair<string, LayoutView> item in layoutViews)
                 {
                     res.Add(item.Value);
                 }
-                res.AddRange(gdiViews);
-#endif
                 res.AddRange(animatedViews);
+                res.AddRange(paneViews);
                 return res.ToArray();
             }
         }
         private IView activeView;
+        /// <summary>
+        /// The view that currently has the focus and receives the commands and the mouse input. Setting it shows the view on the
+        /// canvas and updates the "View" page of the control center. While the drawing area is split (<see cref="SplitLayout"/>),
+        /// setting it to the view of one of the panes makes that pane the active one without moving any view; any other view
+        /// replaces the view of the main pane.
+        /// </summary>
         public IView ActiveView
         {
             get
@@ -423,14 +553,37 @@ namespace CADability
             }
             set
             {
+                ICanvas pane = IsSplit && value != null ? PaneCanvasOf(value) : null;
+                if (pane != null)
+                {   // one of the panes of the split drawing area: it becomes the active pane
+                    activeView = value;
+                    if (focusedView != value)
+                    {
+                        focusedView = value;
+                        splitViewHost?.MarkActivePane(pane);
+                    }
+                    return;
+                }
                 if (activeView != value)
                 {
                     activeView = value;
                     canvas.ShowView(activeView);
+                    if (IsSplit)
+                    {   // the view replaces the view of the main pane, which becomes the active pane
+                        focusedView = activeView;
+                        splitViewHost?.MarkActivePane(canvas);
+                    }
                     SetViewProperties();
                 }
             }
         }
+        /// <summary>
+        /// Adds a view to the frame and to the project: a <see cref="ModelView"/> is registered under its name, an
+        /// <see cref="AnimatedView"/>, a GDI view or a layout view in the corresponding list of the project. The "View" page of the
+        /// control center is updated. Views of other types are ignored. The view does not become the active view; set
+        /// <see cref="ActiveView"/> for that.
+        /// </summary>
+        /// <param name="toAdd">The view to add</param>
         public void AddView(IView toAdd)
         {
             if (toAdd is ModelView)
@@ -446,14 +599,6 @@ namespace CADability
                 animatedViews.Add(toAdd as AnimatedView);
                 SetViewProperties();
             }
-#if !WEBASSEMBLY
-
-            if (toAdd is GDI2DView)
-            {
-                project.GdiViews.Add(toAdd as GDI2DView);
-                gdiViews.Add(toAdd as GDI2DView);
-                SetViewProperties();
-            }
             if (toAdd is LayoutView)
             {
                 LayoutView lv = toAdd as LayoutView;
@@ -461,8 +606,13 @@ namespace CADability
                 layoutViews.Add(lv.Layout.Name, lv);
                 SetViewProperties();
             }
-#endif
         }
+        /// <summary>
+        /// Removes a view from the frame and from the project, the counterpart of <see cref="AddView"/>. The "View" page of the
+        /// control center is updated. Views of unknown types are ignored. If the removed view was the active view, the caller has
+        /// to set another <see cref="ActiveView"/>.
+        /// </summary>
+        /// <param name="toRemove">The view to remove</param>
         public void RemoveView(IView toRemove)
         {
             if (toRemove is AnimatedView)
@@ -477,13 +627,6 @@ namespace CADability
                 modelViews.Remove((toRemove as ModelView).Name);
                 SetViewProperties();
             }
-#if !WEBASSEMBLY
-            else if (toRemove is GDI2DView)
-            {
-                project.GdiViews.Remove(toRemove as GDI2DView);
-                gdiViews.Remove(toRemove as GDI2DView);
-                SetViewProperties();
-            }
             else if (toRemove is LayoutView)
             {
                 LayoutView lv = toRemove as LayoutView;
@@ -491,13 +634,235 @@ namespace CADability
                 layoutViews.Remove(lv.Layout.Name);
                 SetViewProperties();
             }
-#endif
         }
 
+
+        #region Split drawing area
+        private ISplitViewHost splitViewHost;
+        private SplitViewLayout splitLayout = SplitViewLayout.Single;
+        private ICanvas[] paneCanvases; // while the drawing area is split: the canvases of all panes, the main canvas first; otherwise null
+        private List<ModelView> paneViews = new List<ModelView>(); // the views the frame created for the additional panes (not part of the project)
+        private IView focusedView; // while the drawing area is split: the view of the active pane, i.e. the pane that was clicked last
+
+        /// <summary>
+        /// The application part that splits the drawing area into several panes (see <see cref="ISplitViewHost"/>). Without a host,
+        /// which is the default, the frame shows a single view and the commands of the menu "View" → "Split window" are disabled.
+        /// </summary>
+        public ISplitViewHost SplitViewHost
+        {
+            get { return splitViewHost; }
+            set { splitViewHost = value; }
+        }
+        /// <summary>
+        /// The current arrangement of the drawing area, changed with <see cref="SetSplitLayout(SplitViewLayout)"/>. It is not
+        /// saved with the project; opening another project keeps it.
+        /// </summary>
+        public SplitViewLayout SplitLayout => splitLayout;
+        /// <summary>
+        /// The canvases that currently show a view, in the order of the panes of <see cref="SplitLayout"/>: only the main canvas
+        /// when the drawing area is not split. The array is a snapshot.
+        /// </summary>
+        public ICanvas[] PaneCanvases
+        {
+            get
+            {
+                if (paneCanvases != null) return (ICanvas[])paneCanvases.Clone();
+                if (canvas != null) return new ICanvas[] { canvas };
+                return new ICanvas[0];
+            }
+        }
+        private bool IsSplit => paneCanvases != null && paneCanvases.Length > 1;
+        /// <summary>
+        /// Splits the drawing area into the panes of the provided layout (or restores the single view for
+        /// <see cref="SplitViewLayout.Single"/>). The main pane keeps the view it is showing, which becomes the
+        /// <see cref="ActiveView"/>; the other panes show new views of the active model from standard directions (top, front,
+        /// right, isometric), which are not added to the project. Each pane is a complete view: clicking into it makes it the
+        /// <see cref="ActiveView"/>, and the selection and the feedback of the actions are shown in all panes. Needs a
+        /// <see cref="SplitViewHost"/>; the menu commands "MenuId.Split.*" call this method.
+        /// </summary>
+        /// <param name="layout">The new arrangement</param>
+        /// <returns>true if the drawing area shows the requested layout, false if it could not be arranged</returns>
+        public bool SetSplitLayout(SplitViewLayout layout)
+        {
+            if (layout == splitLayout) return true;
+            if (splitViewHost == null || project == null || canvas == null) return false;
+            if (layout != SplitViewLayout.Single && !(canvas.GetView() is ModelView))
+            {   // the panes show the model: the main pane shows a model view as well
+                ModelView first = FirstModelView;
+                if (first == null) return false;
+                ActiveView = first;
+            }
+            ICanvas[] canvases = splitViewHost.ArrangePanes(layout);
+            if (canvases == null || canvases.Length == 0 || canvases[0] != canvas) return false;
+            ReleasePaneViews(false); // the host has disposed their canvases, which disconnected them
+            splitLayout = layout;
+            paneCanvases = canvases.Length > 1 ? (ICanvas[])canvases.Clone() : null;
+            IView mainView = canvas.GetView();
+            if (IsSplit) ShowPaneViews();
+            if (IsSplit && mainView is ModelView template)
+            {   // the actions have registered their paint handlers (feedback, selection) with the views they knew of
+                foreach (ModelView paneView in paneViews) paneView.CopyActionHandlers(template);
+            }
+            // the main pane becomes the active pane
+            activeView = mainView;
+            focusedView = IsSplit ? mainView : null;
+            if (IsSplit) splitViewHost.MarkActivePane(canvas);
+            ViewsChangedEvent?.Invoke(this);
+            return true;
+        }
+        /// <summary>
+        /// The view directions of the standard views offered in the panes: view direction, the direction that points upwards on
+        /// the screen and the menu id whose text names the view. Same directions as the menu commands "MenuId.Projection.Direction.*".
+        /// </summary>
+        private static readonly (GeoVector direction, GeoVector up, string name) paneTop = (-GeoVector.ZAxis, GeoVector.YAxis, "MenuId.Projection.Direction.FromTop");
+        private static readonly (GeoVector direction, GeoVector up, string name) paneFront = (GeoVector.YAxis, GeoVector.ZAxis, "MenuId.Projection.Direction.FromFront");
+        private static readonly (GeoVector direction, GeoVector up, string name) paneRight = (-GeoVector.XAxis, GeoVector.ZAxis, "MenuId.Projection.Direction.FromRight");
+        private static readonly (GeoVector direction, GeoVector up, string name) paneIsometric = (new GeoVector(-1, -1, -1).Normalized, GeoVector.ZAxis, "MenuId.Projection.Direction.Isometric");
+        /// <summary>
+        /// The standard views for the additional panes (pane 1, 2, ...) of the layout. The main pane shows the existing view
+        /// <paramref name="mainView"/>, so a standard view in the same direction is left out.
+        /// </summary>
+        private static (GeoVector direction, GeoVector up, string name)[] PaneDirections(SplitViewLayout layout, IView mainView)
+        {
+            List<(GeoVector direction, GeoVector up, string name)> candidates;
+            int count;
+            switch (layout)
+            {
+                case SplitViewLayout.DoubleHorizontal:
+                case SplitViewLayout.DoubleVertical:
+                    candidates = new List<(GeoVector, GeoVector, string)> { paneFront, paneTop, paneIsometric };
+                    count = 1;
+                    break;
+                case SplitViewLayout.TripleHorizontal:
+                case SplitViewLayout.TripleVertical:
+                    candidates = new List<(GeoVector, GeoVector, string)> { paneFront, paneRight, paneTop, paneIsometric };
+                    count = 2;
+                    break;
+                case SplitViewLayout.Quadruple:
+                    // the classic arrangement: top | isometric over front | right, the existing view (top left) replaces
+                    // the standard view with its direction, or the isometric view, if it has none of these directions
+                    candidates = new List<(GeoVector, GeoVector, string)> { paneTop, paneIsometric, paneFront, paneRight };
+                    count = 3;
+                    break;
+                default:
+                    return new (GeoVector, GeoVector, string)[0];
+            }
+            Projection mainProjection = mainView?.Projection;
+            int same = -1;
+            if (mainProjection != null && !mainProjection.IsPerspective)
+            {
+                same = candidates.FindIndex(c => Precision.SameNotOppositeDirection(mainProjection.Direction, c.direction));
+            }
+            if (same >= 0) candidates.RemoveAt(same);
+            else if (layout == SplitViewLayout.Quadruple) candidates.Remove(paneIsometric);
+            return candidates.GetRange(0, count).ToArray();
+        }
+        /// <summary>
+        /// Creates the views of the additional panes of the current layout and shows them on their canvases.
+        /// </summary>
+        private void ShowPaneViews()
+        {
+            IView mainView = canvas.GetView();
+            ModelView template = mainView as ModelView;
+            (GeoVector direction, GeoVector up, string name)[] directions = PaneDirections(splitLayout, mainView);
+            for (int i = 1; i < paneCanvases.Length && i - 1 < directions.Length; i++)
+            {
+                ModelView paneView = CreatePaneView(directions[i - 1].direction, directions[i - 1].up, directions[i - 1].name, template);
+                paneViews.Add(paneView);
+                paneCanvases[i].ShowView(paneView);
+                paneView.ZoomTotal(1.1);
+            }
+        }
+        /// <summary>
+        /// Creates a view for an additional pane: a <see cref="ModelView"/> of the model of <paramref name="template"/> (or the
+        /// active model) in the provided direction, with the display settings of <paramref name="template"/>. The view is not
+        /// added to the project.
+        /// </summary>
+        private ModelView CreatePaneView(GeoVector direction, GeoVector up, string nameId, ModelView template)
+        {
+            Model model = template != null ? template.Model : project.GetActiveModel();
+            Projection projection = new Projection(Projection.StandardProjection.FromTop);
+            if (template != null)
+            {
+                projection.DrawingPlane = template.Projection.DrawingPlane;
+                projection.ShowFaces = template.Projection.ShowFaces;
+                projection.ShowDrawingPlane = template.Projection.ShowDrawingPlane;
+            }
+            // like the menu commands: the drawing plane is only changed, if it would be seen edge on
+            projection.SetDirection(direction, up, model.Extent);
+            ProjectedModel projectedModel = new ProjectedModel(model, projection);
+            // ModelView.ProjectedModel replaces the projected model of the project with the same name, so the name must be unique
+            string name = StringTable.GetString(nameId);
+            string uniqueName = name;
+            for (int i = 2; project.FindModelViewName(uniqueName); i++) uniqueName = name + " (" + i.ToString() + ")";
+            projectedModel.Name = uniqueName;
+            if (template != null)
+            {
+                foreach (Layer layer in template.ProjectedModel.GetVisibleLayers()) projectedModel.AddVisibleLayer(layer);
+            }
+            ModelView paneView = new ModelView(project);
+            paneView.Frame = this;
+            paneView.ProjectedModel = projectedModel;
+            return paneView;
+        }
+        /// <summary>
+        /// Removes the views of the additional panes: they no longer follow the changes of the model and the project.
+        /// </summary>
+        /// <param name="disconnect">true: the views are still shown on their canvases and release their display lists</param>
+        private void ReleasePaneViews(bool disconnect)
+        {
+            List<ModelView> toRelease = paneViews;
+            paneViews = new List<ModelView>();
+            foreach (ModelView paneView in toRelease)
+            {
+                ICanvas paneCanvas = (paneView as IView).Canvas;
+                if (disconnect && paneCanvas != null) (paneView as IView).Disconnect(paneCanvas);
+                paneView.ReleasePaneView();
+                if (activeView == paneView) activeView = null;
+                if (focusedView == paneView) focusedView = null;
+            }
+        }
+        /// <summary>
+        /// The canvas of the pane that shows the provided view, or null, if no pane shows it
+        /// </summary>
+        private ICanvas PaneCanvasOf(IView view)
+        {
+            if (paneCanvases == null) return null;
+            foreach (ICanvas paneCanvas in paneCanvases)
+            {
+                if (paneCanvas.GetView() == view) return paneCanvas;
+            }
+            return null;
+        }
+        /// <summary>
+        /// Called by the views when the mouse enters or leaves them. With a single pane the view becomes the active view, as it
+        /// always did. While the drawing area is split, the view under the mouse is the active view only as long as the mouse is
+        /// in it (the actions use the active view while they process the mouse input), but it does not become the active pane:
+        /// when the mouse leaves it, the pane that was clicked last is active again, so that a command from the menu or tool bar
+        /// acts on that pane.
+        /// </summary>
+        /// <param name="view">The view the mouse entered or left</param>
+        /// <param name="entering">true: the mouse entered the view or rests on it, false: the mouse left it</param>
+        internal void OnMouseOverView(IView view, bool entering)
+        {
+            if (!IsSplit || PaneCanvasOf(view) == null)
+            {
+                ActiveView = view;
+                return;
+            }
+            if (entering) activeView = view;
+            else if (activeView == view && focusedView != null) activeView = focusedView; // unless the mouse already entered another pane
+        }
+        #endregion
 
         //public Control DisplayArea => throw new NotImplementedException();
 
         private IControlCenter controlCenter;
+        /// <summary>
+        /// The control center (properties explorer) of the application. Setting it raises <see cref="ControlCenterCreatedEvent"/>,
+        /// creates the standard property pages "Action", "Project", "Global" and "View", fills the global settings into the "Global"
+        /// page and the current project into the "Project" page, and brings the "Action" page to front.
+        /// </summary>
         public IControlCenter ControlCenter
         {
             get { return controlCenter; }
@@ -619,19 +984,22 @@ namespace CADability
             }
         }
         private void OnSettingChanged(string Name, object NewValue)
-        {	
-            object o = this.GetSetting(Name);
+        {
             SettingChangedEvent?.Invoke(Name, NewValue);
-            // }
-            if (Name == "Ruler.Show" && NewValue != null)
-            {
-                // this.condorScrollableCtrls[activeControl].ShowRuler = ((int)NewValue != 0);
-            }
         }
 
 
+        /// <summary>
+        /// The menu id of the command that is currently being executed by <see cref="OnCommand"/>. An action started by that command
+        /// reads it in <see cref="Action.OnSetAction"/> to remember the menu id it was started with.
+        /// </summary>
         public string CurrentMenuId { get; set; }
 
+        /// <summary>
+        /// The objects currently selected by the <see cref="SelectObjectsAction"/>. Getting the value returns null when another action
+        /// is active. Setting the value changes the selection of the select action, even when it is not the active action (e.g. while
+        /// a context menu action runs on top of it); when there is no select action on the stack, nothing happens.
+        /// </summary>
         public GeoObjectList SelectedObjects
         {
             get
@@ -657,37 +1025,55 @@ namespace CADability
         }
 
 
+        /// <summary>
+        /// Not implemented, throws a <see cref="NotImplementedException"/>. Remnant of the Windows Forms based implementation.
+        /// </summary>
         public bool DesignMode => throw new NotImplementedException();
 
         IPropertyEntry IFrame.ContextMenuSource { get; set; }
 
+        /// <inheritdoc/>
         public event ProcessCommandDelegate ProcessCommandEvent;
+        /// <inheritdoc/>
         public event UpdateCommandDelegate UpdateCommandEvent;
+        /// <inheritdoc/>
         public event ProjectClosedDelegate ProjectClosedEvent;
+        /// <inheritdoc/>
         public event ProjectOpenedDelegate ProjectOpenedEvent;
+        /// <inheritdoc/>
         public event ViewsChangedDelegate ViewsChangedEvent;
+        /// <inheritdoc/>
         public event ProcessContextMenuDelegate ProcessContextMenuEvent;
+        /// <inheritdoc/>
         public event UpdateContextMenuDelegate UpdateContextMenuEvent;
+        /// <inheritdoc/>
         public event SettingChangedDelegate SettingChangedEvent;
+        /// <inheritdoc/>
         public event ControlCenterCreatedDelegate ControlCenterCreatedEvent;
+        /// <inheritdoc/>
         public event ActionStartedDelegate ActionStartedEvent;
+        /// <inheritdoc/>
         public event ActionTerminatedDelegate ActionTerminatedEvent;
 
+        /// <summary>
+        /// Not implemented in this class, throws a <see cref="NotImplementedException"/> (see <see cref="IFrame.AssureModelView"/>).
+        /// </summary>
         public void AssureModelView()
         {
             throw new NotImplementedException();
         }
 
-        public void FocusChanged(IPropertyTreeView inThisView, IShowProperty thisItem, bool gotFocus)
-        {
-            throw new NotImplementedException();
-        }
 
+        /// <summary>
+        /// Returns the name of the currently selected property page of the control center. This implementation always returns "Action".
+        /// </summary>
+        /// <returns>The name of the active property page</returns>
         public string GetActivePropertyDisplay()
         {
             return "Action";
         }
 
+        /// <inheritdoc/>
         public bool GetBooleanSetting(string Name, bool Default)
         {
             object s = GetSetting(Name);
@@ -697,6 +1083,7 @@ namespace CADability
             }
             return Default;
         }
+        /// <inheritdoc/>
         public double GetDoubleSetting(string Name, double Default)
         {
             object s = GetSetting(Name);
@@ -713,6 +1100,7 @@ namespace CADability
             }
             return Default;
         }
+        /// <inheritdoc/>
         public int GetIntSetting(string Name, int Default)
         {
             object s = GetSetting(Name);
@@ -729,6 +1117,7 @@ namespace CADability
             }
             return Default;
         }
+        /// <inheritdoc/>
         public Color GetColorSetting(string Name, Color Default)
         {
             object s = GetSetting(Name);
@@ -739,6 +1128,7 @@ namespace CADability
             }
             return Default;
         }
+        /// <inheritdoc/>
         public string GetStringSetting(string Name, string Default)
         {
             object s = GetSetting(Name);
@@ -749,15 +1139,34 @@ namespace CADability
             return Default;
         }
 
+        /// <summary>
+        /// Gets the value of the setting with the given name. This implementation reads the global settings only
+        /// (<see cref="Settings.GlobalSettings"/>); project specific settings are not consulted.
+        /// </summary>
+        /// <param name="Name">The name of the setting, e.g. "Approximate.Precision"</param>
+        /// <returns>The value of the setting, or null if there is no such setting</returns>
         public object GetSetting(string Name)
         {   // is there anything else but GlobalSettings? There was the idea about local settings, but I think it is never used.
             return Settings.GlobalSettings.GetValue(Name);
         }
 
+        /// <summary>
+        /// Not implemented, throws a <see cref="NotImplementedException"/>. Mouse wheel events are handled by the views and the action stack.
+        /// </summary>
+        /// <param name="e">The mouse event arguments</param>
+        /// <returns>Does not return</returns>
         public bool PreProcessMouseWheel(MouseEventArgs e)
         {
             throw new NotImplementedException();
         }
+        /// <summary>
+        /// Gives the active action the first chance to process a key before the control center sees it: Escape, Delete, Enter and Tab
+        /// are forwarded to <see cref="Action.OnEscape(object)"/>, <see cref="Action.OnDelete(object)"/>,
+        /// <see cref="Action.OnEnter(object)"/> and <see cref="Action.OnTab(object)"/> (Ctrl+Tab is left to the control center for
+        /// switching between property pages). When the action does not handle the key, it is passed on to
+        /// <see cref="IControlCenter.PreProcessKeyDown"/>. The application calls this from the key down event of its main window.
+        /// </summary>
+        /// <param name="e">The key event arguments; <c>Handled</c> is set when the key has been processed</param>
         public virtual void PreProcessKeyDown(KeyEventArgs e)
         {
             // it is difficult to find an order of processing: 
@@ -786,10 +1195,19 @@ namespace CADability
             }
             if (!e.Handled) ControlCenter.PreProcessKeyDown(e);
         }
+        /// <summary>
+        /// Updates the list of most recently used files in the file menu (see <see cref="IFrame.UpdateMRUMenu"/>). Does nothing in
+        /// this class; the application overrides it to fill its menu.
+        /// </summary>
+        /// <param name="mruFiles">The full names of the most recently used files</param>
         public virtual void UpdateMRUMenu(string[] mruFiles)
         {
         }
 
+        /// <summary>
+        /// Shuts the frame down: removes all actions from the action stack, saves and releases the global settings, disconnects from
+        /// the project and clears <see cref="MainFrame"/> if it refers to this frame. Call it when the application closes.
+        /// </summary>
         public void Dispose()
         {
             while (ActiveAction != null)
@@ -806,25 +1224,19 @@ namespace CADability
             }
             if (MainFrame == this) MainFrame = null;
         }
+        /// <inheritdoc/>
         public ActionStack ActionStack => actionStack;
-        /// <summary>
-        /// Implements <see cref="IFrame.SetAction"/>.
-        /// </summary>
-        /// <param name="Action"></param>
+        /// <inheritdoc/>
         public void SetAction(Action Action)
         {
             actionStack.SetAction(Action);
         }
-        /// <summary>
-        /// Implements <see cref="IFrame.RemoveActiveAction"/>.
-        /// </summary>
+        /// <inheritdoc/>
         public void RemoveActiveAction()
         {
             actionStack.RemoveActiveAction();
         }
-        /// <summary>
-        /// Implements <see cref="IFrame.ActiveAction"/>.
-        /// </summary>
+        /// <inheritdoc/>
         public Action ActiveAction
         {
             get { return actionStack.ActiveAction; }
@@ -848,43 +1260,24 @@ namespace CADability
             ActionTerminatedEvent?.Invoke(action);
         }
 
+        /// <summary>
+        /// Selects the property page with the given name in the control center. Selecting an entry, opening it and showing its
+        /// context menu are not implemented in this class, so <paramref name="resourceId"/>, <paramref name="openEntry"/> and
+        /// <paramref name="popupCOntextMenu"/> have no effect and the method always returns false
+        /// (see <see cref="IFrame.SetControlCenterFocus"/>).
+        /// </summary>
+        /// <param name="tabPageName">Name of the property page: "Action", "Project", "Global" or "View"</param>
+        /// <param name="resourceId">Resource id of an entry, ignored</param>
+        /// <param name="openEntry">Ignored</param>
+        /// <param name="popupCOntextMenu">Ignored</param>
+        /// <returns>Always false</returns>
         public bool SetControlCenterFocus(string tabPageName, string resourceId, bool openEntry, bool popupCOntextMenu)
         {
-            if (controlCenter != null)
-            {
-                bool ok = controlCenter.ShowPropertyPage(tabPageName);
-                if (ok && resourceId != null)
-                {
-                    //foreach (Control ctrl in tp.Controls)
-                    //{
-                    //    if (ctrl is IPropertyTreeView)
-                    //    {
-                    //        IPropertyTreeView tv = ctrl as IPropertyTreeView;
-                    //        IShowProperty isp = tv.FindFromHelpLink(resourceId);
-                    //        if (isp != null)
-                    //        {
-                    //            tv.SelectEntry(isp);
-                    //            if (openEntry)
-                    //            {
-                    //                tv.OpenSubEntries(isp, true);
-                    //            }
-                    //            if (popupCOntextMenu)
-                    //            {
-                    //                tv.PopupContextMenu(isp);
-                    //            }
-                    //            return true;
-                    //        }
-                    //    }
-                    //}
-                }
-                else
-                {
-
-                }
-            }
+            controlCenter?.ShowPropertyPage(tabPageName);
             return false;
         }
 
+        /// <inheritdoc/>
         public void ShowPropertyDisplay(string Name)
         {
             ControlCenter?.ShowPropertyPage(Name);
@@ -896,6 +1289,14 @@ namespace CADability
         }
 
 #region handling menu commands
+        /// <summary>
+        /// Executes a menu command. The command is offered in this order to the <see cref="ProcessCommandEvent"/> handlers, the
+        /// commands handled by the frame itself (file, view, snap mode and similar commands), the <see cref="Project"/>, the actions
+        /// on the action stack (topmost first) and finally the active view. <see cref="CurrentMenuId"/> is set to the command before
+        /// it is executed. Override it to handle additional commands of the application.
+        /// </summary>
+        /// <param name="MenuId">The id of the menu command (see MenuResource.xml)</param>
+        /// <returns>true if the command was handled, false otherwise</returns>
         public virtual bool OnCommand(string MenuId)
         {
             CurrentMenuId = MenuId; // ist das hier die richtige Stelle?
@@ -932,30 +1333,14 @@ namespace CADability
             // TODO: show appropriate view
             if (MenuId.StartsWith("MenuId.View.Layout.LayoutView."))
             {   // Layout View anzeigen
-#if !WEBASSEMBLY
                 string layoutName = MenuId.Substring("MenuId.View.Layout.LayoutView.".Length);
                 foreach (LayoutView lv in layoutViews.Values)
                 {
                     if (lv.Layout.Name == layoutName)
                     {
-                        //condorScrollableCtrls[activeControl].SetView(lv);
-                        //lv.Initialize(condorScrollableCtrls[activeControl].CondorCtrl);
-                        //if (!lv.IsInitialized)
-                        //{
-                        //    lv.ZoomTotal(1.1);
-                        //}
-                        //InvalidateAll();
-                        //controlCenter.ShowTabPage(controlCenter.FindTabPage(viewProperties));
-                        //viewProperties.SelectEntry(lv);
-                        //viewProperties.OpenSubEntries(lv);
-                        //while (!(actionStack.ActiveAction is SelectObjectsAction) && (actionStack.ActiveAction != null))
-                        //{
-                        //    RemoveActiveAction();
-                        //}
                         return true;
                     }
                 }
-#endif
             }
             if (MenuId.StartsWith("MenuId.View.Model.ModelView."))
             {   // ModelView anzeigen
@@ -964,13 +1349,6 @@ namespace CADability
                 {
                     if (mv.Name == modelViewName)
                     {
-                        // mv.Frame = this;
-                        //if (!mv.IsConnected()) mv.Connect(condorScrollableCtrls[activeControl].CondorCtrl);
-                        //condorScrollableCtrls[activeControl].SetView(mv);
-                        //InvalidateAll();
-                        //controlCenter.ShowTabPage(controlCenter.FindTabPage(viewProperties));
-                        //viewProperties.SelectEntry(mv);
-                        //viewProperties.OpenSubEntries(mv);
                         return true;
                     }
                 }
@@ -1003,10 +1381,7 @@ namespace CADability
                     UpdateMRUMenu(MRUFiles.GetMRUFiles());
                     return true;
                 case "MenuId.File.Save.As":
-                    project.WriteToFile(null);
-                    FileNameChangedEvent?.Invoke(project.FileName);
-                    if (project.FileName != null) MRUFiles.AddPath(project.FileName, "cdb");
-                    UpdateMRUMenu(MRUFiles.GetMRUFiles());
+                    OnFileSaveAs();
                     return true;
                 case "MenuId.Zoom.Detail":
                     SetAction(new ZoomAction());
@@ -1048,7 +1423,6 @@ namespace CADability
                     }
                     return true;
                 case "MenuId.Projection.Direction.FromTop":
-                    // (ActiveView as ModelView).ProjectedModel.SetViewDirection(-GeoVector.ZAxis, false);
                     if (Settings.GlobalSettings.GetBoolValue("ModelView.AnimateViewChange", true))
                     {
                         ActiveView.Projection.SetDirectionAnimated(-GeoVector.ZAxis, GeoVector.YAxis, ActiveView.Model, Settings.GlobalSettings.GetBoolValue("ModelView.AutoZoomTotal", false),
@@ -1058,7 +1432,7 @@ namespace CADability
                     {
                         ActiveView.Projection.SetDirection(-GeoVector.ZAxis, GeoVector.YAxis, ActiveView.Model.Extent);
                         ActiveView.InvalidateAll();
-                        ActiveView.ZoomToRect(ActiveView.Model.GetExtentForZoomTotal(ActiveView.Projection) * 1.1); // .ZoomTotal(condorScrollableCtrls[activeControl].CondorCtrl.ClientRectangle, 1.1);
+                        ActiveView.ZoomToRect(ActiveView.Model.GetExtentForZoomTotal(ActiveView.Projection) * 1.1);
                     }
                     return true;
                 case "MenuId.Projection.Direction.FromFront":
@@ -1159,7 +1533,7 @@ namespace CADability
                     return true;
                 case "MenuId.Projection.Direction.Perspective":
                     {
-                        BoundingCube ext = ActiveView.Model.Extent;
+                        BoundingBox ext = ActiveView.Model.Extent;
                         GeoPoint viewPoint = ext.GetCenter() + ext.Size * new GeoVector(1, 1, 1);
                         ActiveView.Projection.SetPerspective(viewPoint, new GeoVector(-1, -1, -1), ext, ext.GetCenter());
                         ActiveView.InvalidateAll();
@@ -1176,6 +1550,7 @@ namespace CADability
                 case "MenuId.DrawingPlane.Three.Points":
                 case "MenuId.DrawingPlane.OfCurve":
                 case "MenuId.DrawingPlane.Show":
+                case "MenuId.Plane.OriginNormalPoint":
                 case "MenuId.DrawingPlane.Point.Direction":
                     {
                         DrawingPlaneProperty dp = new DrawingPlaneProperty(ActiveView.Projection, this);
@@ -1232,6 +1607,7 @@ namespace CADability
                 case "MenuId.Snap.TangentPoint": OnSnapTangentPoint(); return true;
                 case "MenuId.Snap.Intersections": OnSnapIntersections(); return true;
                 case "MenuId.Snap.Surface": OnSnapSurface(); return true;
+                case "MenuId.Snap.ShowAxis": OnShowFeatureAxis(); return true;
                 case "MenuId.Select":
                     if (actionStack.ActiveAction.GetID() != "SelectObjects")
                     {
@@ -1284,6 +1660,9 @@ namespace CADability
                     return true;
                 case "MenuId.Constr.Rect.Parallelogram":
                     SetAction(new ConstrRectParallelogram());
+                    return true;
+                case "MenuId.Constr.Polygon":
+                    SetAction(new ConstrRegularPolygon());
                     return true;
                 case "MenuId.Constr.Circle.CenterRadius":
                     SetAction(new ConstrCircleCenterRadius());
@@ -1430,25 +1809,25 @@ namespace CADability
                     SetAction(new ConstrHatchInside(ConstrHatchInside.HatchMode.hull));
                     return true;
                 case "MenuId.Trim":
-                    SetAction(new ToolsTrim());
+                    SetAction(new TrimObjectsAction());
                     return true;
                 case "MenuId.Trim.Split":
-                    SetAction(new ToolsTrimSplit());
+                    SetAction(new TrimObjectsAction(TrimObjectsAction.Mode.SplitToSingleObjects));
                     return true;
                 case "MenuId.Expand":
-                    SetAction(new ToolsExpand());
+                    SetAction(new ExpandObjectsAction());
                     return true;
                 case "MenuId.Connect":
                     SetAction(new ToolsConnect());
                     return true;
                 case "MenuId.Cut.Off":
-                    SetAction(new ToolsCutOff());
+                    SetAction(new CornerCurvesAction(CornerGeometry.Operation.Chamfer, CornerCurvesAction.Mode.SingleCorner));
                     return true;
                 case "MenuId.CutOffMultiple":
-                    SetAction(new ToolsCutOffMultiple());
+                    SetAction(new CornerCurvesAction(CornerGeometry.Operation.Chamfer, CornerCurvesAction.Mode.AllCorners));
                     return true;
                 case "MenuId.Round.Off":
-                    SetAction(new ToolsRoundOff());
+                    SetAction(new CornerCurvesAction(CornerGeometry.Operation.Fillet, CornerCurvesAction.Mode.SingleCorner));
                     return true;
                 case "MenuId.Round.In":
                     SetAction(new ToolsRoundIn());
@@ -1590,6 +1969,12 @@ namespace CADability
                 case "MenuId.Chamfer":
                     SetAction(new Constr3DChamfer());
                     return true;
+                case "MenuId.PushPull":
+                    SetAction(new Constr3DPushPull());
+                    return true;
+                case "MenuId.MakeHollow":
+                    SetAction(new Constr3DMakeHollow());
+                    return true;
                 case "MenuId.Constr.Solid.ModifyMode.Unite":
                     {
                         if (solidModellingMode == Make3D.SolidModellingMode.unite)
@@ -1707,11 +2092,8 @@ namespace CADability
                 case "MenuId.Measure.Vector.DirectionTwoPoints":
                     SetAction(new CADability.Actions.ConstructDirectionTwoPoints(null));
                     return true;
-                case "MenuId.Measure":
-                    SetAction(new Measure());
-                    return true;
                 case "MenuId.RoundMultiple":
-                    SetAction(new ToolsRoundMultiple());
+                    SetAction(new CornerCurvesAction(CornerGeometry.Operation.Fillet, CornerCurvesAction.Mode.AllCorners));
                     return true;
                 case "MenuId.Import":
                     OnFileImport();
@@ -1733,19 +2115,24 @@ namespace CADability
                         newAnimatedView.SelectionEnabled = true;
                     }
                     return true;
-#if !WEBASSEMBLY
-                case "MenuId.View.NewGDIView":
-                    if (project != null)
-                    {
-                        GDI2DView newGDIView = new GDI2DView(project, project.GetActiveModel(), this);
-                        newGDIView.Name = project.GetNewGDI2DViewName();
-                        project.GdiViews.Add(newGDIView);
-                        gdiViews.Add(newGDIView);
-                        this.ActiveView = newGDIView;
-                        newGDIView.ZoomToModelExtent(1.1);
-                    }
+                case "MenuId.Split.Single":
+                    SetSplitLayout(SplitViewLayout.Single);
                     return true;
-#endif
+                case "MenuId.Split.DoubleHor":
+                    SetSplitLayout(SplitViewLayout.DoubleHorizontal);
+                    return true;
+                case "MenuId.Split.DoubleVer":
+                    SetSplitLayout(SplitViewLayout.DoubleVertical);
+                    return true;
+                case "MenuId.Split.TripleHor":
+                    SetSplitLayout(SplitViewLayout.TripleHorizontal);
+                    return true;
+                case "MenuId.Split.TripleVer":
+                    SetSplitLayout(SplitViewLayout.TripleVertical);
+                    return true;
+                case "MenuId.Split.Quadruple":
+                    SetSplitLayout(SplitViewLayout.Quadruple);
+                    return true;
             }
             // forward command handling to the project
             if ((project as ICommandHandler).OnCommand(MenuId)) return true;
@@ -1755,10 +2142,24 @@ namespace CADability
             if ((ActiveView is ICommandHandler) && (ActiveView as ICommandHandler).OnCommand(MenuId)) return true;
             return false; // could not handle this command
         }
+        private bool UpdateSplitCommand(SplitViewLayout layout, CommandState commandState)
+        {
+            commandState.Enabled = splitViewHost != null && project != null;
+            commandState.Checked = splitLayout == layout;
+            return true;
+        }
         bool checkModelExist()
         {
             return modelViews.Count > 0;
         }
+        /// <summary>
+        /// Determines the state (enabled, checked) of a menu item or toolbar button. The request is offered in the same order as in
+        /// <see cref="OnCommand"/>: the <see cref="UpdateCommandEvent"/> handlers, the frame itself, the project, the actions on the
+        /// action stack and finally the active view.
+        /// </summary>
+        /// <param name="MenuId">The id of the menu command (see MenuResource.xml)</param>
+        /// <param name="CommandState">The state to fill in</param>
+        /// <returns>true if the state was determined, false otherwise</returns>
         public virtual bool OnUpdateCommand(string MenuId, CommandState CommandState)
         {
             // 1. let the user decide
@@ -1774,6 +2175,21 @@ namespace CADability
                 case "MenuId.View.Layout":
                     UpdateViewMenu(false); // die ModelViews können umbenannt worden sein ...
                     return true;
+                case "MenuId.View.Split":
+                    CommandState.Enabled = splitViewHost != null && project != null;
+                    return true;
+                case "MenuId.Split.Single":
+                    return UpdateSplitCommand(SplitViewLayout.Single, CommandState);
+                case "MenuId.Split.DoubleHor":
+                    return UpdateSplitCommand(SplitViewLayout.DoubleHorizontal, CommandState);
+                case "MenuId.Split.DoubleVer":
+                    return UpdateSplitCommand(SplitViewLayout.DoubleVertical, CommandState);
+                case "MenuId.Split.TripleHor":
+                    return UpdateSplitCommand(SplitViewLayout.TripleHorizontal, CommandState);
+                case "MenuId.Split.TripleVer":
+                    return UpdateSplitCommand(SplitViewLayout.TripleVertical, CommandState);
+                case "MenuId.Split.Quadruple":
+                    return UpdateSplitCommand(SplitViewLayout.Quadruple, CommandState);
                 case "MenuId.Snap.ObjectSnapPoint":
                     CommandState.Checked = (snapMode & SnapPointFinder.SnapModes.SnapToObjectSnapPoint) != 0;
                     return true;
@@ -1800,6 +2216,9 @@ namespace CADability
                     return true;
                 case "MenuId.Snap.Surface":
                     CommandState.Checked = (snapMode & SnapPointFinder.SnapModes.SnapToFaceSurface) != 0;
+                    return true;
+                case "MenuId.Snap.ShowAxis":
+                    CommandState.Checked = Shell.FeatureAxisVisible;
                     return true;
                 case "MenuId.Edit.SelectAll":
                     CommandState.Enabled = (actionStack.ActiveAction is SelectObjectsAction);
@@ -1878,6 +2297,8 @@ namespace CADability
                 case "MenuId.PlaneIntersection":
                 case "MenuId.Fillet":
                 case "MenuId.Chamfer":
+                case "MenuId.PushPull":
+                case "MenuId.MakeHollow":
                 case "MenuId.Point.IntermediatePoint":
                 case "MenuId.Point.ObjectPoint":
                 case "MenuId.Point.IntersectionTwoCurves":
@@ -2017,7 +2438,6 @@ namespace CADability
                     return true;
                 case "MenuId.Import.Dxf2D":
                 case "MenuId.Import.Drw":
-                    //CommandState.Enabled = CADability.ImportCondor4.Condor4Installed;
                     break;
                 case "MenuId.Constr.Solid.ModifyMode.Unite":
                     CommandState.Checked = (solidModellingMode == Make3D.SolidModellingMode.unite);
@@ -2124,7 +2544,6 @@ namespace CADability
         private void OnProjectViewChanged(Project sender, IView viewWhichChanged)
         {
             string oldname = null;
-#if !WEBASSEMBLY
             if (viewWhichChanged is LayoutView)
             {
                 LayoutView lv = viewWhichChanged as LayoutView;
@@ -2142,7 +2561,6 @@ namespace CADability
                 }
                 layoutViews[lv.Layout.Name] = lv;
             }
-#endif
             if (viewWhichChanged is ModelView)
             {
                 ModelView mv = viewWhichChanged as ModelView;
@@ -2162,7 +2580,6 @@ namespace CADability
             }
             if (viewWhichChanged == null)
             {   // einer wurde entfernt
-#if !WEBASSEMBLY
                 foreach (KeyValuePair<string, LayoutView> kv in layoutViews)
                 {
                     if (!project.FindLayoutName(kv.Key))
@@ -2171,7 +2588,6 @@ namespace CADability
                         break;
                     }
                 }
-#endif
                 foreach (KeyValuePair<string, ModelView> kv in modelViews)
                 {
                     if (!project.FindModelViewName(kv.Key))
@@ -2210,7 +2626,6 @@ namespace CADability
             if (createViews)
             {
                 // Alle Views erzeugen, aber noch nicht anzeigen
-#if !WEBASSEMBLY
                 for (int i = 0; i < project.LayoutCount; ++i)
                 {
                     Layout l = project.GetLayout(i);
@@ -2220,7 +2635,6 @@ namespace CADability
                         layoutViews[l.Name] = lv;
                     }
                 }
-#endif
                 for (int i = 0; i < project.ModelViewCount; ++i)
                 {
                     ProjectedModel pm = project.GetProjectedModel(i);
@@ -2232,9 +2646,6 @@ namespace CADability
                     }
                 }
                 animatedViews = new List<AnimatedView>(project.AnimatedViews);
-#if !WEBASSEMBLY
-                gdiViews = new List<GDI2DView>(project.GdiViews);
-#endif
 
             }
         }
@@ -2247,16 +2658,10 @@ namespace CADability
             {
                 views.Add(mv);
             }
-#if !WEBASSEMBLY
             foreach (LayoutView lv in layoutViews.Values)
             {
                 views.Add(lv);
             }
-            foreach (GDI2DView gv in gdiViews)
-            {
-                views.Add(gv);
-            }
-#endif
             foreach (AnimatedView av in animatedViews)
             {
                 views.Add(av);
@@ -2273,7 +2678,6 @@ namespace CADability
                 return e.Current;
             }
         }
-#if !WEBASSEMBLY
         private LayoutView FirstLayoutView
         {
             get
@@ -2283,7 +2687,6 @@ namespace CADability
                 return e.Current;
             }
         }
-#endif
         private void project_RefreshEvent(object sender, EventArgs args)
         {
             // TODO: somehow inform the derived class to update the window
@@ -2299,8 +2702,18 @@ namespace CADability
                 projectProperties.Add(project, true);
             }
         }
+        /// <summary>
+        /// Delegate for the <see cref="FileNameChangedEvent"/>.
+        /// </summary>
+        /// <param name="NewProjectName">The file name of the project, or null when the project has not been saved yet</param>
         public delegate void FileNameChangedDelegate(string NewProjectName);
+        /// <summary>
+        /// Raised when the file name of the project changes: when a project is opened or created, or when it is saved under a new
+        /// name. The application uses it to update the title of its window.
+        /// </summary>
         public event FileNameChangedDelegate FileNameChangedEvent;
+        /// <summary>Raises <see cref="FileNameChangedEvent"/>. Call from subclasses instead of invoking the event directly.</summary>
+        protected void RaiseFileNameChanged(string? fileName) => FileNameChangedEvent?.Invoke(fileName);
         /// <summary>
         /// Find a View with the provided name.
         /// </summary>
@@ -2315,7 +2728,6 @@ namespace CADability
                     return vw;
                 }
             }
-#if !WEBASSEMBLY
             foreach (IView vw in layoutViews.Values)
             {
                 if (vw.Name == project.ActiveViewName)
@@ -2323,14 +2735,6 @@ namespace CADability
                     return vw;
                 }
             }
-            foreach (IView vw in gdiViews)
-            {
-                if (vw.Name == project.ActiveViewName)
-                {
-                    return vw;
-                }
-            }
-#endif
             foreach (IView vw in animatedViews)
             {
                 if (vw.Name == project.ActiveViewName)
@@ -2341,7 +2745,7 @@ namespace CADability
             return null;
         }
         private static int lastFileType = 1;
-        private void OnFileOpen(string fileName)
+        void OnFileOpen(string? fileName)
         {
             if (fileName == null)
             {
@@ -2427,7 +2831,6 @@ namespace CADability
                             // System.Diagnostics.Trace.WriteLine("OctTree done " + Environment.TickCount.ToString());
                             mv.ZoomTotal(1.1);
                             // System.Diagnostics.Trace.WriteLine("ZoomTotal done " + Environment.TickCount.ToString());
-                            // mv.ZoomToModelExtent(condorScrollableCtrls[activeControl].ClientRectangle, 1.1);
                         }
                     }
                 }
@@ -2439,6 +2842,16 @@ namespace CADability
             // since a project may use alot of memory, this is a good place to free that memory, which was used by the previous project
             System.GC.Collect();
             System.GC.WaitForPendingFinalizers();
+        }
+        /// <summary>
+        /// Shows the Save-As dialog and writes the project to the chosen file.
+        /// </summary>
+        protected virtual void OnFileSaveAs()
+        {
+            Project.WriteToFile(null);          // null → UIService.ShowSaveFileDlg inside
+            FileNameChangedEvent?.Invoke(Project.FileName);
+            if (Project.FileName != null) MRUFiles.AddPath(Project.FileName, "cdb");
+            UpdateMRUMenu(MRUFiles.GetMRUFiles());
         }
         /// <summary>
         /// Generates a new project, saves the current project if necessary and sets the
@@ -2481,13 +2894,13 @@ namespace CADability
             //about.Show();
 
         }
-        private void Export()
+        protected virtual void Export()
         {
             string filter =
                 StringTable.GetString("File.Dxf.Filter") + "|" +
+                StringTable.GetString("File.Dwg.Filter") + "|" +
                 StringTable.GetString("File.STEP.Filter") + "|" +
-                StringTable.GetString("File.STL.Filter") + "|" +
-                StringTable.GetString("File.Html.Filter");
+                StringTable.GetString("File.STL.Filter");
             int filterIndex = lastFileType;
             string filename = null;
             if (UIService.ShowSaveFileDlg("MenuId.Export", StringTable.GetString("MenuId.Export"), filter, ref filterIndex, ref filename) == Substitutes.DialogResult.OK)
@@ -2502,7 +2915,7 @@ namespace CADability
                 Project.Export(filename, ext);
             }
         }
-        private void OnFileImport()
+        protected virtual void OnFileImport()
         {
 
             string filter = StringTable.GetString("File.CADability.Filter") + "|" +
@@ -2525,11 +2938,12 @@ namespace CADability
                     case 4: newproject = CADability.Project.ReadFromFile(fileName, "stp"); break;
                     case 5:
                         {
-                            ImportSVG importSvg = new ImportSVG();
+                            ImportSVG importSvg = new ImportSVG(); // StrokeToFaces/RespectPaintOrder from GlobalSettings (SvgImport.*)
                             GeoObjectList svgImport = importSvg.Import(fileName);
                             if (svgImport!=null)
                             {
                                 newproject = CADability.Project.CreateSimpleProject();
+                                foreach (IGeoObject go in svgImport) go.UpdateAttributes(newproject);
                                 Model model = newproject.GetModel(0);
                                 model.Add(svgImport);
                             }
@@ -2610,56 +3024,119 @@ namespace CADability
                 Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
             }
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.SnapToGridPoint"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapGrid()
         {
             snapMode ^= SnapPointFinder.SnapModes.SnapToGridPoint;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.AdjustOrtho"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapOrtho()
         {
             snapMode ^= SnapPointFinder.SnapModes.AdjustOrtho;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.SnapToObjectSnapPoint"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapSnapPoint()
         {
             snapMode ^= SnapPointFinder.SnapModes.SnapToObjectSnapPoint;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.SnapToObjectPoint"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapObjectPoint()
         {
             snapMode ^= SnapPointFinder.SnapModes.SnapToObjectPoint;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.SnapToDropPoint"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapDropPoint()
         {
             snapMode ^= SnapPointFinder.SnapModes.SnapToDropPoint;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.SnapToObjectCenter"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapCenter()
         {
             snapMode ^= SnapPointFinder.SnapModes.SnapToObjectCenter;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.SnapToTangentPoint"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapTangentPoint()
         {
             snapMode ^= SnapPointFinder.SnapModes.SnapToTangentPoint;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.SnapToIntersectionPoint"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapIntersections()
         {
             snapMode ^= SnapPointFinder.SnapModes.SnapToIntersectionPoint;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles <see cref="SnapPointFinder.SnapModes.SnapToFaceSurface"/> in the <see cref="SnapMode"/> and stores the new snap mode in the
+        /// global settings. Called by the corresponding menu command.
+        /// </summary>
         public void OnSnapSurface()
         {
             snapMode ^= SnapPointFinder.SnapModes.SnapToFaceSurface;
             Settings.GlobalSettings.SetValue("KeepState.SnapMode", (int)snapMode);
         }
+        /// <summary>
+        /// Toggles the display of the feature axes (e.g. axes of holes) of all shells and solids.
+        /// This is a pure display setting: the model is not modified and no undo step is created.
+        /// </summary>
+        public void OnShowFeatureAxis()
+        {
+            Shell.FeatureAxisVisible = !Shell.FeatureAxisVisible;
+            Settings.GlobalSettings.SetValue("KeepState.ShowFeatureAxis", Shell.FeatureAxisVisible);
+            // the axes are part of the display lists of the shells, so these must be rebuilt
+            HashSet<Model> models = new HashSet<Model>();
+            foreach (ModelView mv in modelViews.Values)
+            {
+                if (mv.Model != null && models.Add(mv.Model)) mv.Model.ClearDisplayLists();
+                mv.ForceInvalidateAll(); // marks the projected model dirty, so that the display lists are recalculated
+                mv.Invalidate();
+            }
+        }
 
 #endregion
 
 
+        /// <summary>
+        /// Delegate for handling a drag and drop event of the canvas. Currently not used by CADability.
+        /// </summary>
+        /// <param name="e">The drag event arguments</param>
+        /// <returns>true if the event was handled</returns>
         public delegate bool DragDropDelegate(DragEventArgs e);
+        /// <summary>
+        /// Delegate for providing the objects contained in data dragged onto the canvas. Currently not used by CADability.
+        /// </summary>
+        /// <param name="e">The drag event arguments</param>
+        /// <returns>The objects contained in the dragged data, or null</returns>
         public delegate GeoObjectList DragGetDataDelegate(DragEventArgs e);
         void ControlCenterCreated(IControlCenter cc)
         {

@@ -1,4 +1,4 @@
-﻿using CADability.Actions;
+using CADability.Actions;
 using CADability.Attribute;
 using CADability.Curve2D;
 using MathNet.Numerics.LinearAlgebra.Double;
@@ -9,19 +9,13 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Text;
-using Wintellect.PowerCollections;
 using MathNet.Numerics.LinearAlgebra.Factorization;
 using System.Collections;
 using System.Security.Cryptography;
 using static CADability.UserInterface.StateChangedArgs;
 
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.GeoObject
 {
@@ -48,7 +42,7 @@ namespace CADability.GeoObject
                     se.Add(new NameProperty(this.shell, "Name", "Solid.Name"));
                     foreach (Face face in shell.Faces)
                     {
-                        IPropertyEntry sp = face.GetShowProperties(base.Frame);
+                        IPropertyEntry sp = face.GetPropertyEntry(base.Frame);
                         sp.ReadOnly = true;
                         se.Add(sp);
                     }
@@ -58,10 +52,7 @@ namespace CADability.GeoObject
                 return subEntries;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="PropertyEntryImpl.Opened (bool)"/>
-        /// </summary>
-        /// <param name="IsOpen"></param>
+        /// <inheritdoc/>
         public override void Opened(bool IsOpen)
         {
             base.Opened(IsOpen);
@@ -79,14 +70,14 @@ namespace CADability.GeoObject
             get
             {
                 List<MenuWithHandler> items = new List<MenuWithHandler>(MenuResource.LoadMenuDefinition("MenuId.Object.Shell", false, this));
-                CreateContextMenueEvent?.Invoke(this, items);
-                shell.GetAdditionalContextMenue(this, Frame, items);
+                CreateContextMenuEvent?.Invoke(this, items);
+                shell.GetAdditionalContextMenu(this, Frame, items);
                 return items.ToArray();
             }
         }
         #region IGeoObjectShowProperty Members
 
-        public event CADability.GeoObject.CreateContextMenueDelegate CreateContextMenueEvent;
+        public event CADability.GeoObject.CreateContextMenuDelegate CreateContextMenuEvent;
 
         IGeoObject IGeoObjectShowProperty.GetGeoObject()
         {
@@ -131,7 +122,7 @@ namespace CADability.GeoObject
                     Frame.SetAction(new ConstructThickShell(shell));
                     return true;
                 case "MenuId.Solid.ShellToSolid":
-                    if (shell.OpenEdges.Length == 0)
+                    if (!shell.HasOpenEdgesExceptPoles())
                     {
                         using (Frame.Project.Undo.UndoFrame)
                         {
@@ -171,6 +162,15 @@ namespace CADability.GeoObject
         #endregion
     }
 
+    /// <summary>
+    /// A shell is a set of connected <see cref="Face"/>s: neighbouring faces share their <see cref="Edge"/>s, and the faces
+    /// are oriented consistently, so that the surface normals of all faces point to the same side (outward for the shell
+    /// of a <see cref="Solid"/>). A shell is closed when every edge belongs to two faces (see <see cref="OpenEdges"/>);
+    /// a closed shell can bound a <see cref="Solid"/> (<see cref="Solid.MakeSolid(Shell)"/>), an open shell is a free standing
+    /// surface, e.g. a sheet metal part. Shells are created by the methods of <see cref="Make3D"/> (extrusion, rotation,
+    /// sewing of faces), by <see cref="FromFaces(Face[], bool)"/> from faces that already share their edges, or come
+    /// from the file imports. A shell is also an <see cref="IGeoObject"/> that can be added to a <see cref="Model"/>.
+    /// </summary>
     [Serializable()]
     public class Shell : IGeoObjectImpl, ISerializable, IColorDef, IGetSubShapes, IGeoObjectOwner, IDeserializationCallback, IExportStep, IJsonSerialize, IJsonSerializeDone
     {
@@ -179,37 +179,92 @@ namespace CADability.GeoObject
         private string name; // the name of the shell, may be null
         private List<ParametricProperty> parametricProperties;
         private bool orientedAndSeamless; // soll bedeuten, dass alle Faces "outwardoriented" sind und es keine Säume gibt (Kanten, die ein Face mit sich verbinden)
+        /// <summary>
+        /// Flags that record which normalizations have already been applied to a shell (see <see cref="State"/>), so that
+        /// they are not repeated unnecessarily.
+        /// </summary>
         [Flags]
         public enum ShellFlags
         {
+            /// <summary>The faces on periodic surfaces have been split at their seams (see <see cref="SplitPeriodicFaces"/>).</summary>
             NonPeriodicFaces = 0x1,
+            /// <summary>Neighbouring faces on the same surface have been combined into single faces (see <see cref="CombineConnectedFaces()"/>).</summary>
             FacesCombined = 0x2,
-            EdgesCombined = 0x4
+            /// <summary>Consecutive edges that form a single smooth curve have been combined into single edges (see <see cref="CombineConnectedFaces()"/>).</summary>
+            EdgesCombined = 0x4,
+            /// <summary>The shell contains inner shells (cavities), see <see cref="AddInnerHole(Face[])"/>.</summary>
+            HasHoles = 0x8,
         }
+        /// <summary>
+        /// Records which normalizations (see <see cref="ShellFlags"/>) have already been applied to this shell. Maintained by
+        /// CADability and saved with the shell; not meant to be set by applications.
+        /// </summary>
         public ShellFlags State;
         private GeoObjectList featureAxis;
         #region polymorph construction
+        /// <summary>
+        /// Signature of <see cref="Constructor"/>.
+        /// </summary>
+        /// <returns>the new shell</returns>
         public delegate Shell ConstructionDelegate();
+        /// <summary>
+        /// When set, <see cref="Construct"/> calls this delegate instead of creating a <see cref="Shell"/>, so that an
+        /// application can substitute a derived class for every shell CADability creates (also when reading files).
+        /// </summary>
         public static ConstructionDelegate Constructor;
+        /// <summary>
+        /// Creates an empty shell, or an instance of the class <see cref="Constructor"/> provides. Set its faces with
+        /// <see cref="SetFaces"/>, or use <see cref="FromFaces(Face[], bool)"/>, which does both.
+        /// </summary>
+        /// <returns>the new shell</returns>
         public static Shell Construct()
         {
             if (Constructor != null) return Constructor();
             return new Shell();
         }
+        /// <summary>
+        /// Signature of <see cref="Constructed"/>.
+        /// </summary>
+        /// <param name="justConstructed">the shell whose constructor has just run</param>
         public delegate void ConstructedDelegate(Shell justConstructed);
+        /// <summary>
+        /// When set, this delegate is called at the end of the <see cref="Shell"/> constructor for every new shell, e.g. to
+        /// attach user data to it.
+        /// </summary>
         public static ConstructedDelegate Constructed;
+        /// <summary>
+        /// Creates an empty shell without faces. Not for direct use: call <see cref="Construct"/>, which honours
+        /// <see cref="Constructor"/>, and set the faces afterwards.
+        /// </summary>
         protected Shell()
             : base()
         {
             if (Constructed != null) Constructed(this);
         }
         #endregion
+        /// <summary>
+        /// Creates a shell from <paramref name="faces"/>, which must already be connected, i.e. neighbouring faces share their
+        /// edges (as the faces of an existing shell do). The faces are neither checked nor connected; see
+        /// <see cref="FromFaces(Face[], bool)"/> to connect independent faces, or <see cref="Make3D.SewFaces(Face[], bool)"/>,
+        /// which also sorts the faces into several shells. The faces become owned by the shell.
+        /// </summary>
+        /// <param name="faces">the faces of the shell</param>
+        /// <returns>the new shell</returns>
         public static Shell FromFaces(params Face[] faces)
         {
             Shell res = Shell.Construct();
             res.SetFaces(faces);
             return res;
         }
+        /// <summary>
+        /// Creates a shell from <paramref name="faces"/>. With <paramref name="connect"/> set, the faces are connected first
+        /// (see <see cref="ConnectFaces(Face[], double)"/>): vertices and open edges of different faces which coincide within
+        /// <see cref="Precision.eps"/> are merged, so that independent faces (e.g. from an import) become a connected shell.
+        /// Otherwise the faces must already share their edges. The faces become owned by the shell.
+        /// </summary>
+        /// <param name="faces">the faces of the shell</param>
+        /// <param name="connect">true: merge coinciding edges and vertices of the faces first</param>
+        /// <returns>the new shell</returns>
         public static Shell FromFaces(Face[] faces, bool connect = false)
         {
             Shell res = Shell.Construct();
@@ -227,7 +282,7 @@ namespace CADability.GeoObject
             {
                 if (edges == null)
                 {
-                    Set<Edge> edgelist = new Set<Edge>();
+                    HashSet<Edge> edgelist = new HashSet<Edge>();
                     foreach (Face fc in Faces)
                     {
                         foreach (Edge ed in fc.AllEdges)
@@ -239,6 +294,23 @@ namespace CADability.GeoObject
                 }
                 return edges;
             }
+        }
+
+        /// <summary>
+        /// Global display switch for the <see cref="FeatureAxis"/> of all shells (e.g. axes of holes).
+        /// When false, no feature axis is painted, regardless of the visibility of the individual axis.
+        /// Set by the frame from the persisted setting "KeepState.ShowFeatureAxis" (command "MenuId.Snap.ShowAxis").
+        /// </summary>
+        public static bool FeatureAxisVisible { get; set; } = false;
+
+        /// <summary>
+        /// True, if <paramref name="go"/> is a <see cref="FeatureAxis"/> line while the axes are switched off globally
+        /// (<see cref="FeatureAxisVisible"/>). The axes are in the octtree of the model (see <see cref="OwnedItems"/>),
+        /// so picking must ignore them like invisible objects.
+        /// </summary>
+        internal static bool IsHiddenFeatureAxis(IGeoObject go)
+        {
+            return !FeatureAxisVisible && go is Line && go.UserData.ContainsData("CADability.AxisOf");
         }
 
         internal bool ShowFeatureAxis
@@ -271,6 +343,9 @@ namespace CADability.GeoObject
                 return faces;
             }
         }
+        /// <summary>
+        /// All vertices of the faces of this shell, each vertex once. The array is collected anew on each access.
+        /// </summary>
         public Vertex[] Vertices
         {
             get
@@ -283,14 +358,95 @@ namespace CADability.GeoObject
                 return res.ToArray();
             }
         }
+        /// <summary>
+        /// The volume enclosed by this shell, computed by <see cref="SignedVolume(IEnumerable{Face}, double)"/> from a
+        /// triangulation of the faces. The shell must be closed, otherwise the result is meaningless. The sign follows the
+        /// orientation: positive for an outward oriented shell, negative for an inward oriented one (a cavity).
+        /// </summary>
+        /// <param name="precision">precision of the triangulation, which limits the precision of the result: the edges deviate
+        /// by up to this value, the triangles inside the faces by about five times this value (see <see cref="Face.GetTriangulation"/>).
+        /// When a face cannot be triangulated that finely (a triangulation stops at a maximum number of triangles, and when it
+        /// stopped half way, the volume was far worse than with a coarser precision: a sphere of radius 3 was off by 1e-8 at 1e-4,
+        /// by 9e-4 at 1e-7), all faces are triangulated again with a ten times coarser precision, until each face is complete.</param>
+        /// <returns>the signed volume</returns>
         public double Volume(double precision)
+        {
+            Face[] shellFaces = Faces;
+            // For a shell far from the origin the tetrahedra are spanned from a point in its middle: from the origin, a box of
+            // 0.0001 at 5000 summed terms of about 1e11 to 1e-12, far below what a double can resolve, and the volume came out
+            // as 1.5e-5. Otherwise the origin is kept: the meshes of neighbouring faces do not always meet exactly, and the
+            // small gaps make the volume depend slightly on the reference point (up to 2e-8 relative in the boolean sweep).
+            GeoPoint reference = VolumeReference();
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                // The faces one after the other, and as soon as one of them cannot be triangulated that finely, the next coarser
+                // precision: such a face takes long until it stops at the maximum number of triangles, and before, all faces were
+                // triangulated with the precision that could not be reached (a ruled solid of 6 faces: 43 of the 57 s of
+                // Volume(1e-6) were spent on 4 faces stopping at the maximum, whose triangulations were thrown away).
+                Face incomplete = null;
+                foreach (Face face in shellFaces)
+                {   // all faces with the same precision, so that their meshes fit along the edges
+                    if (attempt == 0) face.AssureTriangles(precision);
+                    else face.Retriangulate(precision);
+                    if (face.TriangulationIncomplete)
+                    {
+                        incomplete = face;
+                        break;
+                    }
+                }
+                if (incomplete == null) break;
+                precision *= 10.0;
+                if (attempt == 5)
+                {   // as before: the coarsest precision is used, whether complete or not
+                    foreach (Face face in shellFaces) face.Retriangulate(precision);
+                }
+            }
+            return SignedVolume(shellFaces, precision, reference);
+        }
+        /// <summary>
+        /// The point the volume tetrahedra are spanned from: the centre of the box around the vertices of this shell when it is
+        /// more than a hundred times its size away from the origin, otherwise the origin.
+        /// </summary>
+        private GeoPoint VolumeReference()
+        {
+            BoundingBox ext = BoundingBox.Empty;
+            foreach (Vertex vertex in Vertices) ext.MinMax(vertex.Position);
+            if (ext.IsEmpty) return GeoPoint.Origin;
+            GeoPoint center = ext.GetCenter();
+            return (center | GeoPoint.Origin) > 100.0 * ext.Size ? center : GeoPoint.Origin;
+        }
+        /// <summary>
+        /// Computes the signed volume enclosed by the provided faces. The faces must form a closed shell, otherwise the
+        /// result is meaningless. The sign follows the orientation: faces with outward pointing normals (a hull) enclose a
+        /// positive volume, faces with inward pointing normals (a hole or cavity) enclose a negative volume.
+        /// </summary>
+        /// <param name="shellFaces">The faces of a closed shell</param>
+        /// <param name="precision">The precision of the triangulation</param>
+        /// <returns>The signed enclosed volume</returns>
+        public static double SignedVolume(IEnumerable<Face> shellFaces, double precision)
+            => SignedVolume(shellFaces, precision, GeoPoint.Origin);
+
+        /// <summary>
+        /// <see cref="SignedVolume(IEnumerable{Face}, double)"/> with the tetrahedra spanned from <paramref name="reference"/>
+        /// instead of from the origin. For a closed shell the result does not depend on the reference point, but the
+        /// contribution of a single face does - so whoever sums faces from different sources must use the same
+        /// reference point for all of them. A reference near the shell also keeps the per face contributions small.
+        /// </summary>
+        public static double SignedVolume(IEnumerable<Face> shellFaces, double precision, GeoPoint reference)
         {
             double sum = 0.0;
             double corr = 0.0;
-            foreach (Face fc in Faces)
+            GeoVector shift = reference.ToVector();
+            foreach (Face fc in shellFaces)
             {
-                fc.GetTriangulation(precision, out GeoPoint[] trianglePoint, out GeoPoint2D[] triangleUVPoint, out int[] triangleIndex, out BoundingCube triangleExtent);
+                fc.GetTriangulation(precision, out GeoPoint[] meshPoint, out GeoPoint2D[] triangleUVPoint, out int[] triangleIndex, out BoundingBox triangleExtent);
                 if (triangleIndex == null) continue;
+                GeoPoint[] trianglePoint = meshPoint;
+                if (!shift.IsNullVector())
+                {   // never shift the mesh of the face in place, it is cached there
+                    trianglePoint = new GeoPoint[meshPoint.Length];
+                    for (int i = 0; i < meshPoint.Length; i++) trianglePoint[i] = meshPoint[i] - shift;
+                }
                 // tried to use normals for correction, but the distance from plane had better results
                 //GeoVector[] triangleNormals = new GeoVector[triangleUVPoint.Length];
                 //for (int i = 0; i < triangleUVPoint.Length; i++)
@@ -311,7 +467,8 @@ namespace CADability.GeoObject
                     try
                     {
                         Plane pln = new Plane(trianglePoint[triangleIndex[i]], trianglePoint[triangleIndex[i + 1]] - trianglePoint[triangleIndex[i]], trianglePoint[triangleIndex[i + 2]] - trianglePoint[triangleIndex[i]]);
-                        double d = pln.Distance(fc.Surface.PointAt(new GeoPoint2D(triangleUVPoint[triangleIndex[i]], triangleUVPoint[triangleIndex[i + 1]], triangleUVPoint[triangleIndex[i + 2]])));
+                        // the plane is spanned by the shifted points, so the surface point must be shifted as well
+                        double d = pln.Distance(fc.Surface.PointAt(new GeoPoint2D(triangleUVPoint[triangleIndex[i]], triangleUVPoint[triangleIndex[i + 1]], triangleUVPoint[triangleIndex[i + 2]])) - shift);
                         GeoVector cp = (trianglePoint[triangleIndex[i + 1]] - trianglePoint[triangleIndex[i]]) ^ (trianglePoint[triangleIndex[i + 2]] - trianglePoint[triangleIndex[i]]);
                         double a = cp.Length / 2.0; // area of the triangle
                         corr += a * d * 3 / 4; // 3/4 is a good value for spheres and cylinders
@@ -322,8 +479,181 @@ namespace CADability.GeoObject
             return sum / 6 + corr;
         }
 
+        /// <summary>
+        /// Computes volume, center of gravity and inertia tensor of the solid enclosed by this shell in a single pass over
+        /// the triangulation. Like <see cref="Volume(double)"/> this requires a closed shell with outward oriented faces,
+        /// otherwise the results are meaningless.
+        /// <para>
+        /// All moments are calculated as surface integrals over the triangles (divergence theorem), the same principle
+        /// <see cref="Volume(double)"/> uses. The integrands are polynomials of degree 3 at most, so a 4 point quadrature rule
+        /// which is exact for cubic polynomials makes the values exact for the triangulated body. The deviation of the curved
+        /// surface from its triangles is handled by the same correction as in <see cref="Volume(double)"/>: the material
+        /// between the triangle and the surface (volume 3/4*area*sag) is added as an additional lump, which sits above the
+        /// centroid of the triangle at 2/5 of the sag.
+        /// </para>
+        /// <para>
+        /// A homogeneous material with density 1 is assumed, i.e. the mass is the volume. Multiply the tensor by the density
+        /// to get the physical inertia tensor.
+        /// </para>
+        /// </summary>
+        /// <param name="precision">The precision of the triangulation</param>
+        /// <param name="volume">The enclosed volume</param>
+        /// <param name="centerOfGravity">The center of gravity</param>
+        /// <param name="inertiaTensor">The symmetric 3x3 inertia tensor with respect to the center of gravity</param>
+        public void GetMassProperties(double precision, out double volume, out GeoPoint centerOfGravity, out double[,] inertiaTensor)
+        {
+            // 4 point quadrature rule for a triangle: the centroid with weight -27/48 and the three points with barycentric
+            // coordinates (0.6, 0.2, 0.2) with weight 25/48 each. This rule is exact for polynomials up to degree 3.
+            double[] qweight = new double[] { -27.0 / 48.0, 25.0 / 48.0, 25.0 / 48.0, 25.0 / 48.0 };
+            GeoPoint[] qpoint = new GeoPoint[4];
+
+            double vol = 0.0; // integral of 1
+            double mx = 0.0, my = 0.0, mz = 0.0; // first moments, integral of x, y, z
+            double pxx = 0.0, pyy = 0.0, pzz = 0.0, pxy = 0.0, pyz = 0.0, pzx = 0.0; // second moments, integral of x*x, ..., x*y, ...
+
+            foreach (Face fc in Faces)
+            {
+                fc.GetTriangulation(precision, out GeoPoint[] trianglePoint, out GeoPoint2D[] triangleUVPoint, out int[] triangleIndex, out BoundingBox triangleExtent);
+                if (triangleIndex == null) continue;
+                for (int i = 0; i < triangleIndex.Length; i += 3)
+                {
+                    GeoPoint p0 = trianglePoint[triangleIndex[i]];
+                    GeoPoint p1 = trianglePoint[triangleIndex[i + 1]];
+                    GeoPoint p2 = trianglePoint[triangleIndex[i + 2]];
+                    GeoVector d1 = p1 - p0, d2 = p2 - p0;
+                    GeoVector n = 0.5 * (d1 ^ d2); // vector area: the length is the area, the direction is the outward normal
+                    qpoint[0] = new GeoPoint(p0, p1, p2); // the centroid of the triangle
+                    qpoint[1] = p0 + 0.2 * d1 + 0.2 * d2;
+                    qpoint[2] = p0 + 0.6 * d1 + 0.2 * d2;
+                    qpoint[3] = p0 + 0.2 * d1 + 0.6 * d2;
+                    // mean values of the integrands over the triangle
+                    double mex = 0.0, mey = 0.0, mez = 0.0; // x, y, z
+                    double mexx = 0.0, meyy = 0.0, mezz = 0.0; // x², y², z²
+                    double mexxx = 0.0, meyyy = 0.0, mezzz = 0.0; // x³, y³, z³
+                    double mexxy = 0.0, meyyz = 0.0, mezzx = 0.0; // x²y, y²z, z²x
+                    for (int k = 0; k < 4; k++)
+                    {
+                        double w = qweight[k], x = qpoint[k].x, y = qpoint[k].y, z = qpoint[k].z;
+                        mex += w * x; mey += w * y; mez += w * z;
+                        mexx += w * x * x; meyy += w * y * y; mezz += w * z * z;
+                        mexxx += w * x * x * x; meyyy += w * y * y * y; mezzz += w * z * z * z;
+                        mexxy += w * x * x * y; meyyz += w * y * y * z; mezzx += w * z * z * x;
+                    }
+                    // Divergence theorem: the integral of f over the volume is the surface integral of F*n with div(F) == f.
+                    // Over a flat triangle this is the (constant) vector area times the mean value of the integrand.
+                    vol += (n.x * mex + n.y * mey + n.z * mez) / 3.0; // F = P/3
+                    mx += n.x * mexx / 2.0; // F = (x²/2, 0, 0)
+                    my += n.y * meyy / 2.0;
+                    mz += n.z * mezz / 2.0;
+                    pxx += n.x * mexxx / 3.0; // F = (x³/3, 0, 0)
+                    pyy += n.y * meyyy / 3.0;
+                    pzz += n.z * mezzz / 3.0;
+                    pxy += n.x * mexxy / 2.0; // F = (x²y/2, 0, 0)
+                    pyz += n.y * meyyz / 2.0;
+                    pzx += n.z * mezzx / 2.0;
+                    // The same correction as in Volume: the material between the flat triangle and the curved surface. Its
+                    // volume is 3/4*area*sag and its center of gravity is above the centroid of the triangle at 2/5 of the sag
+                    // (both values follow from a quadratic sag which vanishes at the vertices). It is small enough to be
+                    // treated as a point mass for the moments.
+                    try
+                    {
+                        Plane pln = new Plane(p0, d1, d2);
+                        double sag = pln.Distance(fc.Surface.PointAt(new GeoPoint2D(triangleUVPoint[triangleIndex[i]], triangleUVPoint[triangleIndex[i + 1]], triangleUVPoint[triangleIndex[i + 2]])));
+                        double dv = n.Length * sag * 3 / 4;
+                        GeoPoint cg = qpoint[0] + (0.4 * sag) * pln.Normal;
+                        vol += dv;
+                        mx += dv * cg.x; my += dv * cg.y; mz += dv * cg.z;
+                        pxx += dv * cg.x * cg.x; pyy += dv * cg.y * cg.y; pzz += dv * cg.z * cg.z;
+                        pxy += dv * cg.x * cg.y; pyz += dv * cg.y * cg.z; pzx += dv * cg.z * cg.x;
+                    }
+                    catch (PlaneException) { }
+                }
+            }
+            volume = vol;
+            inertiaTensor = new double[3, 3];
+            if (vol == 0.0)
+            {   // not a closed shell or a degenerate body, there is no center of gravity
+                centerOfGravity = GeoPoint.Origin;
+                return;
+            }
+            centerOfGravity = new GeoPoint(mx / vol, my / vol, mz / vol);
+            // move the second moments to the center of gravity (parallel axis theorem)
+            double cx = centerOfGravity.x, cy = centerOfGravity.y, cz = centerOfGravity.z;
+            double sxx = pxx - vol * cx * cx;
+            double syy = pyy - vol * cy * cy;
+            double szz = pzz - vol * cz * cz;
+            double sxy = pxy - vol * cx * cy;
+            double syz = pyz - vol * cy * cz;
+            double szx = pzx - vol * cz * cx;
+            inertiaTensor[0, 0] = syy + szz;
+            inertiaTensor[1, 1] = szz + sxx;
+            inertiaTensor[2, 2] = sxx + syy;
+            inertiaTensor[0, 1] = inertiaTensor[1, 0] = -sxy;
+            inertiaTensor[1, 2] = inertiaTensor[2, 1] = -syz;
+            inertiaTensor[2, 0] = inertiaTensor[0, 2] = -szx;
+        }
+
+        /// <summary>
+        /// Returns the center of gravity (centroid) of the solid enclosed by this shell, assuming a homogeneous material.
+        /// The calculation is based on a triangulation with the provided <paramref name="precision"/>, see
+        /// <see cref="GetMassProperties(double, out double, out GeoPoint, out double[,])"/>.
+        /// </summary>
+        /// <param name="precision">The precision of the triangulation</param>
+        /// <returns>The center of gravity</returns>
+        public GeoPoint Centroid(double precision)
+        {
+            GetMassProperties(precision, out double volume, out GeoPoint centerOfGravity, out double[,] inertiaTensor);
+            return centerOfGravity;
+        }
+
+        /// <summary>
+        /// Returns the inertia tensor of the solid enclosed by this shell with respect to its center of gravity, assuming a
+        /// homogeneous material of density 1 (i.e. the mass is the volume). The diagonal contains the moments of inertia
+        /// Ixx, Iyy, Izz, the off diagonal elements are the (negated) products of inertia. The calculation is based on a
+        /// triangulation with the provided <paramref name="precision"/>, see
+        /// <see cref="GetMassProperties(double, out double, out GeoPoint, out double[,])"/>.
+        /// </summary>
+        /// <param name="precision">The precision of the triangulation</param>
+        /// <returns>The symmetric 3x3 inertia tensor</returns>
+        public double[,] InertiaTensor(double precision)
+        {
+            GetMassProperties(precision, out double volume, out GeoPoint centerOfGravity, out double[,] inertiaTensor);
+            return inertiaTensor;
+        }
+
+        /// <summary>
+        /// Returns the inertia tensor of the solid enclosed by this shell with respect to the provided
+        /// <paramref name="referencePoint"/>, assuming a homogeneous material of density 1 (i.e. the mass is the volume).
+        /// </summary>
+        /// <param name="precision">The precision of the triangulation</param>
+        /// <param name="referencePoint">The point the tensor refers to</param>
+        /// <returns>The symmetric 3x3 inertia tensor</returns>
+        public double[,] InertiaTensor(double precision, GeoPoint referencePoint)
+        {
+            GetMassProperties(precision, out double volume, out GeoPoint centerOfGravity, out double[,] inertiaTensor);
+            GeoVector r = referencePoint - centerOfGravity;
+            // parallel axis theorem (Steiner)
+            inertiaTensor[0, 0] += volume * (r.y * r.y + r.z * r.z);
+            inertiaTensor[1, 1] += volume * (r.z * r.z + r.x * r.x);
+            inertiaTensor[2, 2] += volume * (r.x * r.x + r.y * r.y);
+            inertiaTensor[0, 1] -= volume * r.x * r.y;
+            inertiaTensor[1, 0] = inertiaTensor[0, 1];
+            inertiaTensor[1, 2] -= volume * r.y * r.z;
+            inertiaTensor[2, 1] = inertiaTensor[1, 2];
+            inertiaTensor[2, 0] -= volume * r.z * r.x;
+            inertiaTensor[0, 2] = inertiaTensor[2, 0];
+            return inertiaTensor;
+        }
+
         internal List<ParametricProperty> ParametricProperties { get { return parametricProperties; } }
 
+        /// <summary>
+        /// Adds a <see cref="ParametricProperty"/> to this shell: a named, modifiable property (e.g. the distance between two
+        /// faces) defined by faces, edges and vertices of this shell, which the user can change later to modify the shell.
+        /// Parametric properties are usually created by the parametric actions (ParametricsDistanceAction etc.); they are
+        /// saved and cloned with the shell.
+        /// </summary>
+        /// <param name="parametricProperty">the property to add</param>
         public void AddParametricProperty(ParametricProperty parametricProperty)
         {
             if (parametricProperties == null) parametricProperties = new List<ParametricProperty>();
@@ -604,7 +934,7 @@ namespace CADability.GeoObject
                 List<IPropertyEntry> faceProperties = new List<IPropertyEntry>();
                 foreach (Face face in feature.Value)
                 {
-                    faceProperties.Add(face.GetShowProperties(frame));
+                    faceProperties.Add(face.GetPropertyEntry(frame));
                 }
                 GroupProperty featureProperty = new GroupProperty("", faceProperties.ToArray());
                 featureProperty.LabelText = feature.Key;
@@ -614,6 +944,12 @@ namespace CADability.GeoObject
             return res;
         }
 
+        /// <summary>
+        /// Returns the named features of this shell. A feature is a set of faces of the shell marked with a name (see
+        /// <see cref="AddFeature(string, IEnumerable{Face})"/>); a face may belong to several features. The names are stored as
+        /// user data of the faces, so they survive cloning and saving.
+        /// </summary>
+        /// <returns>the faces of each feature by feature name, empty when no features have been defined</returns>
         public Dictionary<string, HashSet<Face>> GetFeatures()
         {
             Dictionary<string, HashSet<Face>> features = new Dictionary<string, HashSet<Face>>();
@@ -635,6 +971,12 @@ namespace CADability.GeoObject
             }
             return features;
         }
+        /// <summary>
+        /// Marks <paramref name="faces"/> as belonging to the feature <paramref name="name"/> (see <see cref="GetFeatures"/>).
+        /// A face can belong to several features. The faces are not checked to be faces of this shell.
+        /// </summary>
+        /// <param name="name">the name of the feature, see <see cref="GetNewFeatureName"/> for an unused name</param>
+        /// <param name="faces">the faces of the feature</param>
         public void AddFeature(string name, IEnumerable<Face> faces)
         {
             foreach (Face face in faces)
@@ -650,6 +992,11 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// Removes the feature <paramref name="name"/>: the mark is removed from all faces of this shell, the faces themselves
+        /// stay. Nothing happens when there is no such feature.
+        /// </summary>
+        /// <param name="name">the name of the feature</param>
         public void RemoveFeature(string name)
         {
             foreach (Face face in faces)
@@ -661,6 +1008,11 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// Returns a feature name that is not yet used in this shell: the localized default name (string table entry
+        /// "Solid.NewFeatureName") followed by a number greater than all numbers already in use.
+        /// </summary>
+        /// <returns>a new feature name</returns>
         public string GetNewFeatureName()
         {
             int maxNameindex = 0;
@@ -679,6 +1031,17 @@ namespace CADability.GeoObject
             }
             return nn + (maxNameindex + 1).ToString();
         }
+        /// <summary>
+        /// Determines the thickness (gauge) of the material at the face <paramref name="startHere"/>, e.g. of a sheet metal
+        /// part: looks for a face of this shell that is parallel to <paramref name="startHere"/> with opposite orientation
+        /// (the other side of the material) and returns the distance between them. Both sides are then extended across
+        /// tangential edges (bends) as long as the thickness stays the same, so that <paramref name="frontSide"/> and
+        /// <paramref name="backSide"/> contain all faces of the two surfaces of the sheet.
+        /// </summary>
+        /// <param name="startHere">the face to start with, becomes part of <paramref name="frontSide"/></param>
+        /// <param name="frontSide">receives the faces on the side of <paramref name="startHere"/></param>
+        /// <param name="backSide">receives the faces on the opposite side</param>
+        /// <returns>the thickness, or <see cref="double.MaxValue"/> when there is no opposite parallel face</returns>
         public double GetGauge(Face startHere, out HashSet<Face> frontSide, out HashSet<Face> backSide)
         {
             double thickness = double.MaxValue;
@@ -823,6 +1186,10 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// The <see cref="Name"/> of this shell, or an empty string when no name has been set (<see cref="Name"/> returns null
+        /// then).
+        /// </summary>
         public string NameOrEmpty
         {
             get
@@ -846,6 +1213,14 @@ namespace CADability.GeoObject
             }
             return res.ToArray();
         }
+        /// <summary>
+        /// Intersects the infinite line through <paramref name="location"/> with direction <paramref name="direction"/> with
+        /// all faces of this shell (see <see cref="Face.GetLineIntersection(GeoPoint, GeoVector)"/>). The points are in no
+        /// particular order; a point on an edge may be returned once for each face of the edge.
+        /// </summary>
+        /// <param name="location">a point on the line</param>
+        /// <param name="direction">direction of the line</param>
+        /// <returns>the intersection points, empty when the line misses the shell</returns>
         public GeoPoint[] GetLineIntersection(GeoPoint location, GeoVector direction)
         {
             List<GeoPoint> res = new List<GeoPoint>();
@@ -854,6 +1229,154 @@ namespace CADability.GeoObject
                 res.AddRange(fc.GetLineIntersection(location, direction));
             }
             return res.ToArray();
+        }
+        /// <summary>
+        /// Adds the faces of a cavity to this shell. The faces must form a closed shell inside of this shell, oriented
+        /// towards the cavity (i.e. reversed with respect to a solid of the shape of the cavity).
+        /// </summary>
+        public void AddInnerHole(Face[] faces)
+        {
+            Face[] newFaces = new Face[this.faces.Length + faces.Length];
+            this.faces.CopyTo(newFaces, 0);
+            faces.CopyTo(newFaces, this.faces.Length);
+            SetFaces(newFaces);
+            State |= ShellFlags.HasHoles;
+        }
+        /// <summary>
+        /// Returns the connected components of the faces of this shell: two faces belong to the same component when there is
+        /// a path from one to the other via common edges. For a closed shell each component is itself a closed shell, i.e. the
+        /// outer hull or one of the holes (see <see cref="GetHullAndHoles"/>). This is a purely topological operation, it makes
+        /// no assumption about orientation or closedness and can also be used on open shells.
+        /// </summary>
+        /// <returns>The connected components, each face of this shell is contained in exactly one of them</returns>
+        public List<HashSet<Face>> GetConnectedFaceSets()
+        {
+            List<HashSet<Face>> res = new List<HashSet<Face>>();
+            HashSet<Face> availableFaces = new HashSet<Face>(faces); // faces not yet assigned to a component
+            Queue<Face> toCheck = new Queue<Face>();
+            while (availableFaces.Any())
+            {
+                HashSet<Face> currentSet = new HashSet<Face>(); // each component needs its own set
+                Face startWith = availableFaces.First();
+                availableFaces.Remove(startWith);
+                toCheck.Enqueue(startWith);
+                while (toCheck.Any())
+                {
+                    Face fc = toCheck.Dequeue();
+                    currentSet.Add(fc);
+                    foreach (Edge ed in fc.Edges)
+                    {
+                        // Remove returns true only for faces of this shell which have not been visited yet
+                        if (availableFaces.Remove(ed.PrimaryFace)) toCheck.Enqueue(ed.PrimaryFace);
+                        if (ed.SecondaryFace != null && availableFaces.Remove(ed.SecondaryFace)) toCheck.Enqueue(ed.SecondaryFace);
+                    }
+                }
+                res.Add(currentSet);
+            }
+            return res;
+        }
+        /// <summary>
+        /// Returns the outer hull and the holes (cavities) of this shell as sets of faces. If there are no holes, the hull
+        /// contains all faces and holes is empty.
+        /// The connected components are provided by <see cref="GetConnectedFaceSets"/>, the hull is identified by the enclosed
+        /// volume: the normals of a hole point into the cavity, so a hole encloses a negative volume, and since the holes are
+        /// located inside the hull, the hull is the component with the greatest absolute volume. It is the only component with a
+        /// positive volume, unless the shell is inverted, as it is used as an intermediate result of union and difference: then
+        /// all signs are reversed and the hull is the only component with a negative volume.
+        /// The shell must be closed, otherwise the volumes and hence the result are meaningless.
+        /// </summary>
+        /// <returns>The faces of the outer hull and the faces of each hole</returns>
+        public (HashSet<Face> hull, HashSet<Face>[] holes) GetHullAndHoles()
+        {
+            List<HashSet<Face>> parts = GetConnectedFaceSets();
+            if (parts.Count == 0) return (new HashSet<Face>(), Array.Empty<HashSet<Face>>()); // an empty shell
+            if (parts.Count == 1) return (parts[0], Array.Empty<HashSet<Face>>()); // no holes, no need to compute the volume
+            // only the sign of the volume is relevant here, and short edges are resolved more precisely anyhow
+            double precision = GetBoundingBox().Size * 1e-4;
+            int hullIndex = 0;
+            double maxVolume = 0.0; // the holes are enclosed by the hull, so the hull has the greatest absolute volume
+            for (int i = 0; i < parts.Count; i++)
+            {
+                double volume = Math.Abs(SignedVolume(parts[i], precision));
+                if (volume > maxVolume)
+                {
+                    maxVolume = volume;
+                    hullIndex = i;
+                }
+            }
+            HashSet<Face> hull = parts[hullIndex];
+            parts.RemoveAt(hullIndex);
+            return (hull, parts.ToArray());
+        }
+        /// <summary>
+        /// The genus of this closed shell from the Euler-Poincare formula V - E + F - H = 2 - 2*G (H: the number of holes in
+        /// the faces). A shell without through holes has genus 0, a tube has genus 1, and every cut-out in the wall of a tube
+        /// adds 1. The shell must consist of a single connected component.
+        /// </summary>
+        public int Genus
+        {
+            get
+            {
+                int v = Vertices.Length;
+                int e = Edges.Where(e => e.Curve3D != null).Count();
+                int f = faces.Length; int l = 0;
+                foreach (Face fc in faces) l += fc.HoleCount;
+                int ch = v - e + f - l;
+                return 1 - ch / 2;
+            }
+        }
+        /// <summary>
+        /// Determines the orientation of this closed shell with a ray from a point of a face along its normal: the last
+        /// intersection of the ray with the shell is where the ray leaves the enclosed volume, and the orientation of the face
+        /// there tells whether the normals point outward. Faces where the ray hits an edge or touches a face are skipped.
+        /// </summary>
+        public bool IsOutwardOriented()
+        {
+            int boundaryCaseResult = 0; // in case all faces are tangential or through an edge, we return true, because this is the most common case for shells
+            foreach (Face fc in faces)
+            {
+                SimpleShape ss = fc.Area;
+                GeoPoint2D c = ss.GetSomeInnerPoint();
+                GeoPoint pc = fc.Surface.PointAt(c);
+                GeoVector nc = fc.Surface.GetNormal(c).Normalized;
+                List<(double par, bool outward)> ip = GetOrientedLineIntersection(pc, nc, out bool isBoundaryCase);
+                if (ip.Count == 0) continue; // there should always be an intersection at the point pc itself
+                ip.Sort((a, b) => a.par.CompareTo(b.par));
+                if (ip.Last().outward) boundaryCaseResult++; else boundaryCaseResult--; // if there are only boundary cases, we use this result
+                // the orientation of the intersections must alternate between inward and outward. if there are two subsequent intersections
+                // with the same orientation, then we are in a boundary case
+                for (int i = 1; i < ip.Count; i++) if (ip[i - 1].outward == ip[i].outward) isBoundaryCase = true;
+                if (isBoundaryCase) continue; // tangential or through edge
+                // the orientation of the last intersection is the orientation of the shell
+                return ip.Last().outward;
+            }
+            return boundaryCaseResult > 0;
+        }
+        /// <summary>
+        /// Intersects the infinite line through <paramref name="location"/> with direction <paramref name="direction"/> with
+        /// all faces of this shell. For each intersection point the result contains the line parameter
+        /// (location + par*direction) and whether the line leaves the shell there in the direction of the surface normal
+        /// (true) or enters it (false), see <see cref="Face.GetOrientedLineIntersection"/>. The entries are not sorted.
+        /// <paramref name="isBoundaryCase"/> is set when an intersection point lies on an edge, the line is tangential to a
+        /// face there, or an intersection is at <paramref name="location"/> itself: the result is then not reliable for an
+        /// inside/outside test and a different line should be tried.
+        /// </summary>
+        /// <param name="location">a point on the line</param>
+        /// <param name="direction">direction of the line</param>
+        /// <param name="isBoundaryCase">true if the result is ambiguous</param>
+        /// <returns>line parameter and orientation of each intersection</returns>
+        public List<(double, bool)> GetOrientedLineIntersection(GeoPoint location, GeoVector direction, out bool isBoundaryCase)
+        {
+            isBoundaryCase = false;
+            List<(double, bool)> res = new List<(double, bool)>();
+            foreach (Face fc in faces)
+            {
+                List<(double, bool)> faceIntersections = fc.GetOrientedLineIntersection(location, direction, out bool bc);
+                res.AddRange(faceIntersections);
+                isBoundaryCase |= bc;
+                isBoundaryCase |= faceIntersections.Any(f => Math.Abs(f.Item1) < 1e-5); // an intersection was at the startpoint
+            }
+            return res;
         }
         /// <summary>
         /// Sets the faces of a shell. The faces must all be connected to form a single shell, they may have free edges.
@@ -870,6 +1393,13 @@ namespace CADability.GeoObject
             }
             edges = null;
         }
+        /// <summary>
+        /// Makes this shell take over the faces, edges and parametric properties of <paramref name="toCopyFrom"/> (the
+        /// objects themselves, not copies; the faces are re-owned by this shell). Used to replace the contents of a shell by a
+        /// modified clone of itself in an undoable way: the previous state is recorded for undo and the change events are
+        /// raised.
+        /// </summary>
+        /// <param name="toCopyFrom">the shell whose contents are taken over</param>
         public void CopyAll(Shell toCopyFrom)
         {   // nur wg. undo
             using (new Changing(this, "CopyAll", this.Clone(new Dictionary<Edge, Edge>())))
@@ -884,9 +1414,17 @@ namespace CADability.GeoObject
                 parametricProperties = toCopyFrom.parametricProperties;
             }
         }
+        /// <summary>
+        /// Replaces the <see cref="NurbsSurface"/>s of the faces of this shell by the elementary surfaces (plane, cylinder,
+        /// cone, sphere, torus) they approximate within <paramref name="maxError"/>, where there are such surfaces. The 2d
+        /// curves of the edges on the modified faces are recomputed, and the 3d curves of edges between two modified faces are
+        /// recomputed as intersections of the new surfaces. Imported NURBS surfaces often are such elementary surfaces, which
+        /// are handled faster and more precisely.
+        /// </summary>
+        /// <param name="maxError">maximum distance between the NURBS surface and the replacing elementary surface</param>
         public void MakeRegularSurfaces(double maxError)
         {
-            Set<Edge> recalcEdges = new Set<Edge>(); // hier alle edges sammeln, die neu berechnet werden müssen
+            HashSet<Edge> recalcEdges = new HashSet<Edge>(); // hier alle edges sammeln, die neu berechnet werden müssen
             Dictionary<Face, ModOp2D> FaceModOps = new Dictionary<Face, ModOp2D>();
             for (int i = 0; i < faces.Length; i++)
             {
@@ -914,7 +1452,7 @@ namespace CADability.GeoObject
         internal void MakeRegularEdges()
 #endif
         {
-            Set<Face> affectedFaces = new Set<Face>();
+            HashSet<Face> affectedFaces = new HashSet<Face>();
             foreach (Edge edg in Edges)
             {
                 edg.MakeRegular(affectedFaces);
@@ -1072,17 +1610,30 @@ namespace CADability.GeoObject
             return null; // verschwindet in der Projektion, oder Fehler
         }
 
+        /// <summary>
+        /// A quick test whether this shell and <paramref name="other"/> might have the same geometry: the numbers of faces,
+        /// edges and vertices must be equal and the volumes must coincide within a thousandth of the size of the shell.
+        /// This is not a full comparison; use <see cref="SameForm"/> to compare the faces.
+        /// </summary>
+        /// <param name="other">the other shell</param>
+        /// <returns>false if the shells certainly differ, true if they agree in these properties</returns>
         public bool SameGeometry(Shell other)
         {
             if (Faces.Length != other.Faces.Length) return false;
             if (Vertices.Length != other.Vertices.Length) return false;
-            if (edges.Length != other.Edges.Length) return false;
+            if (Edges.Length != other.Edges.Length) return false;
             // now remains the hard work, which has still to be implemented
             double precision = this.GetExtent(0.0).Size * 1e-3;
             if (Math.Abs(Volume(precision) - other.Volume(precision)) > precision) return false; // this is the lazy version. We would have to at least fit all vertices
             return true;
         }
 
+        /// <summary>
+        /// Tests whether any of the curves in <paramref name="toTestWith"/> intersects a face of this shell. Only intersection
+        /// points within the parameter range of the curve (0 to 1, i.e. on the curve itself and not on its extension) count.
+        /// </summary>
+        /// <param name="toTestWith">the curves to test</param>
+        /// <returns>true if at least one curve intersects the shell</returns>
         public bool TestIntersection(List<ICurve> toTestWith)
         {
             for (int i = 0; i < Faces.Length; i++)
@@ -1227,10 +1778,7 @@ namespace CADability.GeoObject
 #endif
 
         #region IGeoObject Members
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Modify (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
+        /// <inheritdoc/>
         public override void Modify(ModOp m)
         {   // the surfaces of the faces get modified as well as the 3d curves of the edges and the vertex positions
             using (new Changing(this, "ModifyInverse", m))
@@ -1240,6 +1788,7 @@ namespace CADability.GeoObject
                     faces[i].ModifySurface(m);
                 }
                 // Edges groß, damit sie sicher existieren
+                edges = null;
                 for (int i = 0; i < Edges.Length; ++i)
                 {
                     IGeoObject go = edges[i].Curve3D as IGeoObject;
@@ -1252,6 +1801,13 @@ namespace CADability.GeoObject
                     for (int i = 0; i < parametricProperties.Count; i++)
                     {
                         parametricProperties[i].Modify(m);
+                    }
+                }
+                if (featureAxis != null)
+                {   // keep the axis objects (they may be selected or referenced), only move them with the shell
+                    for (int i = 0; i < featureAxis.Count; i++)
+                    {
+                        featureAxis[i].Modify(m);
                     }
                 }
             }
@@ -1276,6 +1832,7 @@ namespace CADability.GeoObject
         public Shell Clone(Dictionary<Edge, Edge> clonedEdges, Dictionary<Vertex, Vertex> clonedVertices = null, Dictionary<Face, Face> clonedFaces = null)
         {   // hier kann es sich um ein unabhängiges oder um ein von einem Solid abhängiges Shell handeln.
             // im letzteren Fall bleiben die edges undefiniert
+            if (clonedEdges == null) clonedEdges = new Dictionary<Edge, Edge>();
             if (clonedVertices == null) clonedVertices = new Dictionary<Vertex, Vertex>();
             if (clonedFaces == null && parametricProperties != null) clonedFaces = new Dictionary<Face, Face>();
             Shell res = Shell.Construct();
@@ -1301,7 +1858,7 @@ namespace CADability.GeoObject
             }
             return res;
         }
-        internal List<Face> ClonePart(IEnumerable<Face> toClone)
+        internal static List<Face> ClonePart(IEnumerable<Face> toClone)
         {
             Dictionary<Edge, Edge> clonedEdges = new Dictionary<Edge, Edge>();
             Dictionary<Vertex, Vertex> clonedVertices = new Dictionary<Vertex, Vertex>();
@@ -1313,10 +1870,7 @@ namespace CADability.GeoObject
             }
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IGeoObject Clone()
         {   // ein unabhängiges Shell wird gekloned
             Dictionary<Edge, Edge> clonedEdges = new Dictionary<Edge, Edge>();
@@ -1341,10 +1895,7 @@ namespace CADability.GeoObject
             }
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.CopyGeometry (IGeoObject)"/>
-        /// </summary>
-        /// <param name="toCopyFrom"></param>
+        /// <inheritdoc/>
         public override void CopyGeometry(IGeoObject toCopyFrom)
         {
             Shell cc = toCopyFrom as Shell;
@@ -1383,19 +1934,12 @@ namespace CADability.GeoObject
                 faces[i].CopyGeometryNoEdges(toCopyFrom.faces[i]);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetShowProperties (IFrame)"/>
-        /// </summary>
-        /// <param name="Frame"></param>
-        /// <returns></returns>
-        public override IPropertyEntry GetShowProperties(IFrame Frame)
+        /// <inheritdoc/>
+        public override IPropertyEntry GetPropertyEntry(IFrame Frame)
         {
             return new ShowPropertyShell(this, Frame);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.FindSnapPoint (SnapPointFinder)"/>
-        /// </summary>
-        /// <param name="spf"></param>
+        /// <inheritdoc/>
         public override void FindSnapPoint(SnapPointFinder spf)
         {
             if (!spf.Accept(this)) return;
@@ -1415,13 +1959,10 @@ namespace CADability.GeoObject
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetBoundingCube ()"/>
-        /// </summary>
-        /// <returns></returns>
-        public override BoundingCube GetBoundingCube()
+        /// <inheritdoc/>
+        public override BoundingBox GetBoundingBox()
         {
-            BoundingCube res = BoundingCube.EmptyBoundingCube;
+            BoundingBox res = BoundingBox.Empty;
             for (int i = 0; i < faces.Length; ++i)
             {
                 if (faces[i].Surface is NurbsSurface)
@@ -1442,969 +1983,38 @@ namespace CADability.GeoObject
                     }
                     if (totallyInside) continue;
                 }
-                res.MinMax(faces[i].GetBoundingCube());
+                res.MinMax(faces[i].GetBoundingBox());
             }
             return res;
-        }
-
-        private static double findCylinder(GeoPoint[] points, GeoVector[] normals, out GeoPoint axisPoint, out GeoVector axisDir, out double radius)
-        {
-            // points must be a multipe of 3, each triple describes a triangle, for each triangle there is a normal
-            // typically there is one side of the triangles, which is parallel to the axis. So let us try to find parallel triengla edges
-            throw new NotImplementedException();
-
-            //Unreachable code
-            /*
-            int nTriple = points.Length / 3;
-            Matrix m = new DenseMatrix(nTriple + 1, 3);
-            Vector b = new DenseVector(nTriple + 1);
-            for (int i = 0; i < points.Length; i += 3)
-            {
-                GeoVector n = ((points[i + 1] - points[i]) ^ (points[i + 2] - points[i])).Normalized;
-                m[i, 0] = n.x;
-                m[i, 1] = n.y;
-                m[i, 2] = n.z;
-                b[i] = 0;
-            }
-            m[nTriple, 0] = m[nTriple, 0] = m[nTriple, 0] = 1;
-            b[nTriple] = 1;
-            QR<double> qrd = m.QR();
-            if (qrd.IsFullRank)
-            {
-                Vector x = (Vector)qrd.Solve(b);
-                if (x.IsValid())
-                {
-                    axisDir = new GeoVector(x[0], x[1], x[2]);
-                    Plane pln = new Plane(GeoPoint.Origin, axisDir);
-                    GeoPoint2D[] points2d = new GeoPoint2D[points.Length];
-                    for (int i = 0; i < points.Length; i++)
-                    {
-                        points2d[i] = pln.Project(points[i]);
-                    }
-                    double err = Geometry.CircleFitLs(points2d, out GeoPoint2D c2d, out radius);
-                    axisPoint = pln.ToGlobal(c2d);
-                    double maxerr = 0.0;
-                    for (int i = 0; i < points.Length; i++)
-                    {
-                        double d = Geometry.DistPL(points[i], axisPoint, axisDir);
-                        if (Math.Abs(d - radius) > maxerr) maxerr = Math.Abs(d - radius);
-                    }
-                    return maxerr;
-                }
-            }
-            */
-        }
-
-#if DEBUG
-        public
-#else
-        private
-#endif
-        bool ReconstructSurfaces(double precision)
-        {   // STL: Dreiecke in Flächen verwandeln ...
-            double maxbend = 10.0 / 180 * Math.PI; // two connected faces which are inclined by less than 10° are checked to contain to the same surface
-            RecalcVertices();
-            foreach (Face fc in Faces)
-            {
-                if (fc.OutlineEdges.Length > 4 || !(fc.Surface is PlaneSurface)) return false;
-            }
-            //Shell sh = this.Clone() as Shell;
-            //ModOp m = ModOp.Rotate(GeoVector.XAxis, SweepAngle.Deg(30)) * ModOp.Rotate(GeoVector.ZAxis, SweepAngle.Deg(15)); // schief machen zum Debuggen
-            //sh.Modify(m);
-            //sh.RecalcVertices();
-            Set<Face> allFaces = new Set<Face>(Faces);
-            List<Set<Face>> connected = new List<Set<Face>>();
-            int clrdbg = 1;
-            Random rnd = new Random();
-
-            while (allFaces.Count > 0)
-            {
-                Face fc = allFaces.GetAny();
-                allFaces.Remove(fc);
-                Set<Face> c = CollectFaces(fc, allFaces, maxbend);
-                connected.Add(c);
-
-                Color clr = Color.FromArgb((int)(rnd.NextDouble() * 255), (int)(rnd.NextDouble() * 255), (int)(rnd.NextDouble() * 255));
-                clrdbg += 1;
-                ColorDef cd = new ColorDef(clr.ToString(), clr);
-                foreach (Face fcc in c)
-                {
-                    fcc.ColorDef = cd;
-                }
-            }
-            List<Face> created = new List<Face>();
-            foreach (Set<Face> faces in connected)
-            {
-                List<Face> fccon = CombineCommonSurfaceFaces(faces, null, this.GetExtent(0.0), new Set<Type>(), precision);
-                created.AddRange(fccon);
-            }
-#if DEBUG
-            GeoObjectList dbgCreated = new GeoObjectList();
-            foreach (Face fc in created)
-            {
-                dbgCreated.Add(fc.Clone());
-            }
-#endif
-
-            return false;
-
-            //Unreachable code
-            /*
-            Set<Face> usedFaces = new Set<Face>();
-            List<Face> createdFaces = new List<Face>();
-            Dictionary<Edge, Edge> newEdges = new Dictionary<Edge, Edge>();
-            foreach (Edge edg in Edges)
-            {
-                if (usedFaces.Contains(edg.PrimaryFace) || usedFaces.Contains(edg.SecondaryFace)) continue;
-                GeoVector n1 = (edg.PrimaryFace.Surface as PlaneSurface).Normal;
-                GeoVector n2 = (edg.SecondaryFace.Surface as PlaneSurface).Normal;
-                SweepAngle sw = new SweepAngle(n1, n2);
-                if (Math.Abs(sw.Radian) < maxbend)
-                {
-                    if (Math.Abs(sw.Radian) < 1e-7)
-                    {
-                        // the two faces are in a common plane
-                        Face fc = CollectPlanarFaces(edg, usedFaces, newEdges);
-                        if (fc != null) createdFaces.Add(fc);
-                    }
-                }
-            }
-            return false;
-            */
-        }
-
-        private class VectorInOctTree : IOctTreeInsertable
-        {
-            public GeoPoint v;
-            public object o;
-            public VectorInOctTree(GeoPoint p, object o)
-            {
-                this.v = p;
-                this.o = o;
-            }
-            public VectorInOctTree(GeoVector v, object o)
-            {
-                this.v = GeoPoint.Origin + v.Normalized;
-                this.o = o;
-            }
-
-            BoundingCube IOctTreeInsertable.GetExtent(double precision)
-            {
-                return new BoundingCube(v, precision);
-            }
-
-            bool IOctTreeInsertable.HitTest(ref BoundingCube cube, double precision)
-            {
-                return cube.Contains(v);
-            }
-
-            bool IOctTreeInsertable.HitTest(Projection projection, BoundingRect rect, bool onlyInside)
-            {
-                throw new NotImplementedException();
-            }
-
-            bool IOctTreeInsertable.HitTest(Projection.PickArea area, bool onlyInside)
-            {
-                throw new NotImplementedException();
-            }
-
-            double IOctTreeInsertable.Position(GeoPoint fromHere, GeoVector direction, double precision)
-            {
-                throw new NotImplementedException();
-            }
-        }
-        private class PointInQuadTree : IQuadTreeInsertable
-        {
-            GeoPoint2D p;
-            Face fc;
-            public PointInQuadTree(GeoPoint2D p, Face fc)
-            {
-                this.p = p;
-                this.fc = fc;
-            }
-
-            object IQuadTreeInsertable.ReferencedObject => fc;
-
-            BoundingRect IQuadTreeInsertable.GetExtent()
-            {
-                return new BoundingRect(p);
-            }
-
-            bool IQuadTreeInsertable.HitTest(ref BoundingRect rect, bool includeControlPoints)
-            {
-                return rect.Contains(p);
-            }
-        }
-        /// <summary>
-        /// This method is called with a Shell consisting of triangle only. As imported from a STL file or similar.
-        /// </summary>
-        /// <param name="faces"></param>
-        /// <param name="subsetForTest"></param>
-        /// <param name="extent"></param>
-        /// <param name="dontCheck"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        private List<Face> CombineCommonSurfaceFaces(Set<Face> faces, Set<Face> subsetForTest, BoundingCube extent, Set<Type> dontCheck, double precision)
-        {
-            if (dontCheck == null) dontCheck = new Set<Type>(); // empty set
-            if (subsetForTest == null) subsetForTest = faces; // use all faces for the test
-#if DEBUG
-            // faces is connected via edges and verteces with the whole shell, which might be huge (stl import). To show faces in the DebuggerContainer
-            // we individually clone them to get rid of these connections
-            GeoObjectList dbgfaces = new GeoObjectList();
-            HashSet<Vertex> dbgvtx = new HashSet<Vertex>();
-            HashSet<Edge> dbgedg = new HashSet<Edge>();
-            BoundingCube dbgext = BoundingCube.EmptyBoundingCube;
-            foreach (Face fc in subsetForTest)
-            {
-                dbgfaces.Add(fc.Clone());
-                foreach (Vertex vertex in fc.Vertices)
-                {
-                    dbgvtx.Add(vertex);
-                    dbgext.MinMax(vertex.Position);
-                }
-                foreach (Edge edg in fc.Edges)
-                {
-                    dbgedg.Add(edg);
-                }
-            }
-            //EdgeCloudToPlanes ep = new EdgeCloudToPlanes(dbgedg, dbgext);
-            //foreach (HashSet<Edge> item in ep.GetBestPlanes())
-            //{
-            //    List<Edge> dbglvtx = new List<Edge>(item);
-            //}
-            //VertexCloudToPlanes vp = new VertexCloudToPlanes(dbgvtx, dbgext);
-            //foreach (HashSet<Vertex> item in vp.GetBestPlanes())
-            //{
-            //    List<Vertex> dbglvtx = new List<Vertex>(item);
-            //}
-#endif
-            // "faces" contains planar triangles with almost tangential connections. There may be one or more common standard surfaces for these triangles.
-            // If there are more surfaces, this algoritm first tries to elemenate the easy ones and recursively calls this method to proceed with the more difficult ones.
-            // We test for PlanarSurface, CylindricalSurface, ConicalSurface, SphereicalSurface and ToriodalSurface
-            Dictionary<Edge, Edge> newEdges = new Dictionary<Edge, Edge>();
-            List<Face> res = new List<Face>();
-            OctTree<VectorInOctTree> normals = new OctTree<VectorInOctTree>(new BoundingCube(new GeoPoint(1e-5, 1e-5, 1e-5), 1.1), 1e-6); // octtree around the unit cube, 
-                                                                                                                                          // to collect the normals of all faces. This help to classify the faces
-                                                                                                                                          // a little bit excentric to collect vetors close to the unit (axis, e.g.: (0,0,1)) in a single OctTree box.
-            List<GeoPoint> ndirs = new List<GeoPoint>(); // all normals (on the unit sphere) to check, whether there is a cylinder or cone
-            BoundingCube next = BoundingCube.EmptyBoundingCube;
-            foreach (Face fc in subsetForTest)
-            {
-                GeoPoint pus = GeoPoint.Origin + (fc.Surface as PlaneSurface).Normal.Normalized; // normal as a point on the unit sphere
-                normals.AddObject(new VectorInOctTree(pus, fc));
-                ndirs.Add(pus);
-                next.MinMax(pus);
-            }
-
-            Plane cylConeTest = Plane.FromPoints(ndirs.ToArray(), out double maxNDist, out bool isNLinear);
-            // if faces contains only a cylinder or cone and not multiple surfaces, the normals build a circle or arc on this plane
-            if (!isNLinear && next.Size > 0.1 && maxNDist < 1e-3)
-            {
-                HashSet<Vertex> usedVertices = new HashSet<Vertex>();
-                List<GeoPoint> allPoints = new List<GeoPoint>();
-                foreach (Face fc in subsetForTest)
-                {
-                    GeoPoint pus = GeoPoint.Origin + (fc.Surface as PlaneSurface).Normal.Normalized; // normal as a point on the unit sphere
-                    normals.AddObject(new VectorInOctTree(pus, fc));
-                    ndirs.Add(pus);
-                    next.MinMax(pus);
-                    for (int i = 0; i < fc.Vertices.Length; i++)
-                    {
-                        if (!usedVertices.Add(fc.Vertices[i])) allPoints.Add(fc.Vertices[i].Position);
-                    }
-                }
-
-                // it is a good guess that we might have a cylinder or cone (or some extruded curve or some conical extruded curve)
-                if (cylConeTest.Distance(GeoPoint.Origin) < 1e-3)
-                {
-                    // this could ba a cylinder
-                    GeoPoint2D[] cyldirs = new GeoPoint2D[ndirs.Count];
-                    for (int i = 0; i < ndirs.Count; i++)
-                    {
-                        cyldirs[i] = cylConeTest.Project(ndirs[i]);
-                    }
-                    Set<Vertex> vtcs = new Set<Vertex>();
-                    foreach (Face fc in subsetForTest)
-                    {
-                        vtcs.AddMany(fc.Vertices);
-                    }
-                    List<GeoPoint2D> cylPoints = new List<GeoPoint2D>();
-                    foreach (Vertex vtx in vtcs)
-                    {
-                        cylPoints.Add(cylConeTest.Project(vtx.Position));
-                    }
-                    double prec = Geometry.CircleFitLs(cylPoints.ToArray(), out GeoPoint2D cnt2d, out double r);
-                    double maxError = GaussNewtonMinimizer.CylinderFit(new ListToIArray<GeoPoint>(allPoints), cylConeTest.ToGlobal(cnt2d), cylConeTest.Normal, r, precision * 100, out CylindricalSurface gncs);
-                    maxError = GaussNewtonMinimizer.QuadricFit(new ListToIArray<GeoPoint>(allPoints));
-                    if (prec < extent.Size * 1e-3)
-                    {
-                        prec = Geometry.LineFit(cylPoints.ToArray(), out GeoPoint2D mloc, out GeoVector2D mdir); // this line is the main direction of the cylinder points
-                                                                                                                 // if prec is in the size of r, we have a full cylinder, if it is less than a half circle, all faces are on one side
-                        GeoPoint center = cylConeTest.ToGlobal(cnt2d);
-                        CylindricalSurface cs = new CylindricalSurface(center, r * cylConeTest.DirectionX, r * cylConeTest.DirectionY, cylConeTest.Normal);
-                        // split the faces into two parts to make sure, there will be no seam
-                        Set<Face> part1 = new Set<Face>();
-                        Set<Face> part2 = new Set<Face>();
-                        Set<Face> subsetPart1 = new Set<Face>();
-                        Set<Face> subsetPart2 = new Set<Face>();
-                        foreach (Face fc in faces) // use all faces and split them in two parts: left and right of a plane going through the cylinder axis
-                        {
-                            bool onLeftSide = true;
-                            foreach (Vertex vtx in fc.Vertices)
-                            {
-                                onLeftSide &= Geometry.OnLeftSide(cylConeTest.Project(vtx.Position), cnt2d, mdir);
-                            }
-                            if (onLeftSide) part1.Add(fc);
-                            else part2.Add(fc);
-                        }
-                        if (subsetForTest != faces)
-                        {
-                            subsetPart1 = part1.Intersection(subsetForTest);
-                            subsetPart2 = part2.Intersection(subsetForTest);
-                        }
-                        else
-                        {
-                            subsetPart1 = part1;
-                            subsetPart2 = part2;
-                        }
-                        while (!subsetPart1.IsEmpty())
-                        {
-                            Face created = CreateFaceOnCommonSurface(cs.Clone(), subsetPart1.GetAny(), part1, newEdges, out Set<Face> usedFaces, this.GetExtent(0.0).Size * 1e-6);
-                            if (created != null)
-                            {
-                                res.Add(created);
-                                part1.RemoveMany(usedFaces);
-                                subsetPart1.RemoveMany(usedFaces);
-                                faces.RemoveMany(usedFaces);
-                            }
-                            else continue;
-                        }
-                        while (!subsetPart2.IsEmpty())
-                        {
-                            Face created = CreateFaceOnCommonSurface(cs.Clone(), subsetPart2.GetAny(), part2, newEdges, out Set<Face> usedFaces, this.GetExtent(0.0).Size * 1e-6);
-                            if (created != null)
-                            {
-                                res.Add(created);
-                                part2.RemoveMany(usedFaces);
-                                subsetPart2.RemoveMany(usedFaces);
-                                faces.RemoveMany(usedFaces);
-                            }
-                            else continue;
-                        }
-                        return res;
-                    }
-                }
-            }
-            // now we will test for planes conatined in faces. there might be multiple planar faces, which then will be removed from the set
-            // and with the remaining objects we well reiterate this process
-            if (!dontCheck.Contains(typeof(PlaneSurface)))
-            {
-                Set<Face> copyOfFaces;
-                if (subsetForTest != faces)
-                {
-                    copyOfFaces = new Set<Face>(subsetForTest);
-                }
-                else
-                {
-                    copyOfFaces = new Set<Face>(faces);
-                }
-                while (!copyOfFaces.IsEmpty())
-                {
-                    Face startWith = copyOfFaces.GetAny();
-                    Set<Face> c = CollectFaces(startWith, copyOfFaces, 0.01 / 180 * Math.PI); // hardcoded 0.01° precision for planar surfaces?
-                    if (c.Count > 3 || (subsetForTest != faces && c.Count > 1)) // more than two triangles: cylindrical and conical faces often consist of pairs of coplanar triangles
-                    {
-                        Set<Vertex> vtcs = new Set<Vertex>();
-                        foreach (Face fc in c)
-                        {
-                            vtcs.AddMany(fc.Vertices);
-                        }
-                        List<GeoPoint> pnts = new List<GeoPoint>(vtcs.Count);
-                        foreach (Vertex vtx in vtcs)
-                        {
-                            pnts.Add(vtx.Position);
-                        }
-                        Plane pln = Plane.FromPoints(pnts.ToArray(), out double maxDist, out bool isLinear);
-                        BoundingCube pntsExt = new BoundingCube(pnts.ToArray()); // as a meassure for precision
-                        bool ok;
-                        if (pnts.Count < 6)
-                        {
-                            // only two or three triangles
-                            ok = maxDist < pntsExt.Size * 1e-6; // must be more precise, because only a few trianges, which could also come from a smooth approximation of some other surface
-                        }
-                        else
-                        {   // more triangles connected
-                            ok = maxDist < pntsExt.Size * 1e-5;
-                        }
-                        if (!isLinear && ok)
-                        {
-                            PlaneSurface ps = new PlaneSurface(pln);
-                            Face created = CreateFaceOnCommonSurface(ps, startWith, faces, newEdges, out Set<Face> usedFaces, this.GetExtent(0.0).Size * 1e-6);
-                            faces.RemoveMany(usedFaces);
-                            res.Add(created);
-                        }
-                    }
-                }
-#if DEBUG
-                GeoObjectList dbgres = new GeoObjectList();
-                for (int i = 0; i < res.Count; i++)
-                {
-                    dbgres.Add(res[i].Clone());
-                }
-#endif
-                if (res.Count > 0)
-                {
-                    // we have used some triangles from "faces" to build planar faces. Now we repeat the whole process
-                    // with the remaining unused faces.
-                    dontCheck.Add(typeof(PlaneSurface)); // dont check for planes any more
-                    while (faces.Count > 0)
-                    {
-                        Set<Face> facesSubSet = CollectFaces(faces.GetAny(), faces, 10.0 / 180 * Math.PI);
-                        res.AddRange(CombineCommonSurfaceFaces(facesSubSet, null, extent, dontCheck, precision));
-                    }
-                    return res;
-                }
-            }
-
-            // Torus/sphere test
-            if (subsetForTest.Count > 4)
-            {   // the inner parts of sphere/torus stl triangulation usually include the longitude/latitude curves.
-                // This is not the case at the border and of course all triangles could be at the border
-                // Here we try to find longitude/latitude curves. 
-
-                // First filter all edges at close to 90° triangles
-                Set<Edge> rectangularEdges = new Set<Edge>();
-                foreach (Face fc in subsetForTest)
-                {
-                    double minDiff90 = double.MaxValue;
-                    int besti = -1;
-                    for (int i = 0; i < fc.OutlineEdges.Length; i++)
-                    {
-                        int j = (i + 1) % fc.OutlineEdges.Length; // which is of course 3
-                        GeoVector endDir, startDir; // where the edges meet
-                        if (fc.OutlineEdges[i].Forward(fc)) endDir = fc.OutlineEdges[i].Curve3D.EndDirection;
-                        else endDir = -fc.OutlineEdges[i].Curve3D.StartDirection;
-                        if (fc.OutlineEdges[j].Forward(fc)) startDir = fc.OutlineEdges[j].Curve3D.StartDirection;
-                        else startDir = -fc.OutlineEdges[j].Curve3D.EndDirection;
-                        Angle a = new Angle(endDir, startDir);
-                        double diff90 = Math.Abs(a.Radian - Math.PI / 2.0);
-                        if (diff90 < 0.3 && diff90 < minDiff90) // ca. 60° .. 120°, experimental
-                        {
-                            minDiff90 = diff90;
-                            besti = i;
-                        }
-                    }
-                    if (besti >= 0)
-                    {
-                        rectangularEdges.Add(fc.OutlineEdges[besti]);
-                        rectangularEdges.Add(fc.OutlineEdges[(besti + 1) % fc.OutlineEdges.Length]);
-                    }
-                }
-                // then try to connect them to almost straight curves
-                List<List<Vertex>> orthoCurves = new List<List<Vertex>>();
-                while (!rectangularEdges.IsEmpty())
-                {
-                    Edge startWith = rectangularEdges.GetAndRemoveAny();
-                    List<Vertex> orthoCurve = CollectConnectedEdges(startWith, rectangularEdges, Math.PI / 4.0);
-                    if (orthoCurve.Count >= 3) orthoCurves.Add(orthoCurve);
-                }
-                // these cures are now longitude or latitude curves
-                // longitudes should have about the same radius, latitudes about the same axis
-                // if there are multiple surfaces like torus and spheres, it is difficult to tell them apart, even when we can tell to which vertices each curve belongs:
-                // toruses and spheres may be connected
-#if DEBUG
-                GeoObjectList dbgOrthoCurves = new GeoObjectList();
-                for (int i = 0; i < orthoCurves.Count; i++)
-                {
-                    List<GeoPoint> pnts = new List<GeoPoint>();
-                    for (int j = 0; j < orthoCurves[i].Count; j++)
-                    {
-                        pnts.Add(orthoCurves[i][j].Position);
-                    }
-                    Polyline poln = Polyline.Construct();
-                    poln.SetPoints(pnts.ToArray(), false);
-                    dbgOrthoCurves.Add(poln);
-                }
-#endif
-                // now we try to find circles (circular arcs) in the orthoCurves:
-                // if the (reconstructed) model consists of planar and cylindrical faces and rounded edges (e.g. a cuboid with a round hole and all edges rounded)
-                // the we typically have long orthoCurves combining circular parts and linear parts.
-                List<Tripel<double, GeoPoint, GeoVector>> circles = new List<Tripel<double, GeoPoint, GeoVector>>();
-                List<Vertex[]> circleVertices = new List<Vertex[]>();
-                for (int i = 0; i < orthoCurves.Count; i++)
-                {
-                    for (int j = 0; j < orthoCurves[i].Count - 3; j++)
-                    {
-                        List<GeoPoint> pnts = new List<GeoPoint>(); // the next 4 points
-                        for (int k = 0; k < 4; k++)
-                        {
-                            pnts.Add(orthoCurves[i][j + k].Position);
-                        }
-                        Plane pln = Plane.FromPoints(pnts.ToArray(), out double maxDistance, out bool isLinear);
-                        if (!isLinear && maxDistance < extent.Size * 1e-5)
-                        {
-                            GeoPoint2D[] pnts2d = pln.Project(pnts.ToArray());
-                            double prec = Geometry.CircleFitLs(pnts2d, out GeoPoint2D cnt2d, out double r);
-                            while (prec < extent.Size * 1e-4 && orthoCurves[i].Count > j + pnts.Count)
-                            {
-                                pnts.Add(orthoCurves[i][j + pnts.Count].Position);
-                                pln = Plane.FromPoints(pnts.ToArray(), out maxDistance, out isLinear);
-                                if (maxDistance > extent.Size * 1e-5)
-                                {
-                                    pnts.RemoveAt(pnts.Count - 1);
-                                    break;
-                                }
-                                pnts2d = pln.Project(pnts.ToArray());
-                                prec = Geometry.CircleFitLs(pnts2d, out cnt2d, out r);
-                                if (prec > extent.Size * 1e-4)
-                                {
-                                    pnts.RemoveAt(pnts.Count - 1);
-                                    break;
-                                }
-                            }
-                            if (pnts.Count > 4)
-                            {
-                                pln = Plane.FromPoints(pnts.ToArray(), out maxDistance, out isLinear);
-                                pnts2d = pln.Project(pnts.ToArray());
-                                prec = Geometry.CircleFitLs(pnts2d, out cnt2d, out r);
-                                circles.Add(new Tripel<double, GeoPoint, GeoVector>(r, pln.ToGlobal(cnt2d), pln.Normal));
-                                Vertex[] usedvertices = new Vertex[pnts.Count];
-                                orthoCurves[i].CopyTo(j, usedvertices, 0, pnts.Count);
-                                circleVertices.Add(usedvertices);
-                                j += pnts.Count;
-                            }
-                        }
-                    }
-                }
-
-                List<List<int>> circleCluster = new List<List<int>>();
-                Set<int> usedCircles = new Set<int>();
-                while (usedCircles.Count < circleVertices.Count)
-                {
-                    int ind = -1;
-                    for (int i = 0; i < circleVertices.Count; i++)
-                    {
-                        if (!usedCircles.Contains(i))
-                        {
-                            ind = i;
-                            break;
-                        }
-                    }
-                    usedCircles.Add(ind);
-                    Set<Vertex> currentVtx = new Set<Vertex>();
-                    currentVtx = new Set<Vertex>(circleVertices[ind]);
-                    circleCluster.Add(new List<int>());
-                    circleCluster[circleCluster.Count - 1].Add(ind);
-                    for (int i = 0; i < circleVertices.Count; i++)
-                    {
-                        if (usedCircles.Contains(i)) continue;
-                        if (currentVtx.IsDisjointFrom(new Set<Vertex>(circleVertices[i]))) continue;
-                        usedCircles.Add(i);
-                        currentVtx.AddMany(circleVertices[i]);
-                        circleCluster[circleCluster.Count - 1].Add(i);
-                    }
-                }
-#if DEBUG
-                GeoObjectList dbgcircles = new GeoObjectList();
-                foreach (Tripel<double, GeoPoint, GeoVector> circle in circles)
-                {
-                    Ellipse e = Ellipse.Construct();
-                    e.SetCirclePlaneCenterRadius(new Plane(circle.Second, circle.Third), circle.Second, circle.First);
-                    // dbgcircles.Add(e);
-                }
-                Random rnd = new Random();
-                foreach (List<int> item in circleCluster)
-                {
-                    Color clr = Color.FromArgb((int)(rnd.NextDouble() * 255), (int)(rnd.NextDouble() * 255), (int)(rnd.NextDouble() * 255));
-                    ColorDef cd = new ColorDef(clr.ToString(), clr);
-                    for (int i = 0; i < item.Count; i++)
-                    {
-                        Ellipse e = Ellipse.Construct();
-                        e.SetCirclePlaneCenterRadius(new Plane(circles[item[i]].Second, circles[item[i]].Third), circles[item[i]].Second, circles[item[i]].First);
-                        e.ColorDef = cd;
-                        dbgcircles.Add(e);
-                    }
-                }
-#endif
-
-                if (circles.Count > 2)
-                {
-                    circles.Sort(delegate (Tripel<double, GeoPoint, GeoVector> c1, Tripel<double, GeoPoint, GeoVector> c2) { return c1.First.CompareTo(c2.First); });
-                    // sort by radius. Now youn dont know which kind is smaller, but longitudes should have almost the same radius, although two latitudes could also have the same radius
-                    double eps = circles[0].First * 1e-4; // some precision guess
-                    int lower = -1;
-                    int upper = -1;
-                    for (int i = 0; i < circles.Count - 1; i++)
-                    {
-                        if (circles[i + 1].First - circles[i].First < eps)
-                        {
-                            if (!Precision.SameDirection(circles[i + 1].Third, circles[i].Third, true)) // not two latitudes
-                            {
-                                if (lower == -1) lower = i;
-                                if (circles[i + 1].First - circles[lower].First < eps) upper = i + 1;
-                            }
-                        }
-                    }
-                    // between lower and (including) upper there are the longitudes, all others should be latitudes
-                    if (lower >= 0 && upper >= 0)
-                    {
-                        bool ok = true;
-                        GeoVector axisDir = GeoVector.NullVector;
-                        GeoPoint axisPoint = GeoPoint.Invalid;
-                        if (lower == 0 && upper < circles.Count - 1)
-                        {
-                            axisDir = circles[upper + 1].Third;
-                            axisPoint = circles[upper + 1].Second;
-                        }
-                        else if (lower > 0)
-                        {
-                            axisDir = circles[0].Third;
-                            axisPoint = circles[upper + 1].Second;
-                        }
-                        else ok = false;
-                        // the latitudes must have the same normals
-                        for (int i = 0; i < circles.Count - 1; i++)
-                        {
-                            if (!ok) break;
-                            if (i < lower || i > upper) ok = Precision.SameDirection(axisDir, circles[i].Third, true);
-                        }
-                        // the normals of the longitudes must be perpendicular to the normals of the latitudes
-                        for (int i = lower; i <= upper; i++)
-                        {
-                            if (!ok) break;
-                            double d = axisDir * circles[i].Third;
-                            ok = Math.Abs(d) < 1e-3;
-                        }
-                        if (ok)
-                        {
-                            axisPoint = Geometry.LinePos(axisPoint, axisDir, circles[lower].Second); // center of an arbitrary longitued projected on the axis
-                            double R = axisPoint | circles[lower].Second;
-                            ISurface surface;
-                            Plane axisPlane = new Plane(axisPoint, axisDir);
-                            if (R < eps)
-                            {
-                                surface = new SphericalSurface(axisPoint, circles[lower].First * axisPlane.DirectionX, circles[lower].First * axisPlane.DirectionY, axisDir);
-                            }
-                            else
-                            {
-                                surface = new ToroidalSurface(axisPoint, axisPlane.DirectionX, axisPlane.DirectionY, axisDir, R, circles[lower].First);
-                            }
-                            Face created = CreateFaceOnCommonSurface(surface, subsetForTest.GetAny(), faces, newEdges, out Set<Face> usedFaces, this.GetExtent(0.0).Size * 1e-4);
-                            faces.RemoveMany(usedFaces);
-                            res.Add(created);
-                            return res;
-                        }
-                    }
-                    GeoObjectList dbgc = new GeoObjectList();
-                    for (int i = 0; i < circles.Count; i++)
-                    {
-                        Ellipse e = Ellipse.Construct();
-                        e.SetCirclePlaneCenterRadius(new Plane(circles[i].Second, circles[i].Third), circles[i].Second, circles[i].First);
-                        dbgc.Add(e);
-                    }
-                }
-            }
-            if (faces.Count > 100)
-            {
-                // probably a mix of tangentially connected surfaces.
-                // try to categorize the triangles and use similar triangles as a subset
-                List<Pair<double, Face>> areas = new List<Pair<double, Face>>();
-                List<Pair<double, Face>> ratios = new List<Pair<double, Face>>();
-                foreach (Face fc in faces)
-                {
-                    GeoPoint pus = GeoPoint.Origin + (fc.Surface as PlaneSurface).Normal.Normalized;
-
-                    if (fc.Vertices.Length == 3)
-                    {
-                        double circ = 0;
-                        for (int i = 0; i < 3; i++)
-                        {
-                            int j = (i + 1) % 3;
-                            double d = fc.Vertices[i].Position | fc.Vertices[j].Position;
-                            circ += d;
-                        }
-                        double area = ((fc.Vertices[1].Position - fc.Vertices[0].Position) ^ (fc.Vertices[2].Position - fc.Vertices[0].Position)).Length / 2;
-                        areas.Add(new Pair<double, Face>(area, fc));
-                        ratios.Add(new Pair<double, Face>(area / circ, fc));
-                    }
-                    else
-                    {
-                        // should not happen
-                    }
-                }
-                areas.Sort(delegate (Pair<double, Face> p1, Pair<double, Face> p2) { return p1.First.CompareTo(p2.First); });
-                ratios.Sort(delegate (Pair<double, Face> p1, Pair<double, Face> p2) { return p1.First.CompareTo(p2.First); });
-                // search for the smalles 1% intervall of the ratios
-                int intv = ratios.Count / 100;
-                do
-                {
-                    double mindist = double.MaxValue;
-                    int besti = -1;
-                    for (int i = intv; i < ratios.Count; i++)
-                    {
-                        double d = (ratios[i].First - ratios[i - intv].First);
-                        if (d < mindist)
-                        {
-                            mindist = d;
-                            besti = i - intv;
-                        }
-                    }
-
-                    Set<Face> sameRatio = new Set<Face>();
-                    for (int i = besti; i < besti + intv; i++)
-                    {
-                        sameRatio.Add(ratios[i].Second); // clone, weil sonst der Debugger die ganze Shell mit serialisiert
-                    }
-                    Set<Face> biggestConnected = new Set<Face>();
-                    while (!sameRatio.IsEmpty())
-                    {
-                        Set<Face> c = CollectFaces(sameRatio.GetAny(), sameRatio, Math.PI);
-                        if (c.Count > biggestConnected.Count) biggestConnected = c;
-                    }
-                    if (biggestConnected.Count > 3)
-                    {
-                        List<Face> created = CombineCommonSurfaceFaces(faces, biggestConnected, extent, dontCheck, precision);
-                        res.AddRange(created);
-                        if (faces.Count > 2) res.AddRange(CombineCommonSurfaceFaces(faces, biggestConnected, extent, dontCheck, precision));
-                        return res;
-                    }
-                    intv *= 2; // search for less similar
-                } while (intv < ratios.Count / 3);
-            }
-
-            return res;
-
-        }
-
-        private List<Vertex> CollectConnectedEdges(Edge startWith, Set<Edge> toUse, double maxDerivation)
-        {
-            Vertex v1 = startWith.Vertex1;
-            Vertex v2 = startWith.Vertex2;
-            List<Vertex> res = new List<Vertex>();
-            res.Add(v2);
-            res.Add(v1);
-            foreach (Vertex v in new Vertex[] { v1, v2 })
-            {
-                Edge currentEdge = startWith;
-                Vertex currentVertex = v;
-                bool found = true;
-                while (found)
-                {
-                    found = false;
-                    Set<Edge> connected = currentVertex.ConditionalEdgesSet(delegate (Edge e) { return toUse.Contains(e); });
-                    double bestAngle = double.MaxValue;
-                    Edge bestEdge = null;
-                    foreach (Edge cn in connected)
-                    {
-                        Vertex cv = cn.OtherVertex(currentVertex);
-                        Vertex sv = currentEdge.OtherVertex(currentVertex);
-                        Angle a = new Angle(cv.Position - currentVertex.Position, sv.Position - currentVertex.Position);
-                        double adir = Math.PI - a.Radian;
-                        if (adir < maxDerivation && adir < bestAngle)
-                        {
-                            bestEdge = cn;
-                            bestAngle = adir;
-                        }
-                    }
-                    if (bestEdge != null)
-                    {
-                        toUse.Remove(bestEdge);
-                        currentEdge = bestEdge;
-                        currentVertex = bestEdge.OtherVertex(currentVertex);
-                        if (v == v1) res.Add(currentVertex);
-                        else res.Insert(0, currentVertex);
-                        found = true;
-                    }
-                }
-            }
-            return res;
-        }
-
-        private Face CreateFaceOnCommonSurface(ISurface surface, Face startWith, Set<Face> toUse, Dictionary<Edge, Edge> newEdges, out Set<Face> usedFaces, double eps)
-        {
-            // the two faces connected to the provided edge are in a plane. Find all connected faces
-            List<Edge> edges = new List<Edge>(startWith.Edges);
-            List<Edge> outline = new List<Edge>();
-            Set<Edge> toConnect = new Set<Edge>(startWith.Edges);
-            usedFaces = new Set<Face>();
-            for (int i = 0; i < edges.Count; i++)
-            {
-                Edge clone = edges[i].CloneWithVertices();
-                newEdges[edges[i]] = clone;
-                outline.Add(clone);
-            }
-            usedFaces.Add(startWith);
-            Face fc = Face.MakeFace(surface, outline.ToArray());
-
-            while (toConnect.Count > 0)
-            {
-                Edge tst = toConnect.GetAny();
-                toConnect.Remove(tst);
-                Face toConnectWith;
-                if (usedFaces.Contains(tst.PrimaryFace)) toConnectWith = tst.SecondaryFace;
-                else toConnectWith = tst.PrimaryFace;
-                if (usedFaces.Contains(toConnectWith)) continue;
-                if (!toUse.Contains(toConnectWith)) continue;
-                Set<Vertex> vpoints = new Set<Vertex>(toConnectWith.Vertices);
-                vpoints.Remove(tst.Vertex1);
-                vpoints.Remove(tst.Vertex2);
-                double maxerr = 0.0;
-                foreach (Vertex vtx in vpoints)
-                {
-                    GeoPoint2D uv = surface.PositionOf(vtx.Position);
-                    double err = vtx.Position | surface.PointAt(uv);
-                    if (err > maxerr) maxerr = err;
-                }
-
-                if (maxerr > eps) continue; // not in same surface
-                usedFaces.Add(toConnectWith);
-                Edge[] o = toConnectWith.OutlineEdges;
-                int io = Array.IndexOf<Edge>(o, tst);
-                Edge[] toInsert = new Edge[o.Length - 1];
-                for (int i = 0; i < o.Length - 1; i++)
-                {
-                    Edge oo = o[(io + i + 1) % o.Length];
-                    toInsert[i] = oo.CloneWithVertices();
-                    newEdges[oo] = toInsert[i];
-                    toConnect.Add(oo);
-                    toInsert[i].SetPrimary(fc, oo.Forward(toConnectWith));
-                    SurfaceHelper.AdjustPeriodic(surface, fc.Domain, toInsert[i].PrimaryCurve2D);
-                }
-                int ii = outline.IndexOf(newEdges[tst]); // must exist
-                outline.RemoveAt(ii);
-                outline.InsertRange(ii, toInsert);
-                fc.SetOutline(outline.ToArray());
-            }
-            // TODO:
-            // 1. in sich selbst zurückkehrende edges entfernen
-            // 2. doppelt vorhandene Edges entfernen und das innere Stück in ein Loch verwandeln
-
-            foreach (Edge edg in fc.Edges)
-            {
-                List<Edge> connecting = new List<Edge>(Vertex.ConnectingEdges(edg.Vertex1, edg.Vertex2));
-                if (connecting.Count > 1)
-                {
-                    for (int i = 0; i < connecting.Count; i++)
-                    {
-                        if (connecting[i].PrimaryFace == fc && connecting[i] != edg)
-                        {
-
-                        }
-                    }
-                }
-            }
-            return fc;
-        }
-
-        private Set<Face> CollectFaces(Face fc, Set<Face> allFaces, double maxbend)
-        {
-            Set<Face> res = new Set<Face>();
-            res.Add(fc);
-            allFaces.Remove(fc);
-            Set<Edge> toFollow = fc.AllEdgesSet;
-            while (toFollow.Count > 0)
-            {
-                Edge edg = toFollow.GetAny();
-                toFollow.Remove(edg);
-                Face toCheck;
-                if (res.Contains(edg.PrimaryFace)) toCheck = edg.SecondaryFace;
-                else toCheck = edg.PrimaryFace;
-                if (toCheck == null || !allFaces.Contains(toCheck)) continue;
-                GeoVector n1 = (edg.OtherFace(toCheck).Surface as PlaneSurface).Normal;
-                GeoVector n2 = (toCheck.Surface as PlaneSurface).Normal;
-                SweepAngle sw = new SweepAngle(n1, n2);
-                if (Math.Abs(sw.Radian) < maxbend)
-                {
-                    res.Add(toCheck);
-                    allFaces.Remove(toCheck);
-                    foreach (Edge e in toCheck.Edges)
-                    {
-                        Face otherFace = e.OtherFace(toCheck);
-                        if (otherFace != null && allFaces.Contains(otherFace)) toFollow.Add(e);
-                    }
-                }
-            }
-            return res;
-        }
-        private Face CollectPlanarFaces(Edge edg, Set<Face> usedFaces, Dictionary<Edge, Edge> newEdges)
-        {
-            // the two faces connected to the provided edge are in a plane. Find all connected faces
-            PlaneSurface ps = edg.PrimaryFace.Surface.Clone() as PlaneSurface;
-            List<Edge> edges = new List<Edge>();
-            Edge[] o1 = edg.PrimaryFace.OutlineEdges;
-            int i1 = Array.IndexOf<Edge>(o1, edg);
-            Edge[] o2 = edg.SecondaryFace.OutlineEdges;
-            int i2 = Array.IndexOf<Edge>(o2, edg);
-            List<Edge> outline = new List<Edge>();
-            Set<Edge> toConnect = new Set<Edge>();
-            for (int i = 1; i < o1.Length; i++)
-            {
-                Edge clone = o1[(i1 + i) % o1.Length].CloneWithVertices();
-                newEdges[o1[(i1 + i) % o1.Length]] = clone;
-                toConnect.Add(o1[(i1 + i) % o1.Length]);
-                outline.Add(clone);
-            }
-            for (int i = 1; i < o2.Length; i++)
-            {
-                Edge clone = o2[(i2 + i) % o2.Length].CloneWithVertices();
-                newEdges[o2[(i2 + i) % o2.Length]] = clone;
-                toConnect.Add(o2[(i2 + i) % o2.Length]);
-                outline.Add(clone);
-            }
-            usedFaces.Add(edg.PrimaryFace);
-            usedFaces.Add(edg.SecondaryFace);
-            Face fc = Face.MakeFace(ps, outline.ToArray());
-            while (toConnect.Count > 0)
-            {
-                Edge tst = toConnect.GetAny();
-                toConnect.Remove(tst);
-                Face toConnectWith;
-                if (usedFaces.Contains(tst.PrimaryFace)) toConnectWith = tst.SecondaryFace;
-                else toConnectWith = tst.PrimaryFace;
-                if (usedFaces.Contains(toConnectWith)) continue;
-                GeoVector n1 = (fc.Surface as PlaneSurface).Normal;
-                GeoVector n2 = (toConnectWith.Surface as PlaneSurface).Normal;
-                SweepAngle sw = new SweepAngle(n1, n2);
-                if (Math.Abs(sw.Radian) > 1e-7) continue; // not in same plane
-                usedFaces.Add(toConnectWith);
-                Edge[] o = toConnectWith.OutlineEdges;
-                int io = Array.IndexOf<Edge>(o, tst);
-                Edge[] toInsert = new Edge[o.Length - 1];
-                for (int i = 0; i < o.Length - 1; i++)
-                {
-                    Edge oo = o[(io + i + 1) % o.Length];
-                    toInsert[i] = oo.CloneWithVertices();
-                    newEdges[oo] = toInsert[i];
-                    toConnect.Add(oo);
-                    toInsert[i].SetPrimary(fc, oo.Forward(toConnectWith));
-                }
-                int ii = outline.IndexOf(newEdges[tst]); // must exist
-                outline.RemoveAt(ii);
-                outline.InsertRange(ii, toInsert);
-                fc.SetOutline(outline.ToArray());
-            }
-            return fc;
         }
 
         /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3DList (IPaintTo3D, ICategorizedDislayLists)"/>
+        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3DList (IPaintTo3D, ICategorizedDisplayLists)"/>
         /// </summary>
         /// <param name="paintTo3D"></param>
         /// <param name="lists"></param>
-        public override void PaintTo3DList(IPaintTo3D paintTo3D, ICategorizedDislayLists lists)
+        public override void PaintTo3DList(IPaintTo3D paintTo3D, ICategorizedDisplayLists lists)
         {   // verschiedene layer der Faces nicht berücksichtigt...
             if (Layer != null && Layer.Transparency > 0)
                 lists.Add(Layer, false, false, this); // in PaintTo3D wirds dann richtig gemacht
             else lists.Add(Layer, true, true, this); // in PaintTo3D wirds dann richtig gemacht
                                                      // paintTo3D.PaintSurfaces und paintTo3D.PaintEdges muss richtig eingestellt und zweimal aufgerufen werden
         }
-        public delegate bool PaintTo3DDelegate(Shell toPaint, IPaintTo3D paintTo3D);
-        public static PaintTo3DDelegate OnPaintTo3D;
         /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3D (IPaintTo3D)"/>
+        /// Signature of <see cref="OnPaintTo3D"/>.
         /// </summary>
-        /// <param name="paintTo3D"></param>
+        /// <param name="toPaint">the shell being painted</param>
+        /// <param name="paintTo3D">the paint interface to paint to</param>
+        /// <returns>true if the handler has painted the shell and the default painting is to be skipped, false to let
+        /// CADability paint the shell</returns>
+        public delegate bool PaintTo3DDelegate(Shell toPaint, IPaintTo3D paintTo3D);
+        /// <summary>
+        /// Static hook called at the beginning of <see cref="PaintTo3D(IPaintTo3D)"/> for every shell. Set it to replace or
+        /// extend the way shells are displayed; when the handler returns true, the default painting of the faces is skipped.
+        /// Null by default.
+        /// </summary>
+        public static PaintTo3DDelegate OnPaintTo3D;
+        /// <inheritdoc/>
         public override void PaintTo3D(IPaintTo3D paintTo3D)
         {
             if (OnPaintTo3D != null && OnPaintTo3D(this, paintTo3D)) return;
@@ -2432,9 +2042,12 @@ namespace CADability.GeoObject
                     edges[i].PaintTo3D(paintTo3D);
                 }
             }
-            for (int i = 0; i < FeatureAxis.Count; i++)
-            {
-                if (FeatureAxis[i].IsVisible) FeatureAxis[i].PaintTo3D(paintTo3D);
+            if (FeatureAxisVisible)
+            {   // only compute the axes when they are shown
+                for (int i = 0; i < FeatureAxis.Count; i++)
+                {
+                    if (FeatureAxis[i].IsVisible) FeatureAxis[i].PaintTo3D(paintTo3D);
+                }
             }
         }
         /// <summary>
@@ -2459,6 +2072,7 @@ namespace CADability.GeoObject
                 faces[i].PrepareDisplayList(precision);
             }
         }
+        /// <inheritdoc/>
         public override Style.EDefaultFor PreferredStyle
         {
             get
@@ -2466,12 +2080,7 @@ namespace CADability.GeoObject
                 return Style.EDefaultFor.Solids;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override BoundingRect GetExtent(Projection projection, ExtentPrecision extentPrecision)
         {
             BoundingRect res = BoundingRect.EmptyBoundingRect;
@@ -2481,12 +2090,7 @@ namespace CADability.GeoObject
             }
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetQuadTreeItem (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IQuadTreeInsertableZ GetQuadTreeItem(Projection projection, ExtentPrecision extentPrecision)
         {
             QuadTreeCollection res = new QuadTreeCollection(this, projection);
@@ -2525,6 +2129,7 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <inheritdoc/>
         public override IGeoObject[] OwnedItems
         {
             get
@@ -2545,10 +2150,7 @@ namespace CADability.GeoObject
                 return res.ToArray();
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Decompose ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoObjectList Decompose()
         {
             Face[] faces = this.Faces;
@@ -2568,22 +2170,13 @@ namespace CADability.GeoObject
         }
         #endregion
         #region IOctTreeInsertable members
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (double)"/>
-        /// </summary>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override BoundingCube GetExtent(double precision)
+        /// <inheritdoc/>
+        public override BoundingBox GetExtent(double precision)
         {
-            return GetBoundingCube();
+            return GetBoundingBox();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (ref BoundingCube, double)"/>
-        /// </summary>
-        /// <param name="cube"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override bool HitTest(ref BoundingCube cube, double precision)
+        /// <inheritdoc/>
+        public override bool HitTest(ref BoundingBox cube, double precision)
         {
             foreach (Face fc in Faces)
             {
@@ -2592,13 +2185,7 @@ namespace CADability.GeoObject
             // Edges braucht man doch nicht auch noch, oder?
             return false;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection, BoundingRect, bool)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="rect"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection projection, BoundingRect rect, bool onlyInside)
         {
             if (onlyInside)
@@ -2618,12 +2205,7 @@ namespace CADability.GeoObject
                 return false;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection.PickArea, bool)"/>
-        /// </summary>
-        /// <param name="area"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection.PickArea area, bool onlyInside)
         {
             if (onlyInside)
@@ -2643,13 +2225,7 @@ namespace CADability.GeoObject
                 return false;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Position (GeoPoint, GeoVector, double)"/>
-        /// </summary>
-        /// <param name="fromHere"></param>
-        /// <param name="direction"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double Position(GeoPoint fromHere, GeoVector direction, double precision)
         {
             double res = double.MaxValue;
@@ -2662,6 +2238,11 @@ namespace CADability.GeoObject
         }
         #endregion
         #region ISerializable Members
+        /// <summary>
+        /// Constructor required by deserialization
+        /// </summary>
+        /// <param name="info">SerializationInfo</param>
+        /// <param name="context">StreamingContext</param>
         protected Shell(SerializationInfo info, StreamingContext context)
             : base(info, context)
         {
@@ -2710,6 +2291,7 @@ namespace CADability.GeoObject
             if (Constructed != null) Constructed(this);
         }
         #endregion
+        /// <inheritdoc/>
         public override void GetObjectData(IJsonWriteData data)
         {
             base.GetObjectData(data);
@@ -2720,6 +2302,7 @@ namespace CADability.GeoObject
             if (parametricProperties != null) data.AddProperty("ParametricProperties", parametricProperties);
         }
 
+        /// <inheritdoc/>
         public override void SetObjectData(IJsonReadData data)
         {
             base.SetObjectData(data);
@@ -2743,6 +2326,9 @@ namespace CADability.GeoObject
         }
 #if DEBUG
 #endif
+        /// <summary>
+        /// Forwards <see cref="Face.FreeCachedMemory"/> to all faces of this shell. Currently nothing is released.
+        /// </summary>
         public void FreeCachedMemory()
         {
             for (int i = 0; i < faces.Length; i++)
@@ -2752,17 +2338,18 @@ namespace CADability.GeoObject
         }
         #region IColorDef Members
         private ColorDef colorDef;
+        /// <summary>
+        /// The color of this shell. Setting it sets the same color on all faces of the shell (the faces determine the color
+        /// of the display, also of the edges); the change is undoable and raises the change events.
+        /// </summary>
         public ColorDef ColorDef
         {
-            get
-            {
-                return colorDef;
-            }
+            get => colorDef;
             set
             {
-                using (new ChangingAttribute(this, "ColorDef", colorDef))
+                using (ChangingAttribute.Create(this, colorDef))
                 {
-                    colorDef = value;
+                    colorDef = ColorDefForOwner(value);
                     if (faces != null)
                     {
                         // alle Faces auf die selbe Farbe setzen, denn die Faces
@@ -2770,7 +2357,7 @@ namespace CADability.GeoObject
                         // haben, dann wäre die Farbe des Shells bedeutungslos
                         for (int i = 0; i < faces.Length; ++i)
                         {
-                            faces[i].ColorDef = value;
+                            faces[i].ColorDef = colorDef;
                         }
                     }
                 }
@@ -2812,7 +2399,7 @@ namespace CADability.GeoObject
         {
             get
             {
-                Set<Edge> edgeset = new Set<Edge>();
+                HashSet<Edge> edgeset = new HashSet<Edge>();
                 foreach (Face fc in faces)
                 {
                     foreach (Edge ed in fc.AllEdges)
@@ -2822,10 +2409,10 @@ namespace CADability.GeoObject
                 }
                 foreach (Face fc in faces)
                 {
-                    Set<Edge> all = new Set<Edge>(fc.AllEdges);
+                    HashSet<Edge> all = new HashSet<Edge>(fc.AllEdges);
                     if (!all.IsSubsetOf(edgeset)) return false;
                 }
-                Set<Face> faceset = new Set<Face>(faces);
+                HashSet<Face> faceset = new HashSet<Face>(faces);
                 foreach (Edge ed in edgeset)
                 {
                     if (!faceset.Contains(ed.PrimaryFace)) return false;
@@ -2842,12 +2429,12 @@ namespace CADability.GeoObject
         {
             get
             {
-                Set<Edge> edgeset = new Set<Edge>();
+                HashSet<Edge> edgeset = new HashSet<Edge>();
                 foreach (Face fc in faces)
                 {
-                    edgeset.AddMany(fc.AllEdges);
+                    edgeset.UnionWith(fc.AllEdges);
                 }
-                Set<Face> facesset = new Set<Face>(faces);
+                HashSet<Face> facesset = new HashSet<Face>(faces);
                 foreach (Edge e in edgeset)
                 {
                     if (e.SecondaryFace == null) return false;
@@ -2865,17 +2452,17 @@ namespace CADability.GeoObject
         {
             get
             {
-                Set<Edge> edgeset = new Set<Edge>();
+                HashSet<Edge> edgeset = new HashSet<Edge>();
                 foreach (Face fc in faces)
                 {
-                    edgeset.AddMany(fc.AllEdges);
+                    edgeset.UnionWith(fc.AllEdges);
                 }
-                Set<Face> facesset = new Set<Face>(faces);
-                Set<Edge> res = new Set<Edge>();
+                HashSet<Face> facesset = new HashSet<Face>(faces);
+                HashSet<Edge> res = new HashSet<Edge>();
                 foreach (Edge e in edgeset)
                 {
                     if (e.SecondaryFace == null) res.Add(e);
-                    // remove references to faces not contained in this shell. this is explicitly requested by BRepOperation
+                    // remove references to faces not contained in this shell (introduced for the BRepOperation of version 1.x)
                     if (!facesset.Contains(e.SecondaryFace))
                     {
                         e.RemoveSecondaryFace();
@@ -2890,6 +2477,13 @@ namespace CADability.GeoObject
                 return res.ToArray();
             }
         }
+        /// <summary>
+        /// The axes of the rotationally symmetric parts of this shell (cylindrical holes, bosses, fillets etc.): for each
+        /// group of connected faces on a surface of revolution an invisible <see cref="Line"/> along the axis of that surface,
+        /// a little longer than the faces. The user data "CADability.AxisOf" of each line holds the faces it was derived from (a Face[]).
+        /// The lines are computed on first access and cached; the context menu uses them to show the axes, the parametric
+        /// actions as reference objects.
+        /// </summary>
         public GeoObjectList FeatureAxis
         {
             get
@@ -2897,37 +2491,75 @@ namespace CADability.GeoObject
                 if (featureAxis == null)
                 {
                     featureAxis = new GeoObjectList();
-                    HashSet<Face> usedFaces = new HashSet<Face>();
-                    foreach (Face face in Faces)
+                    foreach (List<Face> group in GroupFacesByAxis())
                     {
-                        if (usedFaces.Contains(face)) continue; // already used
-                        // more general implementation needed
-                        HashSet<Face> other = face.GetPeriodicalConnected();
-                        if (other.Any())
-                        {
-                            Line ax = face.GetAxisOfRevolution();
-                            if (ax != null) featureAxis.Add(ax);
-                            usedFaces.UnionWith(other);
-                        }
+                        Line ax = Face.CreateFeatureAxis(group);
+                        if (ax != null) featureAxis.Add(ax);
                     }
                 }
                 return featureAxis;
             }
         }
+        /// <summary>
+        /// Groups the faces with a surface of revolution: faces in a group have the same axis and their axial extents overlap
+        /// (or touch), so that the union of the extents is a single interval on that axis.
+        /// </summary>
+        private List<List<Face>> GroupFacesByAxis()
+        {
+            List<(Axis axis, double tmin, double tmax, List<Face> faces)> groups = new List<(Axis, double, double, List<Face>)>();
+            foreach (Face face in Faces)
+            {
+                Line l = face.GetAxisOfRevolution();
+                if (l == null) continue;
+                // the axis is located at the start of the line and directed along the line, so the extent is [0, length]
+                groups.Add((new Axis(l.StartPoint, l.StartDirection.Normalized), 0.0, l.Length, new List<Face> { face }));
+            }
+            // merge groups until no more groups can be merged: a merged group may overlap with a group which it didn't overlap before
+            bool merged = true;
+            while (merged)
+            {
+                merged = false;
+                for (int i = 0; i < groups.Count && !merged; i++)
+                {
+                    for (int j = i + 1; j < groups.Count; j++)
+                    {
+                        if (!Precision.SameAxis(groups[i].axis, groups[j].axis)) continue;
+                        GeoVector dir = groups[i].axis.Direction;
+                        GeoPoint loc = groups[i].axis.Location;
+                        double t1 = (groups[j].axis.Location + groups[j].tmin * groups[j].axis.Direction - loc) * dir;
+                        double t2 = (groups[j].axis.Location + groups[j].tmax * groups[j].axis.Direction - loc) * dir;
+                        double jmin = Math.Min(t1, t2), jmax = Math.Max(t1, t2);
+                        if (jmin > groups[i].tmax + Precision.eps || jmax < groups[i].tmin - Precision.eps) continue; // disjoint extents on the same axis
+                        List<Face> faces = groups[i].faces;
+                        faces.AddRange(groups[j].faces);
+                        groups[i] = (groups[i].axis, Math.Min(groups[i].tmin, jmin), Math.Max(groups[i].tmax, jmax), faces);
+                        groups.RemoveAt(j);
+                        merged = true;
+                        break;
+                    }
+                }
+            }
+            return groups.Select(g => g.faces).ToList();
+        }
+        /// <summary>
+        /// Returns true if this shell has open edges (edges with only one face) other than poles. A pole, like the apex of a
+        /// cone, is an edge of zero length that starts and ends at the same vertex; it is open by nature and does not make the
+        /// shell open. Use this rather than <see cref="OpenEdges"/> to decide whether a shell can be made a solid.
+        /// </summary>
+        /// <returns>true if the shell is open</returns>
         public bool HasOpenEdgesExceptPoles()
         {
             Edge[] open = OpenEdges;
-            bool ok = true;
             for (int i = 0; i < open.Length; i++)
             {
-                if (open[i].Vertex1 != open[i].Vertex2)
-                {
-                    ok = false;
-                    break;
+                if (!IsPole(open[i])) return true;
                 }
+            return false;
             }
-            return !ok;
-        }
+        /// <summary>
+        /// The open edges of this shell (see <see cref="OpenEdges"/>) without the poles, i.e. without the edges of zero length
+        /// that start and end at the same vertex (like the apex of a cone). Empty for a closed shell.
+        /// </summary>
         public Edge[] OpenEdgesExceptPoles
         {
             get
@@ -2935,7 +2567,7 @@ namespace CADability.GeoObject
                 List<Edge> open = new List<Edge>(OpenEdges);
                 for (int i = open.Count - 1; i >= 0; --i)
                 {
-                    if (open[i].Vertex1 == open[i].Vertex2)
+                    if (IsPole(open[i]))
                     {
                         open.RemoveAt(i);
                     }
@@ -2943,6 +2575,24 @@ namespace CADability.GeoObject
                 return open.ToArray();
             }
         }
+        /// <summary>
+        /// A pole, like the apex of a cone, is an edge that collapses to a single point: it starts and ends at the same
+        /// vertex and has no length. A closed curve, like the circle that bounds a single disc, also starts and ends at the
+        /// same vertex, but if it is open, the shell is open.
+        /// </summary>
+        private static bool IsPole(Edge edge)
+        {
+            return edge.Vertex1 == edge.Vertex2 && (edge.Curve3D == null || edge.Curve3D.Length < Precision.eps);
+        }
+        /// <summary>
+        /// Removes a feature, e.g. a hole or a boss, from this shell: the faces in <paramref name="facesToRemove"/> are removed
+        /// and the gaps they leave in the remaining faces are closed. Currently this only works when each loop of edges that
+        /// connects the feature with the rest of the shell is a hole in a single remaining face: that hole is removed (see
+        /// <see cref="Face.RemoveHole(int)"/>) and the face covers the area again. In all other cases the shell is left
+        /// unchanged. The change is undoable.
+        /// </summary>
+        /// <param name="facesToRemove">the faces of the feature</param>
+        /// <returns>currently always false, also when the feature has been removed</returns>
         public bool RemoveFeature(List<Face> facesToRemove)
         {
             HashSet<Face> shellFaces = new HashSet<Face>(faces);
@@ -3124,15 +2774,13 @@ namespace CADability.GeoObject
             }
             return OpenEdges.Length == 0;
         }
-        public bool AddFaces(IEnumerable<Face> faces)
-        {
-            return false;
-        }
         /// <summary>
         /// Takes a (closed) loop of edges of this shell as parameter <paramref name="sortedEdges"/> and tries to create a shell, which connects the edges.
         /// It heals the hole, described by <paramref name="sortedEdges"/>. The edges are sorted so that following the edges they go clockwise around the hole to fix.
         /// </summary>
         /// <param name="sortedEdges">Edges, which only have the <see cref="Edge.PrimaryFace"/> set (the <see cref="Edge.SecondaryFace"/> must be null)</param>
+        /// <param name="addToShell">true: the new faces are connected to this shell, the edges in <paramref name="sortedEdges"/> get the new face as their secondary face;
+        /// false: the new faces get their own edges and this shell remains unchanged</param>
         /// <returns></returns>
         public HashSet<Face> CloseEdgeLoop(List<Edge> sortedEdges, bool addToShell)
         {
@@ -3147,8 +2795,9 @@ namespace CADability.GeoObject
             }
             if (sortedEdges.Count == 2 && sortedEdges[0].Curve3D == null && sortedEdges[1].Curve3D == null)
             {
-                // this is a pole: connect the two edges
-                sortedEdges[1].PrimaryFace.ReplaceEdge(sortedEdges[1], sortedEdges[0]);
+                // two poles in the same point: connect the two edges, if they are the pole of the same surface. The poles of
+                // two bodies which touch there (two cones apex to apex) stay as they are, there is no hole to close
+                if (SamePole(sortedEdges[0], sortedEdges[1])) sortedEdges[1].PrimaryFace.ReplaceEdge(sortedEdges[1], sortedEdges[0]);
                 return null;
             }
             if (sortedEdges.Count == 2 && sortedEdges[0].Curve3D != null && sortedEdges[1].Curve3D != null)
@@ -3183,6 +2832,10 @@ namespace CADability.GeoObject
             if (surface != null)
             {
                 // there is a common surface to all open edges
+                // A new face on this surface (with the same orientation) can only fill a hole between the faces of the edges.
+                // If the loop is the outline of these faces (e.g. a single open face, declared as a closed shell), the new face
+                // would cover them with the wrong orientation, and the result would be no solid. Leave such a loop open.
+                if (IsOutlineOnSurface(sortedEdges, surface)) return null;
                 sortedEdges.Reverse();
                 Face newFace = Face.Construct();
                 newFace.Surface = surface.Clone();
@@ -3228,7 +2881,7 @@ namespace CADability.GeoObject
             else
             {
                 GeoPoint cnt = new GeoPoint(pointsForGaussNewton.ToArray());
-                BoundingCube ext = new BoundingCube(pointsForGaussNewton.ToArray());
+                BoundingBox ext = new BoundingBox(pointsForGaussNewton.ToArray());
                 double bestPrecision = double.MaxValue;
                 double error = GaussNewtonMinimizer.CylinderFit(new ListToIArray<GeoPoint>(pointsForGaussNewton), cnt, GeoVector.XAxis, ext.Size, Precision.eps, out CylindricalSurface cyx);
                 if (error < Precision.eps && error < bestPrecision)
@@ -3341,6 +2994,44 @@ namespace CADability.GeoObject
             // if nothing works: "ear clipping" and adding ruled surfaces
             return null;
         }
+        /// <summary>
+        /// Checks the orientation of the closed loop <paramref name="sortedEdges"/> on <paramref name="surface"/>, the common surface
+        /// of the faces of the edges: returns true, if the loop runs counterclockwise in the parameter space of the surface, as the
+        /// edges run on their faces, i.e. the faces are inside the loop and the loop is their outline, not a hole between them.
+        /// Returns false, if the loop is clockwise or its orientation cannot be determined, because the 2d curves do not form a
+        /// closed loop (e.g. across the seam of a periodic surface).
+        /// </summary>
+        private static bool IsOutlineOnSurface(List<Edge> sortedEdges, ISurface surface)
+        {
+            ICurve2D[] loop = new ICurve2D[sortedEdges.Count];
+            BoundingRect extent = BoundingRect.EmptyBoundingRect;
+            for (int i = 0; i < sortedEdges.Count; i++)
+            {
+                Edge edge = sortedEdges[i];
+                ICurve2D c2d;
+                if (edge.PrimaryFace.Surface == surface) c2d = edge.Curve2D(edge.PrimaryFace);
+                else
+                {
+                    if (edge.Curve3D == null) return false; // a pole edge has no curve to project
+                    c2d = surface.GetProjectedCurve(edge.Curve3D, 0.0);
+                    if (c2d != null && !edge.Forward(edge.PrimaryFace)) c2d.Reverse();
+            }
+                if (c2d == null) return false;
+                loop[i] = c2d;
+                extent.MinMax(c2d.GetExtent());
+        }
+            double gap = extent.Size * 1e-6;
+            for (int i = 0; i < loop.Length; i++)
+            {
+                if ((loop[i].EndPoint | loop[(i + 1) % loop.Length].StartPoint) > gap) return false;
+            }
+            return Border.SignedArea(loop) > 0.0;
+        }
+        /// <summary>
+        /// Reverses the orientation of all faces of this shell (see <see cref="Face.ReverseOrientation"/>), so that the surface
+        /// normals point to the other side: an outward oriented shell becomes inward oriented, as needed for a cavity. Not
+        /// undoable, no change events are raised.
+        /// </summary>
         public void ReverseOrientation()
         {
             foreach (Face fc in faces)
@@ -3348,6 +3039,14 @@ namespace CADability.GeoObject
                 fc.ReverseOrientation();
             }
         }
+        /// <summary>
+        /// Makes sure the faces of this shell are oriented outward, i.e. the surface normals point away from the enclosed
+        /// volume, as required for the shell of a solid. A face is looked for whose normal certainly points outward (a ray
+        /// along the normal from an inner point of the face does not hit the shell again, or a ray from outside hits it
+        /// first); if none is found, all faces are assumed to be inverted. The orientation of that face is then propagated
+        /// to all other faces across their common edges, so that the shell is also consistently oriented afterwards. The shell
+        /// should be closed, for an open shell the result is ambiguous. Not undoable.
+        /// </summary>
         public void AssertOutwardOrientation()
         {
 #if DEBUG
@@ -3366,10 +3065,11 @@ namespace CADability.GeoObject
             }
 #endif
             Vertex[] vertices = Vertices; // damit sie bestimmt werden und die Orientierung stimmt
-            foreach (Face fc in faces)
-            {
-                fc.MakeTopologicalOrientation();
-            }
+                                          // MakeTopologicalOrientation is very old code. It destroys ProjectedCurves and should neither be necessary nor be called here!
+                                          //foreach (Face fc in faces)
+                                          //{
+                                          //    fc.MakeTopologicalOrientation();
+                                          //}
             Face correctOriented = null;
             foreach (Edge e in Edges)
             {
@@ -3430,7 +3130,7 @@ namespace CADability.GeoObject
             }
             if (correctOriented == null)
             {
-                BoundingCube ext = GetExtent(0.0);
+                BoundingBox ext = GetExtent(0.0);
                 ext.Expand(ext.Size * 0.1);
                 GeoPoint[] extpnts = ext.Points;
                 GeoPoint cnt = ext.GetCenter();
@@ -3481,27 +3181,48 @@ namespace CADability.GeoObject
                 }
             }
             if (correctOriented == null)
-            {   // Alle falschrum
+            {   // No ray decided it: e.g. a flat ring, which the rays from the corners of its extent pass by, and whose faces
+                // all see another face along their normals. Assuming that all faces point inward was a guess, which turned a
+                // ring rotated by 359° inside out. Orient the faces like the first one, the sign of the volume then tells.
+                OrientLike(faces[0]);
                 correctOriented = faces[0];
-                correctOriented.MakeInverseOrientation();
+                if (Volume(GetExtent(0.0).Size * 1e-2) < 0.0) correctOriented.MakeInverseOrientation();
             }
-            if (correctOriented != null)
-            {
-                Set<Face> correctFaces = new Set<Face>();
-                correctFaces.Add(correctOriented);
-                SortedDictionary<Edge, Face> toOrient = new SortedDictionary<Edge, Face>(new EdgeLengthComparer());
-                foreach (Edge e in correctOriented.AllEdges)
-                {
-                    if (!e.IsPeriodicEdge && !e.IsSingular())
-                    {
-                        toOrient[e] = e.OtherFace(correctOriented);
-                        //OrientFace(correctFaces, e.OtherFace(correctOriented), e);
-                    }
-                }
-                while (toOrient.Count > 0) OrientFaces(correctFaces, toOrient);
-            }
+            if (correctOriented != null) OrientLike(correctOriented);
             foreach (Face fc in faces) fc.OrientedOutward = true; // die sind jetzt alle richtig, egal was vorher drinstand
 
+        }
+
+        /// <summary>
+        /// Orients all faces consistently with <paramref name="reference"/>, which keeps its orientation. For an open
+        /// shell (e.g. a surface to split a solid with), where "outward" has no meaning: the orientation the faces
+        /// were made with is kept instead of being guessed by <see cref="AssertOutwardOrientation"/>.
+        /// </summary>
+        /// <param name="reference">a face of this shell</param>
+        public void OrientConsistently(Face reference)
+        {
+            Vertex[] vertices = Vertices; // so that they are determined and the orientation is correct
+            foreach (Edge e in Edges)
+            {
+                e.Orient();
+            }
+            OrientLike(reference);
+        }
+
+        /// <summary>Orients the faces connected to <paramref name="correctOriented"/> like it, across their common edges.</summary>
+        private void OrientLike(Face correctOriented)
+        {
+            HashSet<Face> correctFaces = new HashSet<Face>();
+            correctFaces.Add(correctOriented);
+            SortedDictionary<Edge, Face> toOrient = new SortedDictionary<Edge, Face>(new EdgeLengthComparer());
+            foreach (Edge e in correctOriented.AllEdges)
+            {
+                if (!e.IsPeriodicEdge && !e.IsSingular())
+                {
+                    toOrient[e] = e.OtherFace(correctOriented);
+                }
+            }
+            while (toOrient.Count > 0) OrientFaces(correctFaces, toOrient);
         }
 #if DEBUG
         private class TriangleVertex : IOctTreeInsertable
@@ -3518,12 +3239,12 @@ namespace CADability.GeoObject
                 this.face.Add(face);
             }
 
-            BoundingCube IOctTreeInsertable.GetExtent(double precision)
+            BoundingBox IOctTreeInsertable.GetExtent(double precision)
             {
-                return new BoundingCube(p3d);
+                return new BoundingBox(p3d);
             }
 
-            bool IOctTreeInsertable.HitTest(ref BoundingCube cube, double precision)
+            bool IOctTreeInsertable.HitTest(ref BoundingBox cube, double precision)
             {
                 return cube.Contains(p3d);
             }
@@ -3554,9 +3275,9 @@ namespace CADability.GeoObject
                 this.alltrianglePoints = alltrianglePoints;
             }
 
-            BoundingCube IOctTreeInsertable.GetExtent(double precision)
+            BoundingBox IOctTreeInsertable.GetExtent(double precision)
             {
-                return new CADability.BoundingCube(alltrianglePoints[i1], alltrianglePoints[i2]);
+                return new CADability.BoundingBox(alltrianglePoints[i1], alltrianglePoints[i2]);
             }
 
             bool IOctTreeInsertable.HitTest(Projection.PickArea area, bool onlyInside)
@@ -3564,7 +3285,7 @@ namespace CADability.GeoObject
                 throw new NotImplementedException();
             }
 
-            bool IOctTreeInsertable.HitTest(ref BoundingCube cube, double precision)
+            bool IOctTreeInsertable.HitTest(ref BoundingBox cube, double precision)
             {
                 GeoPoint p1 = alltrianglePoints[i1];
                 GeoPoint p2 = alltrianglePoints[i2];
@@ -3591,21 +3312,21 @@ namespace CADability.GeoObject
                 GeoPoint[] trianglePoint;
                 GeoPoint2D[] triangleUVPoint;
                 int[] triangleIndex;
-                BoundingCube triangleExtent;
+                BoundingBox triangleExtent;
                 fc.GetTriangulation(precision, out trianglePoint, out triangleUVPoint, out triangleIndex, out triangleExtent);
                 if (trianglePoint != null)
                 {
                     alltrianglePoints.AddRange(trianglePoint);
-                    Set<Pair<int, int>> openEdges = new Set<Pair<int, int>>();
+                    HashSet<(int First, int Second)> openEdges = new HashSet<(int First, int Second)>();
                     for (int i = 0; i < triangleIndex.Length; i += 3)
                     {
                         // jede innere Kante kommt einmal vorwärts und einmal rückwärts vor
-                        if (!openEdges.Remove(new Pair<int, int>(triangleIndex[i + 1], triangleIndex[i]))) openEdges.Add(new Pair<int, int>(triangleIndex[i], triangleIndex[i + 1]));
-                        if (!openEdges.Remove(new Pair<int, int>(triangleIndex[i + 2], triangleIndex[i + 1]))) openEdges.Add(new Pair<int, int>(triangleIndex[i + 1], triangleIndex[i + 2]));
-                        if (!openEdges.Remove(new Pair<int, int>(triangleIndex[i], triangleIndex[i + 2]))) openEdges.Add(new Pair<int, int>(triangleIndex[i + 2], triangleIndex[i]));
+                        if (!openEdges.Remove((triangleIndex[i + 1], triangleIndex[i]))) openEdges.Add((triangleIndex[i], triangleIndex[i + 1]));
+                        if (!openEdges.Remove((triangleIndex[i + 2], triangleIndex[i + 1]))) openEdges.Add((triangleIndex[i + 1], triangleIndex[i + 2]));
+                        if (!openEdges.Remove((triangleIndex[i], triangleIndex[i + 2]))) openEdges.Add((triangleIndex[i + 2], triangleIndex[i]));
                         allFaces.Add(new Tripel<int, int, int>(triangleIndex[i] + baseIndex, triangleIndex[i + 1] + baseIndex, triangleIndex[i + 2] + baseIndex));
                     }
-                    Set<int> openVertices = new Set<int>();
+                    HashSet<int> openVertices = new HashSet<int>();
                     // die vertices muss man dann noch unterscheiden zwischen denen, wo zwei fremde dreiecke aneinanderstoßen, die also mit einer Pipe gefüllt werden müssen, und denen, 
                     // die echte vertices der Shell sind, wo also eine kuge eingefüllt wertden muss. Und dann noch die selbstüberschneidungen
                 }
@@ -3613,10 +3334,23 @@ namespace CADability.GeoObject
             return null;
         }
 #endif
+        /// <summary>
+        /// Same as <see cref="Contains(GeoPoint)"/>.
+        /// </summary>
+        /// <param name="toTest">the point to test</param>
+        /// <returns>true if the point is inside the closed shell</returns>
         public bool IsInside(GeoPoint toTest)
         {
             return Contains(toTest);
         }
+        /// <summary>
+        /// Tests whether <paramref name="toTest"/> lies inside the volume enclosed by this shell. The shell must be closed and
+        /// oriented outward (see <see cref="AssertOutwardOrientation"/>). The test looks for a face whose center can be
+        /// reached from the point without crossing the shell and decides by the direction of the surface normal there; it
+        /// returns false when no such face is found. Points on the surface are not reliably classified.
+        /// </summary>
+        /// <param name="toTest">the point to test</param>
+        /// <returns>true if the point is inside</returns>
         public bool Contains(GeoPoint toTest)
         {
             // suche einen Face-Mittelpunkt, so dass kein Schnittpunkt zwischen toTest und dem Facemittelpunkt liegt
@@ -3638,8 +3372,10 @@ namespace CADability.GeoObject
                         double pos = Geometry.LinePar(toTest, dir, ip[i]);
                         if (pos > 0.0 && pos < 1.0 - Precision.eps)
                         {
-                            double d = fc.Distance(ip[i]);
-                            if (Math.Abs(d) > Precision.eps) ++n;
+                            // there was a check, whether we did hit the face itself, but this is wrong.
+                            ++n;
+                            //double d = fc.Distance(ip[i]);
+                            //if (Math.Abs(d) > Precision.eps) ++n;
                         }
                     }
                     if (n == 0)
@@ -3652,6 +3388,18 @@ namespace CADability.GeoObject
             }
             return false;
         }
+
+        public double Distance(GeoPoint toTest)
+        {
+            double minDist = double.MaxValue;
+            foreach (Face fc in faces)
+            {
+                double d = fc.Distance(toTest);
+                if (Math.Abs(d) < Math.Abs(minDist)) minDist = d;
+            }
+            return minDist;
+        }
+
         internal void PreCalcTriangulation(double precisiton)
         {
             for (int i = 0; i < faces.Length; ++i)
@@ -3662,7 +3410,7 @@ namespace CADability.GeoObject
 
         private Shell GetRawOffset(double dist, Dictionary<Edge, Edge> parallelEdges = null)
         {
-            BoundingCube ext = GetExtent(0.0);
+            BoundingBox ext = GetExtent(0.0);
             ext.Expand(dist);
             double prec = ext.Size * 1e-6;
             Edge[] allEdges = Edges;
@@ -3702,7 +3450,7 @@ namespace CADability.GeoObject
             if (splitted) edges = null;
             List<Face> fcs = new List<Face>();
             OctTree<Vertex> vertexOctTree = new OctTree<Vertex>(ext, ext.Size * 1e-8);
-            Dictionary<Pair<Face, Vertex>, Vertex> orgToOffsetVtx = new Dictionary<Pair<Face, Vertex>, Vertex>();
+            Dictionary<(Face First, Vertex Second), Vertex> orgToOffsetVtx = new Dictionary<(Face First, Vertex Second), Vertex>();
             // 1. alle Offset-Faces erzeugen, gleichzeitig die Vertices sammeln
             foreach (Face face in Faces)
             {
@@ -3718,7 +3466,7 @@ namespace CADability.GeoObject
                         GeoPoint p = v.Position + dist * normal.Normalized;
                         Vertex vn = new Vertex(p);
                         offsetvtx[v] = vn;
-                        orgToOffsetVtx[new Pair<Face, Vertex>(face, v)] = vn;
+                        orgToOffsetVtx[(face, v)] = vn;
                     }
                 }
                 Face offsetFace = face.GetOffset(dist, offsetvtx);
@@ -3728,7 +3476,7 @@ namespace CADability.GeoObject
                     GeoPoint[] trianglePoint;
                     GeoPoint2D[] triangleUVPoint;
                     int[] triangleIndex;
-                    BoundingCube triangleExtent;
+                    BoundingBox triangleExtent;
                     offsetFace.GetTriangulation(0.9, out trianglePoint, out triangleUVPoint, out triangleIndex, out triangleExtent);
 #endif
                     if (parallelEdges != null)
@@ -3882,10 +3630,10 @@ namespace CADability.GeoObject
                         //}
                         // DebuggerContainer dc = gsc.BoxedSurfaceEx.Debug;
 #endif
-                        Vertex v1 = orgToOffsetVtx[new Pair<Face, Vertex>(edg.PrimaryFace, startHere)];
-                        Vertex v2 = orgToOffsetVtx[new Pair<Face, Vertex>(edg.PrimaryFace, endHere)];
-                        Vertex v3 = orgToOffsetVtx[new Pair<Face, Vertex>(edg.SecondaryFace, endHere)];
-                        Vertex v4 = orgToOffsetVtx[new Pair<Face, Vertex>(edg.SecondaryFace, startHere)];
+                        Vertex v1 = orgToOffsetVtx[(edg.PrimaryFace, startHere)];
+                        Vertex v2 = orgToOffsetVtx[(edg.PrimaryFace, endHere)];
+                        Vertex v3 = orgToOffsetVtx[(edg.SecondaryFace, endHere)];
+                        Vertex v4 = orgToOffsetVtx[(edg.SecondaryFace, startHere)];
                         // die entstandene Fläche muss tangential an die beiden Ausgangsflächen anschließen. Sie kann dies auf zweierlei Art tun: in die gleiche
                         // Richtung oder in die Gegenrichtung. Ausrundungsflächen, die rückläufig sind, müssen nicht in Betracht gezogen werden. Sie fallen beim Berechnen
                         // der SelfIntersection ohnehin weg, und erzeugen dort nur zusätzlichen Aufwand, indem sie unnötige Schnittkanten berechnen lassen.
@@ -3931,15 +3679,15 @@ namespace CADability.GeoObject
                         //c3d2.Trim(pos4, pos3);
                         Face connectingFace = Face.Construct();
                         ICurve2D c2de1;
-                        if (gsc is GeneralSweptCurve)
-                            c2de1 = (gsc as GeneralSweptCurve).GetProjectedCurveAlongV(e1.Curve3D);
+                        if (gsc is SweptCurveSurface)
+                            c2de1 = (gsc as SweptCurveSurface).GetProjectedCurveAlongV(e1.Curve3D);
                         else
                             c2de1 = gsc.GetProjectedCurve(e1.Curve3D, 0.0);
                         // if (!e1.Forward(e1.PrimaryFace)) c2de1.Reverse();
 
                         ICurve2D c2de3;
-                        if (gsc is GeneralSweptCurve)
-                            c2de3 = (gsc as GeneralSweptCurve).GetProjectedCurveAlongV(e3.Curve3D);
+                        if (gsc is SweptCurveSurface)
+                            c2de3 = (gsc as SweptCurveSurface).GetProjectedCurveAlongV(e3.Curve3D);
                         else
                             c2de3 = gsc.GetProjectedCurve(e3.Curve3D, 0.0);
 #if DEBUG
@@ -4087,7 +3835,7 @@ namespace CADability.GeoObject
                         GeoPoint[] trianglePoint;
                         GeoPoint2D[] triangleUVPoint;
                         int[] triangleIndex;
-                        BoundingCube triangleExtent;
+                        BoundingBox triangleExtent;
                         connectingFace.GetTriangulation(0.1, out trianglePoint, out triangleUVPoint, out triangleIndex, out triangleExtent);
 #endif
                     }
@@ -4102,7 +3850,7 @@ namespace CADability.GeoObject
                 List<Vertex> vl = new List<Vertex>();
                 foreach (Face f in v.Faces)
                 {
-                    Vertex vf = orgToOffsetVtx[new Pair<Face, Vertex>(f, v)];
+                    Vertex vf = orgToOffsetVtx[(f, v)];
                     if (vf != null)
                     {
                         bool found = false;
@@ -4266,8 +4014,8 @@ namespace CADability.GeoObject
                         bool replaced = false;
                         Vertex svedg = edg.StartVertex(edg.PrimaryFace);
                         Vertex evedg = edg.EndVertex(edg.PrimaryFace);
-                        Vertex[] sv = vertexOctTree.GetObjectsFromBox(new BoundingCube(svedg.Position, 2 * prec));
-                        Vertex[] ev = vertexOctTree.GetObjectsFromBox(new BoundingCube(evedg.Position, 2 * prec));
+                        Vertex[] sv = vertexOctTree.GetObjectsFromBox(new BoundingBox(svedg.Position, 2 * prec));
+                        Vertex[] ev = vertexOctTree.GetObjectsFromBox(new BoundingBox(evedg.Position, 2 * prec));
                         for (int j = 0; j < sv.Length; j++)
                         {
                             for (int k = 0; k < ev.Length; k++)
@@ -4301,19 +4049,20 @@ namespace CADability.GeoObject
             return res;
         }
 
-        public Shell[] GetOffset(double dist, bool allowOpenEdges = true, Dictionary<Edge, Edge> parallelEdges = null)
-        {
 
-            AssertOutwardOrientation();
-            SplitPeriodicFaces();
-            RecalcVertices();
-            RecalcEdges(); // muss noch ausgebaut werden. Es muss aber stimmig sein, sonst Probleme beim Schneiden
-                           // Edges, deren Krümmungsradius unter dist liegt. aufschneiden, an den Stellen, wo der Krümmungsradius genau dist ist.
-                           // das hilft selbstüberschneidungen zu vermeiden
-            Shell res = GetRawOffset(dist, parallelEdges);
-            BRepSelfIntersection si = new BRepSelfIntersection(res, this, dist);
-            return si.Result(allowOpenEdges);
-        }
+        //public Shell[] GetOffset(double dist, bool allowOpenEdges = true, Dictionary<Edge, Edge> parallelEdges = null)
+        //{
+
+        //    AssertOutwardOrientation();
+        //    SplitPeriodicFaces();
+        //    RecalcVertices();
+        //    RecalcEdges(); // muss noch ausgebaut werden. Es muss aber stimmig sein, sonst Probleme beim Schneiden
+        //                   // Edges, deren Krümmungsradius unter dist liegt. aufschneiden, an den Stellen, wo der Krümmungsradius genau dist ist.
+        //                   // das hilft selbstüberschneidungen zu vermeiden
+        //    Shell res = GetRawOffset(dist, parallelEdges);
+        //    BRepSelfIntersection si = new BRepSelfIntersection(res, this, dist);
+        //    return si.Result(allowOpenEdges);
+        //}
         public Solid MakeThick(double innerDist, double outerDist)
         {
             if (innerDist == outerDist) return null;
@@ -4602,14 +4351,17 @@ namespace CADability.GeoObject
         }
         private class EdgeLengthComparer : IComparer<Edge>
         {
+            private static double LengthForSorting(ICurve curve) => curve is InterpolatedDualSurfaceCurve idsc ? idsc.ApproximateLength : curve.Length;
             public int Compare(Edge e1, Edge e2)
             {
-                int res = e2.Curve3D.Length.CompareTo(e1.Curve3D.Length);
+                // the order only has to be deterministic and roughly by size: the exact length of an intersection curve is
+                // expensive (see InterpolatedDualSurfaceCurve.ApproximateLength)
+                int res = LengthForSorting(e2.Curve3D).CompareTo(LengthForSorting(e1.Curve3D));
                 if (res == 0) res = e1.GetHashCode().CompareTo(e2.GetHashCode()); // never return "equal" except for identical edges
                 return res;
             }
         }
-        private void OrientFaces(Set<Face> correctFaces, SortedDictionary<Edge, Face> toOrient)
+        private void OrientFaces(HashSet<Face> correctFaces, SortedDictionary<Edge, Face> toOrient)
         {
             List<KeyValuePair<Edge, Face>> l = new List<KeyValuePair<Edge, Face>>(toOrient);
             toOrient.Clear();
@@ -4636,46 +4388,6 @@ namespace CADability.GeoObject
                     }
                 }
             }
-        }
-#if DEBUG
-        static public Stack<Face> orienting = new Stack<Face>();
-#endif
-        private void OrientFace(Set<Face> correctFaces, Face face, Edge correctEdge)
-        {
-            if (face == null) return;
-#if DEBUG
-            orienting.Push(face);
-#endif
-            correctFaces.Add(face);
-            if (!correctEdge.IsOrientedConnection)
-            {
-                face.MakeInverseOrientation();
-                foreach (Edge e in face.AllEdges)
-                {
-                    e.Orient();
-                }
-            }
-            List<Edge> edgesByLength = new List<Edge>();
-            for (int i = 0; i < face.AllEdges.Length; i++)
-            {
-                if (face.AllEdges[i].Curve3D != null) edgesByLength.Add(face.AllEdges[i]);
-            }
-            edgesByLength.Sort(delegate (Edge e1, Edge e2)
-            {
-                return e2.Curve3D.Length.CompareTo(e1.Curve3D.Length);
-            });
-            // start with the longest edges, these are more stable concerning the orientation
-            foreach (Edge e in edgesByLength)
-            {
-                Face other = e.OtherFace(face);
-                if (!correctFaces.Contains(other))
-                {
-                    OrientFace(correctFaces, other, e);
-                }
-            }
-#if DEBUG
-            orienting.Pop();
-#endif
         }
         #region IGetSubShapes Members
         IGeoObject IGetSubShapes.GetEdge(int[] id, int index)
@@ -4716,7 +4428,7 @@ namespace CADability.GeoObject
             {
                 DebuggerContainer res = new DebuggerContainer();
                 ColorDef cd = new ColorDef("normal", Color.BlueViolet);
-                BoundingCube bc = this.GetExtent(0.1);
+                BoundingBox bc = this.GetExtent(0.1);
                 foreach (Face fc in Faces)
                 {
                     res.Add(fc, fc.GetHashCode());
@@ -4745,6 +4457,29 @@ namespace CADability.GeoObject
                 return res;
             }
         }
+
+        public GeoObjectList DebugTriangulation
+        {
+            get
+            {
+                GeoObjectList res = new GeoObjectList();
+                foreach (Face fc in Faces)
+                {
+                    fc.GetTriangulation(0.1, out GeoPoint[] trianglePoint, out GeoPoint2D[] triangleUVPoint, out int[] triangleIndex, out BoundingBox triangleExtent);
+                    for (int i = 0; i < triangleIndex.Length; i = i + 3)
+                    {
+                        Line l1 = Line.TwoPoints(trianglePoint[triangleIndex[i]], trianglePoint[triangleIndex[i + 1]]);
+                        Line l2 = Line.TwoPoints(trianglePoint[triangleIndex[i + 1]], trianglePoint[triangleIndex[i + 2]]);
+                        Line l3 = Line.TwoPoints(trianglePoint[triangleIndex[i + 2]], trianglePoint[triangleIndex[i]]);
+                        res.Add(l1);
+                        res.Add(l2);
+                        res.Add(l3);
+                    }
+
+                }
+                return res;
+            }
+        }
         public bool isOK()
         {
             AssertOutwardOrientation();
@@ -4753,7 +4488,7 @@ namespace CADability.GeoObject
         public new void Debug()
         {
             Edge[] oe = OpenEdges;
-            Set<Edge> edgeset = new Set<Edge>();
+            HashSet<Edge> edgeset = new HashSet<Edge>();
             foreach (Face fc in faces)
             {
                 edgeset.AddMany(fc.AllEdges);
@@ -4786,7 +4521,7 @@ namespace CADability.GeoObject
         }
         internal void ReplaceFace(Face toReplace, Face[] replaceBy, double precision)
         {
-            Set<Face> affectedFaces = new Set<Face>();
+            HashSet<Face> affectedFaces = new HashSet<Face>();
             Edge[] allEdges = toReplace.AllEdges;
             List<Edge> disconnectedEdges = new List<Edge>(); // das sind die aufgebrochenen Kanten
             foreach (Edge edg in allEdges)
@@ -4817,7 +4552,7 @@ namespace CADability.GeoObject
                                                               // aber die Kanten in replaceBy, die aufgebrochen wurden, haben noch innere Punkte, die nicht verbunden sind
                                                               // auf der einen Seite haben wir die aufgebrochenen Kanten, die nicht wieder verbunden wurden, weli ihr Gegenstück
                                                               // geteilt wurde, auf der anderen Seite die offenen kanten von replaceby, das sind die geteilten
-            Set<Vertex> splitVertices = new Set<Vertex>(); // das sollen alle vertices sein, die in replaceBy sind, aber nicht in affected
+            HashSet<Vertex> splitVertices = new HashSet<Vertex>(); // das sollen alle vertices sein, die in replaceBy sind, aber nicht in affected
             foreach (Face fc in replaceBy)
             {
                 foreach (Edge edg in fc.Edges)
@@ -4912,7 +4647,8 @@ namespace CADability.GeoObject
                             {
                                 if (edgs[i].OtherVertex(vtx) == edgs[j].OtherVertex(vtx))
                                 {   // auch die gegenüberliegenden Kanten stimmen überein, es können aber immer noch zwei (geometrisch) unterschiedeliche Kanten sein
-                                    if ((edgs[j].Curve3D == null && edgs[i].Curve3D == null) || edgs[j].Curve3D.DistanceTo(edgs[i].Curve3D.PointAt(0.5)) < precision) // SameGeometry ist schlecht
+                                    if (edgs[j].Curve3D == null || edgs[i].Curve3D == null) continue; // poles: see ConnectPoleEdges below
+                                    if (edgs[i].SecondaryFace == null && edgs[j].Curve3D.DistanceTo(edgs[i].Curve3D.PointAt(0.5)) < precision) // SameGeometry is not reliable here
                                     {
                                         edgs[j].PrimaryFace.ReplaceEdge(edgs[j], edgs[i]);
                                     }
@@ -4925,6 +4661,7 @@ namespace CADability.GeoObject
                         }
                     }
                 }
+                ConnectPoleEdges(vtx);
             }
 
             List<Face> allfaces = new List<Face>(faces);
@@ -4933,7 +4670,7 @@ namespace CADability.GeoObject
             this.faces = allfaces.ToArray(); // changing muss außerhalb passieren
 
             //List<Edge> edges = new List<Edge>(toReplace.AllEdges);
-            //BoundingCube ext = toReplace.GetExtent(0.0);
+            //BoundingBox ext = toReplace.GetExtent(0.0);
             //OctTree<Vertex> ovtx = new OctTree<Vertex>(ext, ext.Size * 1e-6);
             //Vertex[] vtx = toReplace.Vertices;
             //for (int i = 0; i < vtx.Length; i++)
@@ -4961,10 +4698,19 @@ namespace CADability.GeoObject
             //    }
             //}
         }
+        /// <summary>
+        /// Connects independent faces to the topology of a shell: vertices of open edges of different faces that lie within
+        /// <paramref name="precision"/> of each other are merged into a single vertex, and open edges which then connect the
+        /// same two vertices with the same geometry are merged into a single edge shared by the two faces. Afterwards the
+        /// faces can be used in <see cref="FromFaces(Face[], bool)"/>. Edges that are already shared are not affected; the
+        /// orientation of the faces is not changed.
+        /// </summary>
+        /// <param name="toConnect">the faces to connect</param>
+        /// <param name="precision">maximum distance between vertices that are merged</param>
         public static void ConnectFaces(Face[] toConnect, double precision)
         {
-            Set<Vertex> toAdd = new Set<Vertex>(); // alle vertices von offenen Kanten
-            BoundingCube ext = BoundingCube.EmptyBoundingCube;
+            HashSet<Vertex> toAdd = new HashSet<Vertex>(); // alle vertices von offenen Kanten
+            BoundingBox ext = BoundingBox.Empty;
             for (int i = 0; i < toConnect.Length; i++)
             {
                 foreach (Edge edg in toConnect[i].Edges)
@@ -4978,18 +4724,21 @@ namespace CADability.GeoObject
                     }
                 }
             }
+            // the two ends of an edge are never the same vertex, however small the faces are compared to the precision:
+            // a part smaller than Precision.eps, or a small feature and a precision by the size of the shell (ReplaceFace)
+            precision = Edge.VertexMergeDistance(toConnect.SelectMany(face => face.AllEdges), ext.Size, precision);
             OctTree<Vertex> ovtx = new OctTree<Vertex>(ext, ext.Size * 1e-8);
             foreach (Vertex vtx in toAdd)
             {
                 ovtx.AddObject(vtx);
             }
-            Set<Vertex> allVertices = new Set<Vertex>(ovtx.GetAllObjects());
-            Set<Vertex> mergedVertices = new Set<Vertex>();
-            while (allVertices.Count > 0)
+            HashSet<Vertex> allVertices = new HashSet<Vertex>(ovtx.GetAllObjects());
+            HashSet<Vertex> mergedVertices = new HashSet<Vertex>();
+            while (allVertices.Any())
             {
-                Vertex vtx = allVertices.GetAny();
+                Vertex vtx = allVertices.First();
                 allVertices.Remove(vtx);
-                Vertex[] hits = ovtx.GetObjectsFromBox(new BoundingCube(vtx.Position, precision), null);
+                Vertex[] hits = ovtx.GetObjectsFromBox(new BoundingBox(vtx.Position, precision), null);
                 for (int i = 0; i < hits.Length; i++)
                 {
                     if (hits[i] != vtx && (hits[i].Position | vtx.Position) < precision)
@@ -5016,7 +4765,7 @@ namespace CADability.GeoObject
             DebuggerContainer dc1 = new DebuggerContainer();
             foreach (Vertex vtx in toAdd)
             {
-                Set<Edge> toShow = new Set<Edge>();
+                HashSet<Edge> toShow = new HashSet<Edge>();
                 foreach (Edge edg in vtx.AllEdges)
                 {
                     toShow.Add(edg);
@@ -5045,13 +4794,15 @@ namespace CADability.GeoObject
                     for (int j = i + 1; j < allEdges.Length; j++)
                     {
                         if (allEdges[j].SecondaryFace != null) continue; // ist schon verbunden
+
                         if (allEdges[i].OtherVertex(vtx) == allEdges[j].OtherVertex(vtx))
                         {
-                            if (allEdges[i].Curve3D == null && allEdges[j].Curve3D == null) allEdges[j].PrimaryFace.ReplaceEdge(allEdges[j], allEdges[i]);
+                            if (allEdges[i].Curve3D == null || allEdges[j].Curve3D == null) continue; // poles: see ConnectPoleEdges below
                             // else if (allEdges[i].Curve3D.SameGeometry(allEdges[j].Curve3D, precision)) // SameGeometry ist schlecht, Ellipse erwartet Ellipse als Partner, akzeptiert nicht BSpline
-                            else if (allEdges[i].Curve3D != null && allEdges[j].Curve3D != null && allEdges[i].Curve3D.DistanceTo(allEdges[j].Curve3D.PointAt(0.5)) < precision)
+                            else if (allEdges[i].Curve3D.DistanceTo(allEdges[j].Curve3D.PointAt(0.5)) < precision)
                             {
-                                allEdges[j].PrimaryFace.ReplaceEdge(allEdges[j], allEdges[i]);
+                                // an edge which already connects two faces must not get a third one (non-manifold)
+                                if (allEdges[i].SecondaryFace == null) allEdges[j].PrimaryFace.ReplaceEdge(allEdges[j], allEdges[i]);
                             }
                             else
                             {
@@ -5060,11 +4811,16 @@ namespace CADability.GeoObject
                     }
                 }
             }
+            // the poles come last: which pole edges belong together shows in the edges beside them, which are connected now
+            foreach (Vertex vtx in mergedVertices)
+            {
+                ConnectPoleEdges(vtx);
+            }
 #if DEBUG
             DebuggerContainer dc2 = new DebuggerContainer();
             foreach (Vertex vtx in toAdd)
             {
-                Set<Edge> toShow = new Set<Edge>();
+                HashSet<Edge> toShow = new HashSet<Edge>();
                 foreach (Edge edg in vtx.AllEdges)
                 {
                     toShow.Add(edg);
@@ -5077,9 +4833,77 @@ namespace CADability.GeoObject
 #endif
 
         }
-        internal void TryConnectOpenEdges()
+        /// <summary>
+        /// Merges the open pole edges in <paramref name="vtx"/> (edges without a 3d curve, at the apex of a cone or the pole
+        /// of a sphere) which are the same pole seen from two faces into a single edge with both faces, see
+        /// <see cref="SamePole"/>. The edges beside the poles must already be connected. All other pole edges stay open, each
+        /// with its own face: both forms are valid, and an open pole edge is no open edge of the shell
+        /// (<see cref="OpenEdgesExceptPoles"/>).
+        /// </summary>
+        private static void ConnectPoleEdges(Vertex vtx)
         {
-            Set<Edge> openEdges = new Set<Edge>(OpenEdges);
+            Edge[] poles = vtx.Edges.Where(e => e.Curve3D == null && e.Vertex1 == e.Vertex2 && e.SecondaryFace == null && e.PrimaryFace != null).ToArray();
+            for (int i = 0; i < poles.Length; i++)
+            {
+                if (poles[i].SecondaryFace != null || poles[i].PrimaryFace == null) continue; // connected in the meantime
+                for (int j = i + 1; j < poles.Length; j++)
+                {
+                    if (poles[j].SecondaryFace != null || poles[j].PrimaryFace == null) continue;
+                    if (SamePole(poles[i], poles[j]))
+                    {
+                        poles[j].PrimaryFace.ReplaceEdge(poles[j], poles[i]);
+                        break; // an edge has two faces at most
+                    }
+                }
+            }
+        }
+        /// <summary>
+        /// Are the two open pole edges the same pole of one surface, seen from the two faces which share it? This is the case
+        /// when the two faces alone surround the pole: the edges before and after the pole in the one face (the seams of the
+        /// surface, like the two rulings between the halves of the mantle of a cone) are the edges after and before the pole
+        /// in the other face. That two pole edges lie in the same point does not make them one: two cones which touch in
+        /// their apexes, the apex of a cone on the pole of a sphere or two spheres which touch in their poles have two (or
+        /// four) different poles there, and connecting those would connect the faces of two different bodies.
+        /// </summary>
+        private static bool SamePole(Edge pole1, Edge pole2)
+        {
+            if (pole1 == pole2 || pole1.Curve3D != null || pole2.Curve3D != null) return false;
+            if (pole1.Vertex1 != pole1.Vertex2 || pole2.Vertex1 != pole2.Vertex2 || pole1.Vertex1 != pole2.Vertex1) return false;
+            if (pole1.SecondaryFace != null || pole2.SecondaryFace != null) return false;
+            Face face1 = pole1.PrimaryFace, face2 = pole2.PrimaryFace;
+            if (face1 == null || face2 == null || face1 == face2) return false;
+            if (!face1.NeighboursInLoop(pole1, out Edge before1, out Edge after1) || !face2.NeighboursInLoop(pole2, out Edge before2, out Edge after2)) return false;
+            return before1 == after2 && after1 == before2 && before1 != after1 && before1.Curve3D != null && after1.Curve3D != null;
+        }
+        public static Shell GlueShells(Shell shell1, Shell shell2, IEnumerable<(Face, Face)> facePairs)
+        {
+            bool mayBeOpen = shell1.OpenEdgesExceptPoles.Length > 0 || shell2.OpenEdgesExceptPoles.Length > 0;
+            Dictionary<Edge, Edge> clonedEdges = [];
+            Dictionary<Vertex, Vertex> clonedVertices = [];
+            Dictionary<Face, Face> clonedFaces = [];
+            Shell shell1Clone = shell1.Clone(clonedEdges, clonedVertices, clonedFaces);
+            Shell shell2Clone = shell2.Clone(clonedEdges, clonedVertices, clonedFaces); // no common faces, so no problem
+            HashSet<Face> removeFrom1 = [.. facePairs.Select(fp => clonedFaces[fp.Item1])];
+            HashSet<Face> removeFrom2 = [.. facePairs.Select(fp => clonedFaces[fp.Item2])];
+            Shell res = Shell.FromFaces([.. shell1Clone.Faces.Where(f => !removeFrom1.Contains(f)), .. shell2Clone.Faces.Where(f => !removeFrom2.Contains(f))]);
+            // res contains all faces except the paired ones
+            foreach (Face fc in res.Faces) fc.Owner = res; // shell1Clone and shell2Clone won't be used anymore
+            foreach (Face fc in removeFrom1) res.RemoveFace(fc);
+            foreach (Face fc in removeFrom2) res.RemoveFace(fc);
+            res.RecalcVertices(); // so connecting open edges finds the pairs
+            res.TryConnectOpenEdges();
+#if DEBUG
+            Edge[] oe = res.OpenEdges;
+#endif
+            if (!mayBeOpen && res.OpenEdgesExceptPoles.Length > 0) return null; // not all edges could be connected, shells don't fit together
+            res.CombineConnectedFaces();
+            res.CopyAttributes(shell1); // not sure whether this is intended
+            return res;
+        }
+        internal void TryConnectOpenEdges(double precision = 0.0)
+        {
+            if (precision == 0.0) precision = Precision.eps;
+            HashSet<Edge> openEdges = new HashSet<Edge>(OpenEdges);
             foreach (Edge openEdge in openEdges)
             {
                 if (openEdge.PrimaryFace == null) continue; // has already been merged
@@ -5095,13 +4919,13 @@ namespace CADability.GeoObject
                 {
                     if (edg == openEdge) continue;
                     if (!openEdges.Contains(edg)) continue;
-                    if ((edg.PrimaryFace == openEdge.PrimaryFace || edg.SecondaryFace == openEdge.PrimaryFace) && BRepOperation.SameEdge(edg, openEdge, Precision.eps))
+                    if ((edg.PrimaryFace == openEdge.PrimaryFace || edg.SecondaryFace == openEdge.PrimaryFace) && BooleanOperation.SameEdge(edg, openEdge, precision))
                     {
                         edg.RemoveFace(openEdge.PrimaryFace);
                         openEdge.PrimaryFace.ReplaceEdge(openEdge, edg);
                         break;
                     }
-                    else if (edg.SecondaryFace == null && openEdge.SecondaryFace == null && BRepOperation.SameEdge(edg, openEdge, Precision.eps))
+                    else if (edg.SecondaryFace == null && openEdge.SecondaryFace == null && BooleanOperation.SameEdge(edg, openEdge, precision))
                     {
                         openEdge.MergeWith(edg);
                         edg.DisconnectFromFace(openEdge.SecondaryFace);
@@ -5110,6 +4934,12 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// Splits all faces of this shell on periodic surfaces that contain a seam edge (see
+        /// <see cref="Face.SplitPeriodicFace"/>) into faces without seams, e.g. a full cylinder into two halves. Boolean
+        /// operations and offsets are simpler on shells without seams. The split faces replace the originals and the
+        /// neighbouring faces are connected to the new edges. The change is undoable.
+        /// </summary>
         public void SplitPeriodicFaces()
         {   // die BReps gehen viel einfacher, wenn es keine inneren Nähte gibt
             // das soll nach BRepIntersection...
@@ -5136,31 +4966,6 @@ namespace CADability.GeoObject
             }
         }
 
-        internal void SplitSingularFaces()
-        {   // die BReps gehen viel einfacher, wenn es keine inneren Nähte gibt
-            // das soll nach BRepIntersection...
-            using (new Changing(this, "SetFaces", faces.Clone()))
-            {
-                double precision = GetExtent(0).Size * 1e-6;
-                for (int i = faces.Length - 1; i >= 0; --i)
-                {
-                    List<Face> splittedFaces = faces[i].SplitSingularFace();
-                    if (splittedFaces != null)
-                    {
-                        ReplaceFace(i, splittedFaces, precision);
-                    }
-                }
-                this.edges = null;
-#if DEBUG
-                foreach (Edge edg in OpenEdges)
-                {
-                    if (edg.Curve3D != null)
-                    {
-                    }
-                }
-#endif
-            }
-        }
         //internal void SplitPeriodicFaces()
         //{   // die BReps gehen viel einfacher, wenn es keine inneren Nähte gibt
         //    // das soll nach BRepIntersection...
@@ -5221,16 +5026,20 @@ namespace CADability.GeoObject
         }
         internal void ReduceFaces(double precision)
         {
-            Set<Face> facesset = new Set<Face>(faces); // die Faces ändern sich ggf.
-                                                       // zuerst mal degenerierte Edges entfernen:
+            HashSet<Face> facesset = new HashSet<Face>(faces); // die Faces ändern sich ggf.
+                                                               // zuerst mal degenerierte Edges entfernen:
             Edge[] alledges = this.Edges;
-            OrderedMultiDictionary<DoubleVertexKey, Edge> dict = new OrderedMultiDictionary<DoubleVertexKey, Edge>(true);
+            // Pure grouping by vertex pair: the order of the keys plays no role here, every entry is
+            // examined on its own.
+            Dictionary<DoubleVertexKey, List<Edge>> dict = new Dictionary<DoubleVertexKey, List<Edge>>();
             foreach (Edge e in alledges)
             {
-                dict.Add(new DoubleVertexKey(e.Vertex1, e.Vertex2), e);
+                DoubleVertexKey key = new DoubleVertexKey(e.Vertex1, e.Vertex2);
+                if (!dict.TryGetValue(key, out List<Edge> sameKey)) dict[key] = sameKey = new List<Edge>();
+                sameKey.Add(e);
             }
             // Wenn eine Verbindung zweier Vertices öfter vorkommt, dann testen, ob geometrisch identisch
-            foreach (KeyValuePair<DoubleVertexKey, ICollection<Edge>> kv in dict)
+            foreach (KeyValuePair<DoubleVertexKey, List<Edge>> kv in dict)
             {
                 if (kv.Value.Count > 1)
                 {
@@ -5284,7 +5093,7 @@ namespace CADability.GeoObject
             // return; // der rest muss noch besser implementiert werden
             // TODO: hier wird nicht berücksichtigt, dass auch ein Face and das Loch eines anderen
             // von innen her anstossen kann...
-            Set<Edge> removededges = new Set<Edge>();
+            HashSet<Edge> removededges = new HashSet<Edge>();
             for (int i = 0; i < alledges.Length; ++i)
             {
                 Edge e = alledges[i];
@@ -5293,29 +5102,29 @@ namespace CADability.GeoObject
                 if (e.SecondaryFace != null && e.PrimaryFace.Surface.SameGeometry(e.PrimaryFace.GetUVBounds(), e.SecondaryFace.Surface, e.SecondaryFace.GetUVBounds(), precision, out firstToSecond))
                 {
                     ModOp2D secondToFirst = firstToSecond.GetInverse();
-                    Set<Edge> prim = new Set<Edge>(e.PrimaryFace.OutlineEdges);
-                    Set<Edge> secd = new Set<Edge>(e.SecondaryFace.OutlineEdges);
-                    Set<Edge> cmn = prim.Intersection(secd); // gemeinsame edges zwischen den beiden
+                    HashSet<Edge> prim = new HashSet<Edge>(e.PrimaryFace.OutlineEdges);
+                    HashSet<Edge> secd = new HashSet<Edge>(e.SecondaryFace.OutlineEdges);
+                    var cmn = new HashSet<Edge>(prim); cmn.IntersectWith(secd); // gemeinsame edges zwischen den beiden
                     if (cmn.Count > 0)
                     {
                         // Alle aus den beiden outlineedges, die nicht in cmn sind
                         // nach dem Startvertex sortieren und eine zusammenhängende outline erzeugen.
                         // beim Iterieren über alledges ist allerdings noch zu beachten, dass bereits entfernte nicht mehr verwendet werden
-                        removededges.AddMany(cmn); // die nicht mehr testen, schon entfernt
-                        OrderedMultiDictionary<Vertex, Edge> sortedEdges = new OrderedMultiDictionary<Vertex, Edge>(false);
+                        removededges.UnionWith(cmn); // die nicht mehr testen, schon entfernt
+                        SortedDictionary<Vertex, Edge> sortedEdges = new SortedDictionary<Vertex, Edge>();
                         foreach (Edge ee in prim)
                         {
-                            if (!cmn.Contains(ee)) sortedEdges.Add(ee.StartVertex(e.PrimaryFace), ee);
+                            if (!cmn.Contains(ee)) sortedEdges[ee.StartVertex(e.PrimaryFace)] = ee;
                         }
                         foreach (Edge ee in secd)
                         {
-                            if (!cmn.Contains(ee)) sortedEdges.Add(ee.StartVertex(e.SecondaryFace), ee);
+                            if (!cmn.Contains(ee)) sortedEdges[ee.StartVertex(e.SecondaryFace)] = ee;
                         }
                         List<List<Edge>> outlines = new List<List<Edge>>();
                         while (sortedEdges.Count > 0)
                         {
                             List<Edge> ol = new List<Edge>();
-                            KeyValuePair<Vertex, Edge> first = sortedEdges.FirstItem;
+                            KeyValuePair<Vertex, Edge> first = sortedEdges.First();
                             Edge toAdd = first.Value;
                             Vertex endVertex = first.Key;
                             while (toAdd != null)
@@ -5332,7 +5141,7 @@ namespace CADability.GeoObject
                                     toAdd.ReplaceFace(e.SecondaryFace, e.PrimaryFace);
                                 }
                                 ol.Add(toAdd);
-                                toAdd = sortedEdges.Item(endVertex); // kann auch null geben
+                                toAdd = sortedEdges.ContainsKey(endVertex) ? sortedEdges[endVertex] : null; // kann auch null geben
                             }
                             outlines.Add(ol);
                         }
@@ -5353,18 +5162,23 @@ namespace CADability.GeoObject
                 this.SetFaces(facesset.ToArray());
             }
         }
-#if DEBUG
         public bool CheckConsistency()
-#else
-        internal bool CheckConsistency()
-#endif
+        {
+            return FindInconsistency() == null;
+        }
+        /// <summary>
+        /// The first violation <see cref="CheckConsistency"/> finds in one of the faces, as a text for a debugger or the message
+        /// of an assertion, or null if all faces are consistent.
+        /// </summary>
+        /// <param name="vertexTolerance">see <see cref="Face.FindInconsistency"/></param>
+        internal string FindInconsistency(IReadOnlyDictionary<Vertex, double> vertexTolerance = null)
         {
             for (int i = 0; i < Faces.Length; i++)
             {
-                if (!Faces[i].CheckConsistency()) return false;
-
+                string found = Faces[i].FindInconsistency(1e-4, vertexTolerance);
+                if (found != null) return "face " + i + " (" + Faces[i].Surface.GetType().Name + "): " + found;
             }
-            return true;
+            return null;
         }
         /// <summary>
         /// Removes the provided <paramref name="face"/> from the shell. Connecting edges are seperated
@@ -5375,10 +5189,11 @@ namespace CADability.GeoObject
             // heraustrennen des Faces: die betreffenden Kanten dieser Shell werden zu offenen Kanten
             using (new Changing(this, "AddFace", face))
             {
-                Set<Face> remainingFaces = new Set<Face>(faces);
+                HashSet<Face> remainingFaces = [.. faces];
                 remainingFaces.Remove(face);
                 faces = remainingFaces.ToArray();
-                Edge[] dumy = OpenEdges; // this disconnects the common edges
+                Edge[] edgesToRemove = face.AllEdges;
+                foreach (Edge edg in edgesToRemove) edg.RemoveFace(face);
                 edges = null; // to force recalculation
             }
         }
@@ -5400,7 +5215,7 @@ namespace CADability.GeoObject
                 // zuerst schauen, ob irgendwelche Kanten gesplittet werden müssen
                 // bei SplitCommonFace ist das nicht der Fall, da bereits BRepoperation die Kanten splittet
                 // somit ist der folgende Abschnitt noch nicht getestet
-                Set<Edge> freeEdges = new Set<Edge>(OpenEdges); // ggf. als OctTree, ber Edge ist nicht OctTreeInsertable
+                HashSet<Edge> freeEdges = new HashSet<Edge>(OpenEdges); // ggf. als OctTree, ber Edge ist nicht OctTreeInsertable
                 Dictionary<Edge, SortedList<double, Vertex>> edgesToSplit = new Dictionary<Edge, SortedList<double, Vertex>>();
                 foreach (Edge edge in face.Edges)
                 {
@@ -5436,7 +5251,7 @@ namespace CADability.GeoObject
                     kv.Key.Split(kv.Value, Precision.eps);
                 }
                 // jetzt entprechen sich Kanten entweder komplett oder garnicht
-                freeEdges = new Set<Edge>(OpenEdges); // ggf. als OctTree, ber Edge ist nicht OctTreeInsertable
+                freeEdges = new HashSet<Edge>(OpenEdges); // ggf. als OctTree, ber Edge ist nicht OctTreeInsertable
                 foreach (Edge edge in face.Edges)
                 {
                     foreach (Edge freeEdge in freeEdges)
@@ -5469,6 +5284,17 @@ namespace CADability.GeoObject
                 edges = null;
             }
         }
+        /// <summary>
+        /// Modifies this shell by removing the faces in <paramref name="facesToRemove"/> and adding the faces in
+        /// <paramref name="facesToAdd"/>, which replace them, e.g. to remove a feature and close the resulting gap with new
+        /// faces. The new faces are connected among each other (see <see cref="ConnectFaces(Face[], double)"/>) and with the
+        /// remaining faces: their open edges are merged with the open edges left by the removed faces where vertices and
+        /// geometry coincide; if the new faces turn out to be oriented the wrong way, they are all reversed. The new faces take
+        /// the color of the shell (or of its solid). The change is undoable.
+        /// </summary>
+        /// <param name="facesToAdd">the faces to add</param>
+        /// <param name="facesToRemove">the faces of this shell to remove</param>
+        /// <returns>true if the shell is closed afterwards (no open edges), false otherwise</returns>
         public bool AddAndRemoveFaces(IEnumerable<Face> facesToAdd, IEnumerable<Face> facesToRemove)
         {
             using (new Changing(this, "CopyAll", this.Clone()))
@@ -5527,8 +5353,8 @@ namespace CADability.GeoObject
                 foreach (Edge edg in disconnectedEdges)
                 {
                     HashSet<Edge> commonVertex = new HashSet<Edge>();
-                    commonVertex.UnionWith(oldToNewVertices[edg.Vertex1].AllEdges);
-                    commonVertex.IntersectWith(oldToNewVertices[edg.Vertex2].AllEdges);
+                    if (oldToNewVertices.TryGetValue(edg.Vertex1, out Vertex vtxfound)) commonVertex.UnionWith(vtxfound.AllEdges);
+                    if (oldToNewVertices.TryGetValue(edg.Vertex2, out vtxfound)) commonVertex.IntersectWith(vtxfound.AllEdges);
                     // this should be at least one edge
                     Edge toConnectWith = null;
                     if (commonVertex.Count > 1)
@@ -5586,7 +5412,7 @@ namespace CADability.GeoObject
             // we assume everything is topologically ok, i.e. all edges are connected and have common vertices
             foreach (Vertex vtx in Vertices)
             {
-                Set<Face> involvedFaces = new Set<Face>();
+                HashSet<Face> involvedFaces = new HashSet<Face>();
                 foreach (Edge edg in vtx.AllEdges)
                 {
                     if (edg.PrimaryFace != null) involvedFaces.Add(edg.PrimaryFace);
@@ -5653,17 +5479,24 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// Merges vertices of this shell that have (almost) the same position (within 1e-8 of the size of the shell, but less than
+        /// half the length of its shortest edge) into a single vertex and repairs the connections of the faces afterwards. Needed
+        /// after operations that may have created duplicate vertices, e.g. when edges have been recomputed.
+        /// </summary>
         public void RecalcVertices()
         {
-            BoundingCube ext = GetExtent(0.0);
+            BoundingBox ext = GetExtent(0.0);
             ext.Expand(ext.Size * 1e-3);
-            double prec = ext.Size * 1e-8;
+            // not within 1e-8 of the size alone: these may be the vertices of a small feature, see Edge.VertexMergeDistance.
+            // Not the Edges of the shell: they are cached, and this method is called while a shell is still being built.
+            double prec = Edge.VertexMergeDistance(Faces.SelectMany(face => face.AllEdges), ext.Size, ext.Size * 1e-8);
             OctTree<Vertex> vertexOctTree = new OctTree<Vertex>(ext, prec);
             Vertex[] allVertices = this.Vertices;
             for (int i = 0; i < allVertices.Length; i++)
             {
                 bool duplicateFound = false;
-                Vertex[] close = vertexOctTree.GetObjectsFromBox(new BoundingCube(allVertices[i].Position, prec));
+                Vertex[] close = vertexOctTree.GetObjectsFromBox(new BoundingBox(allVertices[i].Position, prec));
                 for (int j = 0; j < close.Length; j++)
                 {
                     if ((allVertices[i].Position | close[j].Position) < prec)
@@ -5707,26 +5540,58 @@ namespace CADability.GeoObject
                         edg.Orient();
                     }
 
-                    if ((edg.Curve3D.StartPoint | edg.Vertex1.Position) > Precision.eps)
+                    // a GeneralCurve (e.g. RuledSurface.IntermediateCurve) cannot move its end points: leave it as it is,
+                    // a small gap to the vertex is better than failing the whole operation
+                    try
                     {
-                        edg.Curve3D.StartPoint = edg.Vertex1.Position;
+                        if ((edg.Curve3D.StartPoint | edg.Vertex1.Position) > Precision.eps)
+                        {
+                            edg.Curve3D.StartPoint = edg.Vertex1.Position;
+                        }
+                        if ((edg.Curve3D.EndPoint | edg.Vertex2.Position) > Precision.eps)
+                        {
+                            edg.Curve3D.EndPoint = edg.Vertex2.Position;
+                        }
                     }
-                    if ((edg.Curve3D.EndPoint | edg.Vertex2.Position) > Precision.eps)
-                    {
-                        edg.Curve3D.EndPoint = edg.Vertex2.Position;
-                    }
+                    catch (GeneralCurveException) { }
                     if (edg.Curve3D is InterpolatedDualSurfaceCurve)
                     {
-                        (edg.Curve3D as InterpolatedDualSurfaceCurve).Repair(edg.PrimaryFace.Area.GetExtent(), edg.SecondaryFace.Area.GetExtent());
+                        (edg.Curve3D as InterpolatedDualSurfaceCurve).Repair();
                     }
                 }
             }
+        }
+        /// <summary>
+        /// Whether <paramref name="face"/> has an edge without a 3d curve, i.e. an edge along a singularity of its surface,
+        /// e.g. the pole of a sphere.
+        /// </summary>
+        private static bool HasPoleEdge(Face face)
+        {
+            foreach (Edge e in face.AllEdges)
+            {
+                if (e.Curve3D == null) return true;
+            }
+            return false;
         }
         /// <summary>
         /// Adjacent faces that share a common surface are replaced by a single face
         /// </summary>
         /// <returns>Number of faces that have been combined</returns>
         public int CombineConnectedFaces()
+        {
+            return CombineConnectedFaces(true);
+        }
+        /// <summary>
+        /// <see cref="CombineConnectedFaces()"/> with the choice to leave out the copy of the whole shell, which is kept for
+        /// undo. A shell which only exists inside an operation (the working copies and the results of a
+        /// <see cref="BooleanOperation"/>) is in no model and can not be undone, and cloning it costs as much as combining it.
+        /// </summary>
+        /// <param name="undoable">false: no copy of the shell is made for undo</param>
+        /// <param name="allowClosedEdges">false: two edges are never combined into a single closed edge (a full circle with
+        /// one vertex). <see cref="BooleanOperation"/>, which ShapeIt's fillets, chamfers, PushPull, MakeHollow and offsets
+        /// are built on, does not support closed edges and passes false, as ShapeIt's combineEdges always did. The parametrics
+        /// handle them and prefer them.</param>
+        internal int CombineConnectedFaces(bool undoable, bool allowClosedEdges = true)
         {
 #if DEBUG
             if (!CheckConsistency()) { }
@@ -5735,7 +5600,7 @@ namespace CADability.GeoObject
 #if DEBUG
             if (!CheckConsistency()) { }
 #endif
-            Set<Face> allFaces = new Set<Face>(faces);
+            HashSet<Face> allFaces = new HashSet<Face>(faces);
 #if DEBUG
             foreach (Face fcdbg in allFaces)
             {
@@ -5753,17 +5618,17 @@ namespace CADability.GeoObject
                 }
             }
 #endif
-            using (new Changing(this, "CopyAll", this.Clone(new Dictionary<Edge, Edge>())))
+            using (undoable ? new Changing(this, "CopyAll", this.Clone(new Dictionary<Edge, Edge>())) : new Changing(this, true, false, "CopyAll"))
             {
                 double precision = this.GetExtent(0.0).Size * 1e-6;
                 bool combined = true;
                 int res = 0;
-                Set<Edge> edges = new Set<Edge>(Edges);
+                HashSet<Edge> edges = new HashSet<Edge>(Edges);
                 while (combined)
                 {
                     combined = false;
-                    Set<Edge> toRemove = null;
-                    Set<Edge> notSameSurface = new Set<Edge>();
+                    HashSet<Edge> toRemove = null;
+                    HashSet<Edge> notSameSurface = new HashSet<Edge>();
                     foreach (Edge edge in edges)
                     {
                         ModOp2D firstToSecond;
@@ -5772,41 +5637,52 @@ namespace CADability.GeoObject
                             edge.PrimaryFace != edge.SecondaryFace && firstToSecond.Determinant > 0) // firstToSecond.IsIsogonal: non periodic surfaces or spheres with different axis are not implemented yet
                         {
                             if (edge.PrimaryFace.Surface is CylindricalSurfaceNP || edge.PrimaryFace.Surface is SphericalSurfaceNP || edge.PrimaryFace.Surface is ConicalSurfaceNP) continue;
-#if DEBUG
-                            foreach (Edge dbgedg in edge.PrimaryFace.Edges)
-                            {
-                                if (edge.Curve3D is InterpolatedDualSurfaceCurve)
-                                {
-                                    (edge.Curve3D as InterpolatedDualSurfaceCurve).CheckSurfaceParameters();
-                                }
+                            if ((edge.PrimaryFace.Surface.GetUSingularities().Length > 0 || edge.PrimaryFace.Surface.GetVSingularities().Length > 0) &&
+                                (HasPoleEdge(edge.PrimaryFace) || HasPoleEdge(edge.SecondaryFace)))
+                            {   // CombineWith does not adapt a pole edge, which spans the u (or v) range of one face at a singularity, to the
+                                // combined range: it shrank to a point, the combined face was missing a part (a sphere cut by a box whose
+                                // seam passes through the box). Combining is only for fewer faces, the result is right without it
+                                notSameSurface.Add(edge);
+                                continue;
                             }
-#endif
-                            if (edge.PrimaryFace.Surface.IsUPeriodic || edge.PrimaryFace.Surface.IsVPeriodic)
+                            // The combined face is the secondary face of the edge, the primary one is removed. Which of the two faces
+                            // is the primary one is arbitrary, and it does not matter as long as both have the same surface. But they
+                            // may have the same surface within the precision only (the bottom of a box that reaches 1e-5 into the top
+                            // of a cube, left in the top face by a boolean operation): then the bigger face keeps its surface. With the
+                            // surface of the small one a face of a bar 3000 long moved by 1e-5 because of a box of 80 beside it.
+                            Face combinedFace = edge.SecondaryFace;
+                            Face faceToRemove = edge.PrimaryFace;
+                            if (SurfacesDiffer(faceToRemove, combinedFace, precision * 1e-6) && faceToRemove.GetExtent(0.0).Size > combinedFace.GetExtent(0.0).Size &&
+                                faceToRemove.Surface.SameGeometry(faceToRemove.GetUVBounds(), combinedFace.Surface, combinedFace.GetUVBounds(), precision, out ModOp2D swapped) && swapped.Determinant > 0)
+                            {
+                                (combinedFace, faceToRemove) = (faceToRemove, combinedFace);
+                                firstToSecond = swapped;
+                            }
+                            if (faceToRemove.Surface.IsUPeriodic || faceToRemove.Surface.IsVPeriodic)
                             {   // do not combine two faces, which are periodic and in the combination fill the whole period
                                 // these faces are explicitly kept separate
-                                Border outline = edge.PrimaryFace.Area.Outline;
+                                Border outline = faceToRemove.Area.Outline;
                                 ModOp2D inverse = firstToSecond.GetInverse();
                                 Border firstoutline = outline.GetModified(inverse);
-                                Border secondoutline = edge.SecondaryFace.Area.Outline.Clone();
+                                Border secondoutline = combinedFace.Area.Outline.Clone();
                                 BoundingRect ext = firstoutline.Extent;
                                 double w = ext.Width;
-                                (double du, double dv) = SurfaceHelper.AdjustPeriodic(edge.SecondaryFace.Surface, ext, secondoutline);
+                                (double du, double dv) = SurfaceHelper.AdjustPeriodic(combinedFace.Surface, ext, secondoutline);
                                 firstToSecond *= ModOp2D.Translate(du, dv);
                                 ext.MinMax(secondoutline.Extent);
-                                if (edge.SecondaryFace.Surface.IsUPeriodic && ext.Width >= edge.SecondaryFace.Surface.UPeriod * 0.75)
-                                {   // special case for cylinder etc.
-                                    if (ext.Width >= edge.SecondaryFace.Surface.UPeriod * 0.75)
-                                    {
-                                        if (ext.Width > w * 1.1 || ext.Width > edge.SecondaryFace.Surface.UPeriod * 0.95) continue;
-                                    }
-                                }
-                                if (edge.SecondaryFace.Surface.IsVPeriodic && ext.Height >= edge.SecondaryFace.Surface.VPeriod * 0.75) continue;
+                                // trimmed to half period because of ConesCommonInsphereAtSeam.json
+                                if (combinedFace.Surface.IsUPeriodic && ext.Width >= combinedFace.Surface.UPeriod * 0.5) continue;
+                                //{   // special case for cylinder etc.
+                                //    if (ext.Width >= edge.SecondaryFace.Surface.UPeriod * 0.75)
+                                //    {
+                                //        if (ext.Width > w * 1.1 || ext.Width > edge.SecondaryFace.Surface.UPeriod * 0.95) continue;
+                                //    }
+                                //}
+                                if (combinedFace.Surface.IsVPeriodic && ext.Height >= combinedFace.Surface.VPeriod * 0.5) continue;
                             }
-                            if (edge.PrimaryFace.Surface is SurfaceOfRevolution) continue; // this must be fixed (e.g. in "1_Assembly_Light.stp")
-                            toRemove = edge.SecondaryFace.CombineWith(edge.PrimaryFace, firstToSecond);
+                            if (faceToRemove.Surface is SurfaceOfRevolution) continue; // this must be fixed (e.g. in "1_Assembly_Light.stp")
+                            toRemove = combinedFace.CombineWith(faceToRemove, firstToSecond);
                             // isolate the face, which will no longer be used:
-                            Face faceToRemove = edge.PrimaryFace;
-                            Face combinedFace = edge.SecondaryFace;
                             foreach (Edge edg in toRemove)
                             {
                                 edg.DisconnectFromFace(edg.SecondaryFace);
@@ -5820,7 +5696,10 @@ namespace CADability.GeoObject
                             }
                             foreach (Edge edge1 in combinedFace.Edges)
                             {
-                                edge1.UpdateInterpolatedDualSurfaceCurve();
+                                if (edge1.SecondaryFace != null && edge1.Curve3D != null)
+                                { // if not a pole
+                                    edge1.UpdateInterpolatedDualSurfaceCurve(edge1.PrimaryFace.Domain, edge1.SecondaryFace.Domain);
+                                }
                             }
                             if (toRemove != null && toRemove.Count > 0)
                             {
@@ -5828,6 +5707,7 @@ namespace CADability.GeoObject
                                 edges.RemoveMany(toRemove);
                                 allFaces.Remove(faceToRemove);
 #if DEBUG
+                                if (combinedFace.GetHashCode() == 367) combinedFace.AssureTriangles(0.1);
                                 if (!combinedFace.CheckConsistency())
                                 { }
 #endif
@@ -5855,7 +5735,7 @@ namespace CADability.GeoObject
                     }
                     int dbgedgecount = face.AllEdgesCount;
 #endif
-                    face.CombineConnectedSameSurfaceEdges();
+                    face.CombineConnectedSameSurfaceEdges(allowClosedEdges);
                     face.Owner = this;
 #if DEBUG
                     if (!face.CheckConsistency())
@@ -5871,6 +5751,29 @@ namespace CADability.GeoObject
             }
         }
         /// <summary>
+        /// Whether the surfaces of two faces, which are the same geometry within a precision, are apart by more than
+        /// <paramref name="tolerance"/> at a vertex of one of the faces (up to three vertices of each face are checked).
+        /// </summary>
+        private static bool SurfacesDiffer(Face face1, Face face2, double tolerance)
+        {
+            if (face1.Surface == face2.Surface) return false;
+            try
+            {
+                foreach ((Face of, Face on) in new[] { (face1, face2), (face2, face1) })
+                {
+                    Vertex[] vertices = of.Vertices;
+                    for (int i = 0; i < Math.Min(3, vertices.Length); i++)
+                    {
+                        // a vertex may be off its own surface, so compare the two surfaces at this point
+                        GeoPoint p = of.Surface.PointAt(of.Surface.PositionOf(vertices[i].Position));
+                        if ((on.Surface.PointAt(on.Surface.PositionOf(p)) | p) > tolerance) return true;
+                    }
+                }
+            }
+            catch (Exception e) when (!(e is OutOfMemoryException)) { }
+            return false;
+        }
+        /// <summary>
         /// Returns true, if this shell and the other shell describe the same form. The two shells may be at different positions in 3d space, but may not be rotated,
         /// i.e. must have the same orientation in 3d space.
         /// </summary>
@@ -5880,8 +5783,8 @@ namespace CADability.GeoObject
         /// <returns></returns>
         public bool SameForm(Shell other, double precision, out ModOp translation)
         {
-            BoundingCube ext1 = this.GetExtent(precision / 2.0);
-            BoundingCube ext2 = other.GetExtent(precision / 2.0);
+            BoundingBox ext1 = this.GetExtent(precision / 2.0);
+            BoundingBox ext2 = other.GetExtent(precision / 2.0);
             translation = ModOp.Translate(ext1.GetCenter() - ext2.GetCenter()); // sh2 wird verschoben und passt damit auf sh1
             if (Math.Abs(ext1.XDiff - ext2.XDiff) > precision) return false;
             if (Math.Abs(ext1.YDiff - ext2.YDiff) > precision) return false;
@@ -5910,7 +5813,7 @@ namespace CADability.GeoObject
                         // die gleiche Fläche, aber möglicherweise verschiedene uv-Systeme
                         SimpleShape fc2m = fc2.Area.GetModified(firstToSecond);
                         ModOp2D xTo1;
-                        if (fc2m.isCongruent(fc1.Area, sig1, out xTo1, precision))
+                        if (fc2m.IsCongruent(fc1.Area, sig1, out xTo1, precision))
                         {
                             if (Math.Abs(xTo1.Factor - 1.0) < 1e-6)
                             {
@@ -5924,6 +5827,11 @@ namespace CADability.GeoObject
             }
             return true;
         }
+        /// <summary>
+        /// Where <see cref="FindSameForm"/> looks for other instances of a form: with <c>searchX</c>, <c>searchY</c> and
+        /// <c>searchZ</c> only instances that are translated along that axis are accepted, with <c>searchAny</c> any
+        /// translation is accepted. (The candidate faces are currently collected along the x axis for all three axis modes.)
+        /// </summary>
         public enum FindSameFormSearchMode { searchX, searchY, searchZ, searchAny };
         /// <summary>
         /// Find other instances of the "form" given by the parameter form. The faces in form must be a subset of faces of this shell.
@@ -5936,8 +5844,8 @@ namespace CADability.GeoObject
         public Face[][] FindSameForm(Face[] form, double precision, FindSameFormSearchMode mode)
         {   // für FST (Montanari) geschrieben
             List<Face[]> res = new List<Face[]>();
-            Set<Face> formSet = new Set<Face>(form); // zum schnellen entscheiden, ob in der Form oder nicht
-            BoundingCube ext = GetExtent(precision);
+            HashSet<Face> formSet = new HashSet<Face>(form); // zum schnellen entscheiden, ob in der Form oder nicht
+            BoundingBox ext = GetExtent(precision);
             OctTree<Face> octtree = new OctTree<Face>(ext, precision); // mit allen faces außer den in form gegebenen
             for (int i = 0; i < faces.Length; i++)
             {
@@ -5945,11 +5853,11 @@ namespace CADability.GeoObject
                 octtree.AddObject(faces[i]);
             }
             Face biggestFace = null;
-            BoundingCube currentExt = BoundingCube.EmptyBoundingCube;
+            BoundingBox currentExt = BoundingBox.Empty;
             double maxSize = 0.0;
             for (int i = 0; i < form.Length; i++)
             {
-                BoundingCube e = form[i].GetExtent(precision);
+                BoundingBox e = form[i].GetExtent(precision);
                 double size = e.Size; // mit dem Volumen macht keinen Sinn, denn ebene Faces haben Volumen 0.0
                 if (size > maxSize)
                 {
@@ -5983,7 +5891,7 @@ namespace CADability.GeoObject
             for (int i = 0; i < candidates.Length; i++)
             {
                 dbg.Add(candidates[i]);
-                BoundingCube cext = candidates[i].GetExtent(precision);
+                BoundingBox cext = candidates[i].GetExtent(precision);
                 double size = cext.Size;
                 if (Math.Abs(size - maxSize) < 3 * precision)
                 {
@@ -6023,7 +5931,7 @@ namespace CADability.GeoObject
                 for (int j = 0; j < form.Length; j++)
                 {
                     if (form[j] == biggestFace) continue;
-                    BoundingCube bcform = form[j].GetBoundingCube();
+                    BoundingBox bcform = form[j].GetBoundingBox();
                     Face[] close = octtree.GetObjectsFromBox(bcform.Modify(translation[i]));
 #if DEBUG
                     GeoObjectList dbgcl = new GeoObject.GeoObjectList(close);
@@ -6037,7 +5945,7 @@ namespace CADability.GeoObject
                     {
                         if (translated.SameForm(close[k], fjext, fjsig, precision))
                         {
-                            if (((close[k].GetBoundingCube().GetCenter() - bcform.GetCenter()) - translation[i]).Length < precision)
+                            if (((close[k].GetBoundingBox().GetCenter() - bcform.GetCenter()) - translation[i]).Length < precision)
                             {
                                 fcs.Add(close[k]);
                                 added = true;
@@ -6062,7 +5970,7 @@ namespace CADability.GeoObject
             res.SetFaces(faces);
             if (tryToConnectOpenEdges)
             {
-                Set<Edge> open = new Set<Edge>(res.OpenEdges);
+                HashSet<Edge> open = new HashSet<Edge>(res.OpenEdges);
                 while (open.Count > 0)
                 {
                     Edge startWith = open.GetAny();
@@ -6092,24 +6000,6 @@ namespace CADability.GeoObject
             }
         }
 
-        internal void DisconnectSingularEdges()
-        {
-            foreach (Edge edg in Edges)
-            {
-                if (edg.Curve3D == null && edg.PrimaryFace != edg.SecondaryFace && edg.SecondaryFace != null)
-                {
-                    // eine singuläre Kante verbindet zwei faces. Diese verbindung aufheben, denn es handelt sich um eine "Überstülpunkg", z.B. das Innere eines sich
-                    // selbst überschneidenden Turos
-                    Face sf = edg.SecondaryFace;
-                    Edge newEdge = new Edge(sf, null, sf, edg.SecondaryCurve2D, edg.Forward(sf));
-                    newEdge.UseVertices(edg.Vertex1); // gibt ja nur einen
-                    edg.RemoveSecondaryFace();
-                    sf.ReplaceEdge(edg, newEdge);
-                    newEdge.RemoveSecondaryFace();
-                }
-            }
-            edges = null;
-        }
 
         /// <summary>
         /// Tries to find a feature like a drill hole or a part sticking out of the shell starting with this face.
@@ -6122,11 +6012,11 @@ namespace CADability.GeoObject
         {
             try
             {
-                Set<Face> featureFaces = new Set<Face>();
+                HashSet<Face> featureFaces = new HashSet<Face>();
                 featureFaces.Add(toStartWith); // start with the provided face as part of the feature
                 while (featureFaces.Count < Faces.Length) // not all faces used
                 {
-                    Set<Edge> openFeatureEdges = new Set<Edge>(); // open edges of the feature
+                    HashSet<Edge> openFeatureEdges = new HashSet<Edge>(); // open edges of the feature
                     foreach (Face fc in featureFaces)
                     {
                         foreach (Edge edg in fc.OutlineEdges)
@@ -6136,16 +6026,16 @@ namespace CADability.GeoObject
                     }
                     // try to find a loop from one of the open edges
                     List<Edge[]> loops = new List<Edge[]>();
-                    List<Set<Face>> outsideFaces = new List<Set<Face>>();
+                    List<HashSet<Face>> outsideFaces = new List<HashSet<Face>>();
                     foreach (Edge edg in openFeatureEdges)
                     {
-                        Set<Face> loopFaces = new Set<Face>(); // faces connecting to the loop but not part of the feature
+                        HashSet<Face> loopFaces = new HashSet<Face>(); // faces connecting to the loop but not part of the feature
                         Edge[] loop = FindHole(edg, featureFaces, loopFaces);
                         if (loop != null)
                         {
                             // found a loop making a hole on the loopfaces and beeing connected to one of the open edges of the feature
                             // make sure not to add a loop already created
-                            Set<Edge> thisLoop = new Set<Edge>(loop);
+                            HashSet<Edge> thisLoop = new HashSet<Edge>(loop);
                             bool foundloop = false;
                             for (int i = 0; i < loops.Count; i++)
                             {
@@ -6164,12 +6054,12 @@ namespace CADability.GeoObject
                     }
                     if (loops.Count > 0)
                     {
-                        Set<Edge> barrier = new Set<Edge>(); // barrier is a set of edges which should isolate the feature, it consist of one ore more loops
+                        HashSet<Edge> barrier = new HashSet<Edge>(); // barrier is a set of edges which should isolate the feature, it consist of one ore more loops
                         for (int i = 0; i < loops.Count; i++)
                         {
                             barrier.AddMany(loops[i]);
                         }
-                        Set<Face> testFeature = new Set<Face>(featureFaces);
+                        HashSet<Face> testFeature = new HashSet<Face>(featureFaces);
                         if (CollectFaces(testFeature, barrier))
                         {   // there is a true subset of this shell isolated by the barrier, which makes the feature
                             Dictionary<Edge, Edge> clonedEdges = new Dictionary<Edge, Edge>();
@@ -6226,7 +6116,7 @@ namespace CADability.GeoObject
                         }
                     }
                     bool found = false;
-                    Set<Edge> loopEdges = new Set<Edge>();
+                    HashSet<Edge> loopEdges = new HashSet<Edge>();
                     for (int i = 0; i < loops.Count; i++) loopEdges.AddMany(loops[i]);
                     foreach (Edge edg in openFeatureEdges)
                     {
@@ -6250,11 +6140,11 @@ namespace CADability.GeoObject
             return null;
         }
 
-        private bool CollectFaces(Set<Face> faces, Set<Edge> barrier)
+        private bool CollectFaces(HashSet<Face> faces, HashSet<Edge> barrier)
         {
             do
             {
-                Set<Face> toAdd = new Set<Face>();
+                HashSet<Face> toAdd = new HashSet<Face>();
                 foreach (Face fc in faces)
                 {
                     foreach (Edge edg in fc.AllEdges)
@@ -6272,7 +6162,7 @@ namespace CADability.GeoObject
             return (faces.Count < this.faces.Length);
         }
 
-        private static Edge[] FindHole(Edge toStartWith, Set<Face> toAvoid, Set<Face> loopFaces)
+        private static Edge[] FindHole(Edge toStartWith, HashSet<Face> toAvoid, HashSet<Face> loopFaces)
         {
             List<Edge> res = new List<Edge>();
             Face onThisFace;
@@ -6323,7 +6213,7 @@ namespace CADability.GeoObject
                     }
                     if (goOnWith != null)
                     {
-                        ICurve2D c2d = goOnWith.Curve2D(goOnFace).Clone(); // Clone is needed because of interpolatedDualSurfaceCurve.ProjectedCurve.GetModified, which changes the 3d curve
+                        ICurve2D c2d = goOnWith.Curve2D(goOnFace).Clone(); // Clone was needed because InterpolatedDualSurfaceCurve.ProjectedCurve.GetModified changed the 3d curve
                         if (!toMainFace.IsIdentity) c2d = c2d.GetModified(toMainFace);
                         loop.Add(c2d);
                         res.Add(goOnWith);
@@ -6342,17 +6232,17 @@ namespace CADability.GeoObject
         /// All edges in edgeLoop join one of the faces in facesToCutoff. These parts of the shell will not be used.
         /// At this loop, which remains open in the first step, the resulting shell will be closed by faces with surfaces from facesToCutOff.
         /// </summary>
-        /// <param name="edge"></param>
-        /// <param name="face"></param>
+        /// <param name="edgeLoop">a closed loop of edges of this shell, at which the shell is split</param>
+        /// <param name="facesToCutOff">faces of this shell adjacent to the loop: the part of the shell containing them is cut off and their surfaces close the resulting shell</param>
         /// <returns></returns>
         public Shell FeatureFromEdges(Edge[] edgeLoop, Face[] facesToCutOff)
         {
             Dictionary<Edge, Edge> clonedEdges = new Dictionary<Edge, Edge>();
             Shell res = Clone(clonedEdges);
             // res and this contain the same faces in the same order
-            Set<Face> originalOutsideFaces = new Set<Face>(facesToCutOff); // Original-Faces not belonging to the feature
-            Set<Face> outsideFaces = new Set<Face>(); // Faces not belonging to the feature (in the clone)
-            Set<Face> featureFaces = new Set<Face>(); // Faces belonging to the feature (in the clone)
+            HashSet<Face> originalOutsideFaces = new HashSet<Face>(facesToCutOff); // Original-Faces not belonging to the feature
+            HashSet<Face> outsideFaces = new HashSet<Face>(); // Faces not belonging to the feature (in the clone)
+            HashSet<Face> featureFaces = new HashSet<Face>(); // Faces belonging to the feature (in the clone)
             Dictionary<Face, int> faceToIndex = new Dictionary<Face, int>();
             for (int i = 0; i < Faces.Length; i++)
             {
@@ -6379,7 +6269,7 @@ namespace CADability.GeoObject
                     featureFaces.Add(res.Faces[faceToIndex[edgeLoop[i].PrimaryFace]]);
                 }
             }
-            Set<Face> saveFeatureFaces = new Set<Face>(featureFaces); // maybe we need this later, when the feature is not closed
+            HashSet<Face> saveFeatureFaces = new HashSet<Face>(featureFaces); // maybe we need this later, when the feature is not closed
             foreach (Face fce in outsideFaces)
             {
                 res.RemoveFace(fce);
@@ -6426,7 +6316,7 @@ namespace CADability.GeoObject
                 saveFeatureFaces.Add(lid);
                 Face toCloseWith = null;
                 bool singleSurface = true;
-                Set<Edge> openEdges = new Set<Edge>();
+                HashSet<Edge> openEdges = new HashSet<Edge>();
                 foreach (Face fce in saveFeatureFaces)
                 {
                     foreach (Edge edg in fce.Edges)
@@ -6586,18 +6476,81 @@ namespace CADability.GeoObject
                     connectedEdges.ExceptWith(res); // and not the already found edges
                     foreach (Edge connectedEdge in connectedEdges)
                     {
-                        if (((connectedEdge.PrimaryFace == edge.PrimaryFace || connectedEdge.PrimaryFace.SameSurface(edge.PrimaryFace)) &&
-                            (connectedEdge.SecondaryFace == edge.SecondaryFace || connectedEdge.SecondaryFace.SameSurface(edge.SecondaryFace))) ||
-                            ((connectedEdge.SecondaryFace == edge.PrimaryFace || connectedEdge.SecondaryFace.SameSurface(edge.PrimaryFace)) &&
-                            (connectedEdge.PrimaryFace == edge.SecondaryFace || connectedEdge.PrimaryFace.SameSurface(edge.SecondaryFace))))
+                        if (connectedEdge.SecondaryFace != null) // not a pole
                         {
-                            if (res.Add(connectedEdge)) added.Add(connectedEdge);
+                            if (((connectedEdge.PrimaryFace == edge.PrimaryFace || connectedEdge.PrimaryFace.SameSurface(edge.PrimaryFace)) &&
+                                (connectedEdge.SecondaryFace == edge.SecondaryFace || connectedEdge.SecondaryFace.SameSurface(edge.SecondaryFace))) ||
+                                ((connectedEdge.SecondaryFace == edge.PrimaryFace || connectedEdge.SecondaryFace.SameSurface(edge.PrimaryFace)) &&
+                                (connectedEdge.PrimaryFace == edge.SecondaryFace || connectedEdge.PrimaryFace.SameSurface(edge.SecondaryFace))))
+                            {
+                                if (res.Add(connectedEdge)) added.Add(connectedEdge);
+                            }
                         }
                     }
                 }
                 edgesToIterate = added;
             }
             return res;
+        }
+        /// <summary>
+        /// The provided <paramref name="edges"/> together with all edges that continue them tangentially: at a vertex,
+        /// an edge continues another edge if its direction pointing away from the vertex is opposite to the direction
+        /// of the other edge pointing away from the vertex. This is repeated with the found edges, so the result contains
+        /// the whole tangential chains. At each vertex only the best continuation is followed. Seams (edges connecting
+        /// the same surface) and poles are never part of a chain.
+        /// </summary>
+        /// <param name="edges">The edges to start with</param>
+        /// <param name="maxAngle">The maximum deviation from a tangential connection in radians</param>
+        /// <returns>The starting edges and the tangentially connected edges</returns>
+        public static HashSet<Edge> TangentiallyConnectedEdges(IEnumerable<Edge> edges, double maxAngle = 1e-2)
+        {
+            HashSet<Edge> res = new HashSet<Edge>(edges);
+            Queue<Edge> toIterate = new Queue<Edge>(res);
+            double minCos = Math.Cos(maxAngle);
+            while (toIterate.Count > 0)
+            {
+                Edge edge = toIterate.Dequeue();
+                foreach ((Vertex vtx, GeoVector dir) in DirectionsAwayFromVertices(edge))
+                {
+                    Edge best = null;
+                    double bestCos = minCos;
+                    foreach (Edge candidate in vtx.Edges)
+                    {
+                        if (candidate == edge || candidate.SecondaryFace == null) continue;
+                        if (candidate.ConnectsSameSurfaces()) continue; // a seam is no real edge
+                        foreach ((Vertex cvtx, GeoVector cdir) in DirectionsAwayFromVertices(candidate))
+                        {
+                            if (cvtx != vtx) continue;
+                            double cos = -(dir * cdir); // both are normalized, opposite directions are a tangential continuation
+                            if (cos > bestCos)
+                            {
+                                bestCos = cos;
+                                best = candidate;
+                            }
+                        }
+                    }
+                    if (best != null && res.Add(best)) toIterate.Enqueue(best);
+                }
+            }
+            return res;
+        }
+        /// <summary>
+        /// The vertices of <paramref name="edge"/> together with the normalized direction of the edge pointing away from
+        /// the respective vertex. A closed edge yields its only vertex twice, with the start and the reversed end direction.
+        /// </summary>
+        private static IEnumerable<(Vertex, GeoVector)> DirectionsAwayFromVertices(Edge edge)
+        {
+            if (edge.Curve3D == null) yield break;
+            if (edge.Vertex1 != null)
+            {
+                GeoVector dir = edge.Curve3D.StartDirection;
+                if (!dir.IsNullVector()) yield return (edge.Vertex1, dir.Normalized);
+            }
+            if (edge.Vertex2 != null)
+            {
+                GeoVector dir = -edge.Curve3D.EndDirection;
+                if (!dir.IsNullVector()) yield return (edge.Vertex2, dir.Normalized);
+            }
         }
         /// <summary>
         /// Collect all faces which are connected to the provided <paramref name="faces"/> and are part of the same surface geometry 
@@ -6680,54 +6633,219 @@ namespace CADability.GeoObject
             HashSet<Face> allFaces = new HashSet<Face>(Faces);
             allFaces.ExceptWith(featureFaces);
             if (allFaces.Count() < featureFaces.Count()) featureFaces = allFaces; // the feature part is the one with less faces. We could also use the smaller surface area.
-            // Now we have to create new Faces, which seperate the feature from the remainning shell. The remaining shell and the feature are both open shells.
-            // For each loop there will be a shell (often only a single face), which can be used to close the remaining (big) shell and
-            // the feature.
+                                                                                  // Now we have to create new Faces, which seperate the feature from the remainning shell. The remaining shell and the feature are both open shells.
+                                                                                  // For each loop there will be a shell (often only a single face), which can be used to close the remaining (big) shell and
+                                                                                  // the feature.
             isGap = false;
             connection = new List<Face>();
             foreach (Edge[] loop in loops)
             {
                 IEnumerable<Face> connect = CloseEdgeLoop(loop, featureFaces as HashSet<Face>);
-                if (connect != null)
+                if (connect == null) return false;
+                foreach (Face f1 in connect)
                 {
-                    // faces in connect may not be reverse oriented faces of featur faces
-                    foreach (Face f1 in connect)
+                    if (f1 == null) continue;
+                    OrientLikeFeature(f1, loop, featureFaces as HashSet<Face>);
+                    // faces in connect may not be reverse oriented faces of feature faces
+                    foreach (Face f2 in featureFaces)
                     {
-                        foreach (Face f2 in featureFaces)
+                        if (f2 == null) continue;
+                        if (f1.Surface.SameGeometry(f1.Domain, f2.Surface, f2.Domain, Precision.eps, out _))
                         {
-                            if (f1.Surface.SameGeometry(f1.Domain, f2.Surface, f2.Domain, Precision.eps, out _))
-                            {
-                                GeoPoint p1 = f1.Surface.PointAt(f1.Domain.GetCenter());
-                                GeoVector n1 = f1.Surface.GetNormal(f1.Domain.GetCenter());
-                                GeoVector n2 = f2.Surface.GetNormal(f2.PositionOf(p1));
-                                if (Precision.SameNotOppositeDirection(n1, -n2)) return false; // two faces are reverse with geometric identical surfaces
-                                // this happens, when a plane as the only start face is closed by the same plane
-                            }
+                            GeoPoint p1 = f1.Surface.PointAt(f1.Domain.GetCenter());
+                            GeoVector n1 = f1.Surface.GetNormal(f1.Domain.GetCenter());
+                            GeoVector n2 = f2.Surface.GetNormal(f2.PositionOf(p1));
+                            if (Precision.SameNotOppositeDirection(n1, -n2)) return false; // two faces are reverse with geometric identical surfaces
+                                                                                           // this happens, when a plane as the only start face is closed by the same plane
                         }
                     }
-                    connection.AddRange(connect);
-                    // in order to find the orientation (is this a hole or a detail sticking out) we need an edge of the loop and find the corresponding edge in the connected faces
-                    Edge l0 = loop[0];
-                    bool forward = false;
-                    if (featureFaces.Contains(l0.PrimaryFace)) forward = l0.Forward(l0.PrimaryFace);
-                    else if (l0.SecondaryFace != null) forward = l0.Forward(l0.SecondaryFace);
-                    // find a matching edge:
-                    var matchingEdge = connect
-                        .SelectMany(face => face.AllEdges)
-                        .FirstOrDefault(edge => edge.SecondaryFace == null && edge.Curve3D.SameGeometry(l0.Curve3D, Precision.eps));
-                    // check the direction of the matching edge
-                    // feature orientation is not correctly calculated here: when there are two loops and one is filled with existing faces, the other with
-                    // newly created faces, the result is ambiguous
-                    if (matchingEdge != null)
-                    {
-                        isGap = (l0.Curve3D.DirectionAt(0.5) * matchingEdge.Curve3D.DirectionAt(0.5) > 0)
-                            ? matchingEdge.Forward(matchingEdge.PrimaryFace) == forward
-                            : matchingEdge.Forward(matchingEdge.PrimaryFace) != forward;
-                    }
+                    connection.Add(f1);
                 }
-                else return false;
             }
-            return featureFaces.Any() && connection.Any();
+            if (!featureFaces.Any() || !connection.Any()) return false;
+            isGap = EnclosesInward(featureFaces, connection);
+            return true;
+        }
+
+        /// <summary>
+        /// Orient <paramref name="cap"/>, a face closing <paramref name="loop"/>, like the <paramref name="featureFaces"/>: in a consistently
+        /// oriented shell two faces traverse their common edge in opposite directions. So the cap must traverse a loop edge
+        /// opposite to the feature face at this edge. Then, reversed, the cap closes the rest of the shell (see <see cref="NamedFeature"/>).
+        /// </summary>
+        private static void OrientLikeFeature(Face cap, Edge[] loop, HashSet<Face> featureFaces)
+        {
+            foreach (Edge capEdge in cap.AllEdges)
+            {
+                if (capEdge.SecondaryFace != null || capEdge.Curve3D == null) continue;
+                foreach (Edge loopEdge in loop)
+                {
+                    if (loopEdge.Curve3D == null || !loopEdge.Curve3D.SameGeometry(capEdge.Curve3D, Precision.eps)) continue;
+                    Face featureFace = featureFaces.Contains(loopEdge.PrimaryFace) ? loopEdge.PrimaryFace : loopEdge.SecondaryFace;
+                    if (featureFace == null || !featureFaces.Contains(featureFace)) continue;
+                    // traversal directions of both faces, measured against the direction of the loop edge's curve at a common point
+                    GeoPoint p = capEdge.Curve3D.PointAt(0.5);
+                    bool sameCurveDirection = capEdge.Curve3D.DirectionAt(0.5) * loopEdge.Curve3D.DirectionAt(loopEdge.Curve3D.PositionOf(p)) > 0;
+                    bool featureForward = loopEdge.Forward(featureFace);
+                    bool capForward = capEdge.Forward(cap) == sameCurveDirection;
+                    if (capForward == featureForward) cap.ReverseOrientation();
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// True, when the <paramref name="featureFaces"/> closed by the <paramref name="caps"/> enclose their volume with inward
+        /// pointing normals, i.e. the feature faces point into the feature volume and the feature is a gap (a hole). The faces are
+        /// cloned, connected and oriented outward; a feature face which had to be reversed tells a gap. The orientation of the
+        /// caps does not matter.
+        /// </summary>
+        private static bool EnclosesInward(IEnumerable<Face> featureFaces, IEnumerable<Face> caps)
+        {
+            Dictionary<Edge, Edge> clonedEdges = new Dictionary<Edge, Edge>();
+            Dictionary<Vertex, Vertex> clonedVertices = new Dictionary<Vertex, Vertex>();
+            List<Face> faces = featureFaces.Select(f => f.Clone(clonedEdges, clonedVertices)).ToList();
+            GeoPoint2D uv = faces[0].Area.GetSomeInnerPoint();
+            GeoPoint testPoint = faces[0].Surface.PointAt(uv);
+            GeoVector normal = faces[0].Surface.GetNormal(uv);
+            faces.AddRange(caps.Select(f => f.Clone() as Face));
+            BoundingBox ext = BoundingBox.Empty;
+            foreach (Face face in faces) ext.MinMax(face.GetExtent(0.0));
+            ConnectFaces(faces.ToArray(), Math.Max(Precision.eps, ext.Size * 1e-6));
+            Shell closed = FromFaces(faces.ToArray());
+            closed.AssertOutwardOrientation();
+            return normal * faces[0].Surface.GetNormal(faces[0].Surface.PositionOf(testPoint)) < 0;
+        }
+
+        /// <summary>
+        /// The named feature <paramref name="face"/> belongs to (see <see cref="AddFeature"/>), with the caps that close
+        /// it. When the face belongs to several features (a feature made inside another one), the one with the fewest faces
+        /// is taken, the most specific.
+        /// </summary>
+        /// <param name="face">a face of this shell</param>
+        /// <param name="featureName">the name of the feature</param>
+        /// <param name="featureFaces">all faces of this shell with this feature name</param>
+        /// <param name="caps">see <see cref="NamedFeature"/></param>
+        /// <param name="isGap">see <see cref="NamedFeature"/></param>
+        /// <returns>false when the face belongs to no feature, or when its feature cannot be closed</returns>
+        public bool FeatureOfFace(Face face, out string featureName, out List<Face> featureFaces, out List<Face> caps, out bool isGap)
+        {
+            featureName = null;
+            featureFaces = null;
+            caps = null;
+            isGap = false;
+            if (!(face.UserData.GetData("CADability.Feature") is HashSet<string> names) || names.Count == 0) return false;
+            Dictionary<string, HashSet<Face>> features = GetFeatures();
+            featureName = names.Where(n => features.ContainsKey(n)).OrderBy(n => features[n].Count).FirstOrDefault();
+            if (featureName == null) return false;
+            return NamedFeature(featureName, out featureFaces, out caps, out isGap);
+        }
+
+        /// <summary>
+        /// The faces of the named feature <paramref name="featureName"/> and the caps that close it: the feature faces are
+        /// an open part of this shell, bounded by loops of edges to the other faces. A loop is closed by a cap when all
+        /// faces of the shell around it have the same surface (e.g. a hole in a plane, a slot in a cylinder): the cap is
+        /// the part of that surface inside the loop. Where the loop winds around that surface, e.g. around the wall of
+        /// another hole that ends in this one, it encloses no part of it; then the surface of the feature faces along the
+        /// loop is continued across it (the window in the wall of this hole). Together with the feature faces the caps
+        /// make a closed shell, and together with the rest of this shell they close the gap the feature leaves when it
+        /// is removed.
+        /// <para>
+        /// The caps are oriented as <see cref="FeatureFromLoops"/> returns its connection: reversed they close the rest of
+        /// this shell. So a cap on the surface around the loop points against it, a cap on the surface of the feature
+        /// points like the feature faces.
+        /// </para>
+        /// </summary>
+        /// <param name="featureName">a name given with <see cref="AddFeature"/></param>
+        /// <param name="featureFaces">the faces of this shell with this feature name</param>
+        /// <param name="caps">one new face for each loop</param>
+        /// <param name="isGap">the feature lies inside the surface around it (a hole), not outside of it (a boss)</param>
+        /// <returns>false when there is no such feature, or when a loop is surrounded by different surfaces</returns>
+        public bool NamedFeature(string featureName, out List<Face> featureFaces, out List<Face> caps, out bool isGap)
+        {
+            featureFaces = Faces.Where(f => f.UserData.GetData("CADability.Feature") is HashSet<string> names && names.Contains(featureName)).ToList();
+            caps = new List<Face>();
+            isGap = false;
+            if (featureFaces.Count == 0) return false;
+            HashSet<Face> inFeature = new HashSet<Face>(featureFaces);
+            List<Edge> border = Edges.Where(e => e.SecondaryFace != null && inFeature.Contains(e.PrimaryFace) != inFeature.Contains(e.SecondaryFace)).ToList();
+            if (border.Count == 0) return false; // the whole shell, or not connected to the rest
+            List<Edge[]> loops = sortLoops(border, false);
+            if (loops == null || loops.Sum(l => l.Length) != border.Count) return false; // a border that does not make closed loops
+            double deepest = 0.0; // the feature point farthest from the surface around it decides whether it is a gap
+            foreach (Edge[] loop in loops)
+            {
+                Face surrounding = CommonSurfaceFace(loop.Select(e => inFeature.Contains(e.PrimaryFace) ? e.SecondaryFace : e.PrimaryFace));
+                Face inside = CommonSurfaceFace(loop.Select(e => inFeature.Contains(e.PrimaryFace) ? e.PrimaryFace : e.SecondaryFace));
+                Face cap = null;
+                bool onSurrounding = surrounding != null && !WindsAround(surrounding.Surface, loop);
+                if (onSurrounding) cap = Face.MakeFace(surrounding.Surface.Clone(), loop.Where(e => e.Curve3D != null).Select(e => e.Curve3D));
+                else if (inside != null && !WindsAround(inside.Surface, loop)) cap = Face.MakeFace(inside.Surface.Clone(), loop.Where(e => e.Curve3D != null).Select(e => e.Curve3D));
+                if (cap == null) return false; // closing a loop with different surfaces is not supported yet
+                // orient it: compare the normals at an inner point of the cap
+                Face orientation = onSurrounding ? surrounding : inside;
+                GeoPoint2D uv = cap.Area.GetSomeInnerPoint();
+                GeoPoint p = cap.Surface.PointAt(uv);
+                bool same = cap.Surface.GetNormal(uv) * orientation.Surface.GetNormal(orientation.Surface.PositionOf(p)) > 0;
+                if (same == onSurrounding) cap.ReverseOrientation();
+                caps.Add(cap);
+                if (!onSurrounding) continue; // a window inside the feature tells nothing about where it lies
+                foreach (Face featureFace in featureFaces)
+                {
+                    GeoPoint q = featureFace.Surface.PointAt(featureFace.Area.GetSomeInnerPoint());
+                    GeoPoint2D quv = surrounding.Surface.PositionOf(q);
+                    double distance = (q - surrounding.Surface.PointAt(quv)) * surrounding.Surface.GetNormal(quv).Normalized;
+                    if (Math.Abs(distance) > Math.Abs(deepest)) deepest = distance;
+                }
+            }
+            isGap = deepest < 0; // below the outward oriented surface around it
+            return true;
+        }
+
+        /// <summary>One of the faces when all of them have the same surface, null otherwise.</summary>
+        private static Face CommonSurfaceFace(IEnumerable<Face> faces)
+        {
+            Face first = null;
+            foreach (Face face in faces)
+            {
+                if (face == null) return null;
+                if (first == null) first = face;
+                else if (face != first && !first.SameSurface(face)) return null;
+            }
+            return first;
+        }
+
+        /// <summary>
+        /// Whether a closed loop of edges winds around a periodic direction of the surface, like a circle around a
+        /// cylinder: then it encloses no part of the surface. The points along the loop are followed in the parameter
+        /// space of the surface, and the steps add up to a full period.
+        /// </summary>
+        private static bool WindsAround(ISurface surface, Edge[] loop)
+        {
+            if (!surface.IsUPeriodic && !surface.IsVPeriodic) return false;
+            // the vertex the loop starts with: the one of the first edge that the second does not touch
+            Vertex current = loop[0].Vertex1;
+            if (loop.Length > 1 && (loop[1].Vertex1 == current || loop[1].Vertex2 == current)) current = loop[0].Vertex2;
+            double du = 0.0, dv = 0.0;
+            GeoPoint2D last = surface.PositionOf(current.Position);
+            foreach (Edge edge in loop)
+            {
+                bool forward = edge.Vertex1 == current;
+                current = forward ? edge.Vertex2 : edge.Vertex1;
+                if (edge.Curve3D == null) continue; // a pole
+                const int n = 16;
+                for (int i = 1; i <= n; i++)
+                {
+                    double t = forward ? (double)i / n : 1.0 - (double)i / n;
+                    GeoPoint2D uv = surface.PositionOf(edge.Curve3D.PointAt(t));
+                    double stepU = uv.x - last.x, stepV = uv.y - last.y;
+                    if (surface.IsUPeriodic) stepU -= surface.UPeriod * Math.Round(stepU / surface.UPeriod);
+                    if (surface.IsVPeriodic) stepV -= surface.VPeriod * Math.Round(stepV / surface.VPeriod);
+                    du += stepU;
+                    dv += stepV;
+                    last = uv;
+                }
+            }
+            return (surface.IsUPeriodic && Math.Abs(du) > surface.UPeriod / 2) || (surface.IsVPeriodic && Math.Abs(dv) > surface.VPeriod / 2);
         }
 
         private IEnumerable<Face> CloseEdgeLoop(Edge[] loop, HashSet<Face> forbiddenFaces)
@@ -6750,22 +6868,27 @@ namespace CADability.GeoObject
                     }
                 }
             }
-            ICurve[] outline = new ICurve[loop.Length];
+            List<ICurve> outline = new List<ICurve>();
+#pragma warning disable CS0219 // only used by the code commented out below (as in ShapeIt)
+            bool hasPoles = false;
+#pragma warning restore CS0219
             for (int i = 0; i < loop.Length; i++)
             {
-                outline[i] = loop[i].Curve3D.Clone();
+                if (loop[i].Curve3D != null) outline.Add(loop[i].Curve3D.Clone());
+                else hasPoles = true;
             }
-            if (faceWithSurface != null)
-            {   // the only surface, which sourrounds the loop, makes the face we need to close the loop
-                Face res = Face.FromEdges(faceWithSurface.Surface.Clone(), new ICurve[][] { outline });
-                if (res != null) return new Face[] { res };
-            }
+            // the following is not working correctly, so we comment it out:
+            //if (faceWithSurface != null && !hasPoles)
+            //{   // the only surface, which sourrounds the loop, makes the face we need to close the loop
+            //    Face res = Face.FromEdges(faceWithSurface.Surface.Clone(), new ICurve[][] { outline.ToArray() });
+            //    if (res != null) return new Face[] { res };
+            //}
             if (Curves.GetCommonPlane(outline, out Plane commonPlane))
             {   // all curves of the loop are in a common plane: we can make a planar face to close the loop
                 // the orientation has to be considered!
                 PlaneSurface ps = new PlaneSurface(commonPlane);
-                Face res = Face.FromEdges(ps, new ICurve[][] { outline });
-                return new Face[] { res };
+                Face res = Face.FromEdges(ps, new ICurve[][] { outline.ToArray() });
+                if (res != null) return new Face[] { res };
             }
             if (boundingFaces.Count == 2 && loop.Length == 2)
             {   // two faces with different surfaces sourround the loop: try to find a common edge between those two faces and make
@@ -6778,7 +6901,7 @@ namespace CADability.GeoObject
                 {
                     Face res1 = Face.FromEdges(fc1.Surface.Clone(), new[] { new[] { loop[0].Curve3D, dscs[0].Curve3D } });
                     Face res2 = Face.FromEdges(fc1.Surface.Clone(), new[] { new[] { loop[1].Curve3D, dscs[0].Curve3D } });
-                    return new Face[] { res1, res2 };
+                    if (res1 != null && res2 != null) return new Face[] { res1, res2 };
                 }
             }
             if (loop.Length > 2)
@@ -6847,6 +6970,7 @@ namespace CADability.GeoObject
                             SurfaceHelper.AdjustPeriodic(surfaceList[j].Key, extj, ref uv);
                             extj.MinMax(uv);
                             // find domains for the intersection which include the two points
+                            if (exti.Width == 0 || exti.Height == 0 || extj.Width == 0 || extj.Height == 0) continue; // GetDualSurfaceCurves cannot handle this case
                             IDualSurfaceCurve[] dscs = surfaceList[i].Key.GetDualSurfaceCurves(exti, surfaceList[j].Key, extj, new List<GeoPoint> { sp, ep }, null);
                             if (dscs != null && dscs.Length == 1)
                             {
@@ -6890,7 +7014,7 @@ namespace CADability.GeoObject
         /// <param name="bounds"></param>
         private void CollectConnected(Face startWith, HashSet<Face> featureFaces, HashSet<Edge> bounds)
         {
-            if (startWith!=null && featureFaces.Add(startWith))
+            if (startWith != null && featureFaces.Add(startWith))
             {
                 foreach (Edge edge in startWith.AllEdges)
                 {
@@ -6938,7 +7062,10 @@ namespace CADability.GeoObject
         /// Returns "features" of the shell. A feature is a subset of the faces of the shell, which is seperated by the provided <paramref name="loops"/>. 
         /// Since such a feature has open edges, there is also a face or multiple faces, which close the feature to make it to a solid.
         /// </summary>
-        /// <param name="bounds"></param>
+        /// <param name="loops">the closed loops of edges, which delimit the features</param>
+        /// <param name="features">receives the features found: each is the set of faces reachable from <paramref name="startWith"/> without crossing the loops</param>
+        /// <param name="lids">receives the faces, which close a feature to a solid; currently only passed on to the recursive calls, nothing is added</param>
+        /// <param name="startWith">the faces to start from; the feature grows from these across all edges, which are not in <paramref name="loops"/></param>
         public void FeaturesFromEdges(List<Edge[]> loops, List<IEnumerable<Face>> features, List<IEnumerable<Face>> lids, IEnumerable<Face> startWith)
         {
             HashSet<Edge> margin = new HashSet<Edge>();
@@ -6982,6 +7109,15 @@ namespace CADability.GeoObject
                 collection.UnionWith(found);
             } while (true);
         }
+        /// <summary>
+        /// Extracts the parts of this shell delimited by the edges <paramref name="bounds"/> as separate closed shells. The
+        /// edges must form closed loops that separate the faces of this shell into parts (e.g. the edges where a boss meets
+        /// the base body). For each part, each loop is closed with a new face (cap) on the surface of the faces adjacent to
+        /// the loop on the other side, the part is cloned, connected with its caps and oriented outward. Parts for which no
+        /// cap could be made are skipped; this shell is not modified.
+        /// </summary>
+        /// <param name="bounds">the edges that delimit the parts</param>
+        /// <returns>a closed shell for each part, empty when the edges do not separate the shell</returns>
         public List<Shell> FeaturesFromEdges(ICollection<Edge> bounds)
         {
             List<Shell> res = new List<Shell>();
@@ -7079,17 +7215,17 @@ namespace CADability.GeoObject
             }
             return res;
         }
-        private static void AccumulateConnectedFaces(Set<Face> connectedFaces)
+        private static void AccumulateConnectedFaces(HashSet<Face> connectedFaces)
         {
-            Set<Edge> edgesToTest = new Set<Edge>();
+            HashSet<Edge> edgesToTest = new HashSet<Edge>();
             foreach (Face fce in connectedFaces)
             {
                 edgesToTest.AddMany(fce.AllEdges);
             }
-            Set<Edge> handledEdges = new Set<Edge>();
+            HashSet<Edge> handledEdges = new HashSet<Edge>();
             while (edgesToTest.Count > 0)
             {
-                Set<Edge> newEdges = new Set<Edge>();
+                HashSet<Edge> newEdges = new HashSet<Edge>();
                 foreach (Edge edg in edgesToTest)
                 {
                     if (handledEdges.Contains(edg)) continue;
@@ -7109,10 +7245,10 @@ namespace CADability.GeoObject
             }
         }
 
-        internal static Shell CollectConnected(Set<Face> allFaces)
+        internal static Shell CollectConnected(HashSet<Face> allFaces)
         {
-            Set<Face> connected = new Set<Face>();
-            Set<Edge> toCheck = new Set<Edge>();
+            HashSet<Face> connected = new HashSet<Face>();
+            HashSet<Edge> toCheck = new HashSet<Edge>();
             Face startWith = allFaces.GetAndRemoveAny();
             connected.Add(startWith);
             toCheck.AddMany(startWith.AllEdges);
@@ -7138,10 +7274,28 @@ namespace CADability.GeoObject
             return shell;
         }
 
+        /// <summary>
+        /// Writes the provided faces as a CLOSED_SHELL without a style. Used for the outer shell and the voids of a
+        /// BREP_WITH_VOIDS, see <see cref="Solid"/>. The faces need not belong to this shell (reversed cavity faces).
+        /// </summary>
+        internal int ExportClosedShell(ExportStep export, IEnumerable<Face> shellFaces, string name)
+        {
+            StringBuilder faceList = new StringBuilder();
+            foreach (Face fc in shellFaces)
+            {
+                int facenr = (fc as IExportStep).Export(export, false);
+                if (faceList.Length > 0) faceList.Append(",");
+                faceList.Append("#" + facenr.ToString());
+            }
+            return export.WriteDefinition("CLOSED_SHELL(" + ExportStep.StepString(name) + ",(" + faceList.ToString() + "))");
+        }
+
         int IExportStep.Export(ExportStep export, bool topLevel)
         {
             // #31=CLOSED_SHELL('Closed Shell',(#71,#102,#133,#155,#167,#179)) ;
             StringBuilder faceList = new StringBuilder();
+            // before the first vertex is written: a face all the way around a periodic surface gets a seam
+            for (int i = 0; i < faces.Length; i++) export.FindSeams(faces[i]);
             for (int i = 0; i < faces.Length; i++)
             {
                 int facenr = (faces[i] as IExportStep).Export(export, false);
@@ -7153,13 +7307,14 @@ namespace CADability.GeoObject
 #endif
             }
             int cs;
-            if (HasOpenEdgesExceptPoles())
+            // the two edges which are written as a seam are open edges here, but not in the file
+            if (OpenEdgesExceptPoles.Any(edge => !export.IsWrittenAsSeam(edge)))
             {
-                cs = export.WriteDefinition("OPEN_SHELL('" + NameOrEmpty + "',(" + faceList.ToString() + "))");
+                cs = export.WriteDefinition("OPEN_SHELL(" + ExportStep.StepString(NameOrEmpty) + ",(" + faceList.ToString() + "))");
             }
             else
             {
-                cs = export.WriteDefinition("CLOSED_SHELL('" + NameOrEmpty + "',(" + faceList.ToString() + "))");
+                cs = export.WriteDefinition("CLOSED_SHELL(" + ExportStep.StepString(NameOrEmpty) + ",(" + faceList.ToString() + "))");
             }
             if (Owner == null || (Owner is IColorDef && (Owner as IColorDef).ColorDef != colorDef))
             {
@@ -7169,11 +7324,11 @@ namespace CADability.GeoObject
             if (topLevel)
             {   // SHELL_BASED_SURFACE_MODEL is a Geometric_Representation_Item
                 int sbsm = export.WriteDefinition("SHELL_BASED_SURFACE_MODEL('',(#" + cs.ToString() + "))");
-                int product = export.WriteDefinition("PRODUCT( '" + NameOrEmpty + "','" + NameOrEmpty + "','',(#2))");
+                int product = export.WriteDefinition("PRODUCT( " + ExportStep.StepString(NameOrEmpty) + "," + ExportStep.StepString(NameOrEmpty) + ",'',(#2))");
                 int pdf = export.WriteDefinition("PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE( ' ', 'NONE', #" + product.ToString() + ", .NOT_KNOWN. )");
                 int pd = export.WriteDefinition("PRODUCT_DEFINITION( 'NONE', 'NONE', #" + pdf.ToString() + ", #3 )");
                 int pds = export.WriteDefinition("PRODUCT_DEFINITION_SHAPE( 'NONE', 'NONE', #" + pd.ToString() + " )");
-                int sr = export.WriteDefinition("ADVANCED_BREP_SHAPE_REPRESENTATION('" + NameOrEmpty + "', ( #" + sbsm.ToString() + "), #4 )");
+                int sr = export.WriteDefinition("ADVANCED_BREP_SHAPE_REPRESENTATION(" + ExportStep.StepString(NameOrEmpty) + ", ( #" + sbsm.ToString() + "), #4 )");
                 export.WriteDefinition("SHAPE_DEFINITION_REPRESENTATION( #" + pds.ToString() + ", #" + sr.ToString() + ")");
                 return sr;
             }
@@ -7183,94 +7338,14 @@ namespace CADability.GeoObject
             }
         }
 
-        private class ShellToSolid : ICommandHandler
-        {
-            private readonly Shell shell;
-            private readonly IFrame frame;
-            public ShellToSolid(Shell shell, IFrame frame)
-            {
-                this.shell = shell;
-                this.frame = frame;
-            }
 
-            bool ICommandHandler.OnCommand(string MenuId)
-            {
-                if (MenuId == "MenuId.Shell.ToSolid")
-                {
-                    IGeoObjectOwner owner = shell.Owner;
-                    Solid newSolid = null;
-                    if (shell.OpenEdges.Length > 0)
-                    {
-                        if (shell.CloseOpenEdges())
-                        {
-                            newSolid = Solid.MakeSolid(shell);
-                        }
-                    }
-                    else
-                    {
-                        newSolid = Solid.MakeSolid(shell);
-                    }
-                    // ActiveFrame.Frame;
-                    if (newSolid != null)
-                    {
-                        using (frame.Project.Undo.UndoFrame)
-                        {
-                            owner.Remove(shell);
-                            shell.Owner = newSolid; // unfortunately owner.Remove(shell) sets the shell.owner to null
-                            owner.Add(newSolid);
-                        }
-                    }
-                }
-                return false;
-            }
-
-            void ICommandHandler.OnSelected(MenuWithHandler selectedMenu, bool selected)
-            {
-
-            }
-
-            bool ICommandHandler.OnUpdateCommand(string MenuId, CommandState CommandState)
-            {
-                return MenuId == "MenuId.Shell.ToSolid";
-            }
-        }
         /// <summary>
-        /// Returns a menu, which is shown when there is a right click on the face
+        /// Extends the set <paramref name="faces"/> by all faces reachable from them across edges that are not in
+        /// <paramref name="barrier"/>: neighbours are added repeatedly until no more faces can be reached. Used to collect
+        /// the faces of a feature or of a part of a shell that is delimited by a loop of edges.
         /// </summary>
-        /// <param name="frame"></param>
-        /// <returns></returns>
-        internal MenuWithHandler[] GetContextMenu(IFrame frame)
-        {
-            List<MenuWithHandler> res = new List<MenuWithHandler>();
-            if (OpenEdges.Length == 0)
-            {
-                MenuWithHandler mhsol = new MenuWithHandler();
-                mhsol.ID = "MenuId.Shell.ToSolid";
-                mhsol.Text = StringTable.GetString("MenuId.Shell.ToSolid", StringTable.Category.label);
-                mhsol.Target = new ShellToSolid(this, frame);
-                res.Add(mhsol);
-            }
-            else
-            {
-                MenuWithHandler mhsol = new MenuWithHandler();
-                mhsol.ID = "MenuId.Shell.ToSolid";
-                mhsol.Text = StringTable.GetString("MenuId.Shell.CloseToSolid", StringTable.Category.label);
-                mhsol.Target = new ShellToSolid(this, frame);
-                res.Add(mhsol);
-            }
-            MenuWithHandler mhsel = new MenuWithHandler();
-            mhsel.ID = "MenuId.Selection.Set";
-            mhsel.Text = StringTable.GetString("MenuId.Selection.Set", StringTable.Category.label);
-            mhsel.Target = new SetSelection(this, frame.ActiveAction as SelectObjectsAction);
-            res.Add(mhsel);
-            MenuWithHandler mhadd = new MenuWithHandler();
-            mhadd.ID = "MenuId.Selection.Add";
-            mhadd.Text = StringTable.GetString("MenuId.Selection.Add", StringTable.Category.label);
-            mhadd.Target = new SetSelection(this, frame.ActiveAction as SelectObjectsAction);
-            res.Add(mhadd);
-            return res.ToArray();
-        }
-
+        /// <param name="faces">the faces to start with, receives the collected faces</param>
+        /// <param name="barrier">the edges that must not be crossed</param>
         public static void CombineFaces(HashSet<Face> faces, HashSet<Edge> barrier)
         {
             HashSet<Face> toAdd = new HashSet<Face>(faces);
@@ -7310,13 +7385,13 @@ namespace CADability.GeoObject
         /// </summary>
         /// <param name="other"></param>
         /// <returns></returns>
-        public Dictionary<Face,Face> GetRememberedDictionary(Shell other)
+        public Dictionary<Face, Face> GetRememberedDictionary(Shell other)
         {
             Dictionary<Face, Face> result = new Dictionary<Face, Face>();
             foreach (Face face in Faces)
             {
                 FaceReference fr = face.UserData.GetData("CADability.RememberFace") as FaceReference;
-                if (fr!=null) result[fr.Face] = face;
+                if (fr != null) result[fr.Face] = face;
             }
             return result;
         }
@@ -7342,7 +7417,7 @@ namespace CADability.GeoObject
             foreach (Face face in Faces)
             {
                 FaceReference fr = face.UserData.GetData("CADability.RememberFace") as FaceReference;
-                if (fr != null) 
+                if (fr != null)
                 {
                     if (!result.TryGetValue(fr.Face, out List<Face> list)) result[fr.Face] = list = new List<Face>();
                     list.Add(face);
@@ -7350,6 +7425,17 @@ namespace CADability.GeoObject
             }
             return result;
         }
+        /// <summary>
+        /// Finds the edge of this shell that corresponds to <paramref name="original"/>, an edge of another (e.g. an earlier)
+        /// version of this shell, after the faces have been matched with <see cref="RememberFaces"/> and
+        /// <see cref="GetRememberedMultiDictionary(Shell)"/>: among the edges between the faces corresponding to the two faces
+        /// of <paramref name="original"/>, the one whose midpoint is closest to the midpoint of the original is returned.
+        /// </summary>
+        /// <param name="original">the edge of the other shell; it must have two faces, which must be keys of
+        /// <paramref name="dictionary"/></param>
+        /// <param name="dictionary">maps the faces of the other shell to the corresponding faces of this shell</param>
+        /// <returns>the corresponding edge, or null when a face of <paramref name="original"/> has no counterpart or the
+        /// counterparts have no common edge</returns>
         public Edge GetCorrespondingEdge(Edge original, Dictionary<Face, List<Face>> dictionary)
         {
             Face f1 = original.PrimaryFace;
@@ -7367,6 +7453,33 @@ namespace CADability.GeoObject
             }
             GeoPoint cnt = original.Curve3D.PointAt(0.5);
             return commonEdges.MinBy(e => e.Curve3D.PointAt(0.5) | cnt);
+        }
+
+        public Edge FindSimilarEdge(Edge edge)
+        {
+            foreach (Edge e in Edges)
+            {
+                if (Precision.IsEqual(e.Vertex1.Position, edge.Vertex1.Position) && Precision.IsEqual(e.Vertex2.Position, edge.Vertex2.Position))
+                {
+                    if (e.Curve3D != null && e.Curve3D.SameGeometry(edge.Curve3D, Precision.eps)) return e;
+                }
+            }
+            return null;
+        }
+
+        public Face FindSimilarFace(Face face)
+        {
+            GeoPoint p = face.Surface.PointAt(face.Area.GetSomeInnerPoint());
+            foreach (Face f in Faces)
+            {
+                if (f.Contains(p, false) && f.Surface.SameGeometry(f.Domain, face.Surface, face.Domain, Precision.eps, out var _)) return f;
+            }
+            return null;
+        }
+
+        internal void InvalidateEdges()
+        {
+            edges = null;
         }
     }
 }

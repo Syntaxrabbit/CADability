@@ -1,6 +1,7 @@
 ﻿using CADability.GeoObject;
 using CADability.UserInterface;
 using System;
+using System.ComponentModel;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Reflection;
@@ -50,8 +51,7 @@ namespace CADability.Forms
         {
             return new Substitutes.PaintEventArgs()
             {
-                ClipRectangle = v.ClipRectangle,
-                Graphics = v.Graphics
+                ClipRectangle = v.ClipRectangle
             };
         }
         private IView view;
@@ -61,6 +61,8 @@ namespace CADability.Forms
         private string currenToolTip;
         private string currentCursor;
         private Action<int> callbackCollapsed;
+        // texts get their fonts from GDI as before issue #412, unless the application has chosen a font provider
+        static CadCanvas() { GdiFontProvider.MakeDefault(); }
         public CadCanvas() : base()
         {
             toolTip = new ToolTip();
@@ -71,6 +73,7 @@ namespace CADability.Forms
         static Dictionary<string, Cursor> cursorTable = new Dictionary<string, Cursor>();
 
         Rectangle ICanvas.ClientRectangle => base.ClientRectangle;
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public IFrame Frame { get; set; }
         string ICanvas.Cursor
         {
@@ -156,16 +159,14 @@ namespace CADability.Forms
         void ICanvas.ShowContextMenu(MenuWithHandler[] contextMenu, System.Drawing.Point viewPosition, Action<int> collapsed)
         {
             ContextMenuWithHandler cm = MenuManager.MakeContextMenu(contextMenu);
-            ContextMenu = cm; // need to set this in order to get the Collapse event
             callbackCollapsed = collapsed;
-            cm.Collapse += Cm_Collapse;
+            cm.Closed += Cm_Collapse;
             cm.UpdateCommand();
             cm.Show(this, viewPosition);
         }
 
-        private void Cm_Collapse(object sender, EventArgs e)
+        private void Cm_Collapse(object sender, ToolStripDropDownClosedEventArgs e)
         {
-            ContextMenu = null;
             callbackCollapsed?.Invoke(0);
             callbackCollapsed = null;
         }

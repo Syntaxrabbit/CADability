@@ -35,6 +35,11 @@ namespace CADability
         List<IGeoObject> MovedObjects { get; }
     }
 
+    /// <summary>
+    /// The list of the <see cref="IDrive"/>s of a <see cref="Model"/> (see <see cref="Model.AllDrives"/>), which move objects in the
+    /// <see cref="AnimatedView"/>. Drives are added with <see cref="Add"/> and removed with <see cref="Remove"/>; the list is serialized
+    /// together with the model.
+    /// </summary>
     [Serializable]
     public class DriveList : IEnumerable<IDrive>, ISerializable, IDeserializationCallback, IJsonSerialize
     {
@@ -170,13 +175,13 @@ namespace CADability
         // und deren XAchse die Richtung der Kurve in diesem Punkt
 
         /// <summary>
-        /// Defines a CurveDrive providing the curve for the movement and the object beeing moved.
+        /// Defines a CurveDrive providing the curve for the movement. The objects being moved are
+        /// specified by <see cref="IDrive.MovedObjects"/>.
         /// The currentPosition describes the position of the object as it is defined in the model
         /// relative to the startpoint of the curve. It must be between 0.0 and the
         /// <see cref="ICurve.Length">length</see> of the curve.
         /// </summary>
         /// <param name="along">Curve for the movement</param>
-        /// <param name="toMove">Object beeing moved</param>
         /// <param name="currentPosition">Current position of the object</param>
         public CurveDrive(ICurve along, double currentPosition)
             : this()
@@ -407,7 +412,9 @@ namespace CADability
         }
         #endregion
         #region IPropertyEntry implementation
+        /// <inheritdoc/>
         public override PropertyEntryType Flags => PropertyEntryType.Selectable | PropertyEntryType.ContextMenu | PropertyEntryType.LabelEditable | PropertyEntryType.GroupTitle | PropertyEntryType.HasSubEntries;
+        /// <inheritdoc/>
         public override string LabelText
         {
             get
@@ -419,6 +426,7 @@ namespace CADability
                 base.LabelText = value;
             }
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -427,10 +435,7 @@ namespace CADability
             }
         }
         IPropertyEntry[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -444,9 +449,9 @@ namespace CADability
                     res.Add(new GeoObjectListProperty(movedObjects, "Drive.MovedObjects", "MenuId.Drive.MovedObjects", this));
                     List<string> selections = new List<string>();
                     selections.Add(StringTable.GetString("CurveDrive.Independent"));
-                    if (propertyPage.ActiveView is AnimatedView)
+                    if (propertyPage.Frame.ActiveView is AnimatedView)
                     {
-                        AnimatedView av = propertyPage.ActiveView as AnimatedView;
+                        AnimatedView av = propertyPage.Frame.ActiveView as AnimatedView;
                         foreach (IDrive dv in av.DriveList)
                         {
                             if (dv != this && !DriveList.DependsOn(dv, this))
@@ -467,9 +472,9 @@ namespace CADability
         }
         void OnDriveChanged(object sender, object NewValue)
         {
-            if (propertyPage.ActiveView is AnimatedView)
+            if (propertyPage.Frame.ActiveView is AnimatedView)
             {
-                AnimatedView av = propertyPage.ActiveView as AnimatedView;
+                AnimatedView av = propertyPage.Frame.ActiveView as AnimatedView;
                 (this as IDrive).DependsOn = av.DriveList.Find(NewValue as string);
                 foreach (IDrive dv in av.DriveList)
                 {
@@ -480,9 +485,10 @@ namespace CADability
                 }
             }
         }
+        /// <inheritdoc/>
         public override void EndEdit(bool aborted, bool modified, string newValue)
         {
-            ShowPropertyDrives spd = propertyPage.GetParent(this) as ShowPropertyDrives;
+            ShowPropertyDrives spd = Parent as ShowPropertyDrives;
             if (spd != null)
             {
                 if (spd.MayChangeName(this, newValue))
@@ -491,9 +497,7 @@ namespace CADability
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.UserInterface.IShowPropertyImpl.Refresh ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void Refresh()
         {
             subEntries = null;
@@ -542,7 +546,7 @@ namespace CADability
             switch (MenuId)
             {
                 case "MenuId.CurveDrive.Remove":
-                    ShowPropertyDrives spd = propertyPage.GetParent(this) as ShowPropertyDrives;
+                    ShowPropertyDrives spd = Parent as ShowPropertyDrives;
                     if (spd != null) spd.Remove(this);
                     return true;
                 case "MenuId.CurveDrive.Rename":
@@ -619,6 +623,12 @@ namespace CADability
         #endregion
     }
 
+    /// <summary>
+    /// A drive (see <see cref="IDrive"/>) defined by two <see cref="CurveDrive"/>s: the objects are moved by the rigid motion (with
+    /// <see cref="Stretch"/> also scaled) which maps the start points of the two curve drives onto their current positions, like a
+    /// rod whose ends run along two curves. It has no position of its own, it only follows its two drives. It is also the property
+    /// entry which shows the drive in the control center.
+    /// </summary>
     [Serializable]
     public class DualCurveDrive : PropertyEntryImpl, IDrive, ICommandHandler, ISerializable, IDeserializationCallback, IJsonSerialize, IJsonSerializeDone
     {
@@ -745,10 +755,9 @@ namespace CADability
         }
         #endregion
         #region IPropertyEntry implementation
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override PropertyEntryType Flags => PropertyEntryType.ContextMenu | PropertyEntryType.Selectable | PropertyEntryType.GroupTitle | PropertyEntryType.HasSubEntries | PropertyEntryType.LabelEditable;
+        /// <inheritdoc/>
         public override string LabelText
         {
             get
@@ -760,6 +769,7 @@ namespace CADability
                 base.LabelText = value;
             }
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -768,10 +778,7 @@ namespace CADability
             }
         }
         IPropertyEntry[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -781,9 +788,9 @@ namespace CADability
                     List<IPropertyEntry> res = new List<IPropertyEntry>();
                     res.Add(new GeoObjectListProperty(movedObjects, "Drive.MovedObjects"));
                     List<string> selections = new List<string>();
-                    if (propertyPage.ActiveView is AnimatedView)
+                    if (propertyPage.Frame.ActiveView is AnimatedView)
                     {
-                        AnimatedView av = propertyPage.ActiveView as AnimatedView;
+                        AnimatedView av = propertyPage.Frame.ActiveView as AnimatedView;
                         foreach (IDrive dv in av.DriveList)
                         {
                             if (dv is CurveDrive)
@@ -811,7 +818,7 @@ namespace CADability
         }
         void OnDrive1Changed(object sender, object NewValue)
         {
-            AnimatedView av = propertyPage.ActiveView as AnimatedView;
+            AnimatedView av = propertyPage.Frame.ActiveView as AnimatedView;
             string newName = NewValue as string;
             foreach (IDrive dv in av.DriveList)
             {
@@ -825,7 +832,7 @@ namespace CADability
         }
         void OnDrive2Changed(object sender, object NewValue)
         {
-            AnimatedView av = propertyPage.ActiveView as AnimatedView;
+            AnimatedView av = propertyPage.Frame.ActiveView as AnimatedView;
             string newName = NewValue as string;
             foreach (IDrive dv in av.DriveList)
             {
@@ -837,9 +844,10 @@ namespace CADability
                 }
             }
         }
+        /// <inheritdoc/>
         public override void EndEdit(bool aborted, bool modified, string newValue)
         {
-            ShowPropertyDrives spd = propertyPage.GetParent(this) as ShowPropertyDrives;
+            ShowPropertyDrives spd = Parent as ShowPropertyDrives;
             if (spd != null)
             {
                 if (spd.MayChangeName(this, newValue))
@@ -848,9 +856,7 @@ namespace CADability
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.UserInterface.IShowPropertyImpl.Refresh ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void Refresh()
         {
             subEntries = null;
@@ -961,13 +967,12 @@ namespace CADability
         IGeoObject[] movedObjectsDeserialized;
         private ListWithEvents<IGeoObject> movedObjects;
         /// <summary>
-        /// Defines a AxisDrive object. The axis and the driven objects must be provided. The
-        /// position is meassured in radians.
+        /// Defines a AxisDrive object. The axis must be provided, the driven objects are specified
+        /// by <see cref="IDrive.MovedObjects"/>. The position is meassured in radians.
         /// </summary>
         /// <param name="location">Location of the axis</param>
         /// <param name="direction">Direction of the axis</param>
         /// <param name="currentPosition">Current position of the object</param>
-        /// <param name="toRotate">Objects to rotate</param>
         public AxisDrive(GeoPoint location, GeoVector direction, double currentPosition)
         {
             this.location = location;
@@ -1051,7 +1056,7 @@ namespace CADability
             switch (MenuId)
             {
                 case "MenuId.CurveDrive.Remove":
-                    ShowPropertyDrives spd = propertyPage.GetParent(this) as ShowPropertyDrives;
+                    ShowPropertyDrives spd = Parent as ShowPropertyDrives;
                     if (spd != null) spd.Remove(this);
                     return true;
                 case "MenuId.CurveDrive.Rename":
@@ -1113,10 +1118,9 @@ namespace CADability
 
         #endregion
         #region IPropertyEntry implementation
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override PropertyEntryType Flags => PropertyEntryType.ContextMenu | PropertyEntryType.Selectable | PropertyEntryType.GroupTitle | PropertyEntryType.HasSubEntries | PropertyEntryType.LabelEditable;
+        /// <inheritdoc/>
         public override string LabelText
         {
             get
@@ -1128,6 +1132,7 @@ namespace CADability
                 base.LabelText = value;
             }
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -1135,15 +1140,8 @@ namespace CADability
                 return MenuResource.LoadMenuDefinition("MenuId.CurveDrive", false, this);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>,
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
         IPropertyEntry[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -1156,9 +1154,9 @@ namespace CADability
                     res.Add(new GeoObjectListProperty(movedObjects, "Drive.MovedObjects", "MenuId.Drive.MovedObjects", this));
                     List<string> selections = new List<string>();
                     selections.Add(StringTable.GetString("CurveDrive.Independent"));
-                    if (propertyPage.ActiveView is AnimatedView)
+                    if (propertyPage.Frame.ActiveView is AnimatedView)
                     {
-                        AnimatedView av = propertyPage.ActiveView as AnimatedView;
+                        AnimatedView av = propertyPage.Frame.ActiveView as AnimatedView;
                         foreach (IDrive dv in av.DriveList)
                         {
                             if (dv != this && !DriveList.DependsOn(dv, this))
@@ -1179,9 +1177,9 @@ namespace CADability
         }
         void OnDriveChanged(object sender, object NewValue)
         {
-            if (propertyPage.ActiveView is AnimatedView)
+            if (propertyPage.Frame.ActiveView is AnimatedView)
             {
-                AnimatedView av = propertyPage.ActiveView as AnimatedView;
+                AnimatedView av = propertyPage.Frame.ActiveView as AnimatedView;
                 (this as IDrive).DependsOn = av.DriveList.Find(NewValue as string);
                 foreach (IDrive dv in av.DriveList)
                 {
@@ -1192,9 +1190,10 @@ namespace CADability
                 }
             }
         }
+        /// <inheritdoc/>
         public override void EndEdit(bool aborted, bool modified, string newValue)
         {
-            ShowPropertyDrives spd = propertyPage.GetParent(this) as ShowPropertyDrives;
+            ShowPropertyDrives spd = Parent as ShowPropertyDrives;
             if (spd != null)
             {
                 if (spd.MayChangeName(this, newValue))
@@ -1203,9 +1202,7 @@ namespace CADability
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.UserInterface.IShowPropertyImpl.Refresh ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void Refresh()
         {
             subEntries = null;
@@ -1307,14 +1304,7 @@ namespace CADability
             }
         }
         IPropertyEntry[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>,
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -1470,10 +1460,7 @@ namespace CADability
             }
         }
         IPropertyEntry[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -1483,7 +1470,7 @@ namespace CADability
                     List<IPropertyEntry> res = new List<IPropertyEntry>();
                     if (curveDrive.MoveAlong != null)
                     {
-                        res.Add((curveDrive.MoveAlong as IGeoObject).GetShowProperties(Frame));
+                        res.Add(curveDrive.MoveAlong.GetPropertyEntry(Frame));
                     }
                     subEntries = res.ToArray();
                 }
@@ -1500,7 +1487,7 @@ namespace CADability
                     if (Frame.ActiveView is AnimatedView)
                     {
                         AnimatedView av = Frame.ActiveView as AnimatedView;
-                        av.SetSelectedObject(curveDrive.MoveAlong as IGeoObject);
+                        av.SetSelectedObject(curveDrive.MoveAlong);
                     }
                     return true;
                 case "MenuId.CurveDriveCurve.Set":
@@ -1562,10 +1549,7 @@ namespace CADability
             }
         }
         IPropertyEntry[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get

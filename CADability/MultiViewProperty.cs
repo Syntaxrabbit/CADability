@@ -3,28 +3,40 @@
 namespace CADability.UserInterface
 {
     /// <summary>
-    /// 
+    /// Property entry that groups the property entries of several views (<see cref="IView"/>) of a project under one
+    /// title in the property grid and provides the context menu for managing the views ("MenuId.ViewProperty").
     /// </summary>
 
-    public class MultiViewProperty : IShowPropertyImpl
+    public class MultiViewProperty : PropertyEntryImpl
     {
-        private IView[] condorViews;
+        private IView[] views;
         private IFrame frame;
-        private IShowProperty[] subEntries;
-        public MultiViewProperty(IView[] condorViews, IFrame frame)
+        private IPropertyEntry[] subEntries;
+        /// <summary>
+        /// Creates the entry for the given views; their property entries (<see cref="IView.GetPropertyEntry(IFrame)"/>)
+        /// become the sub entries.
+        /// </summary>
+        /// <param name="views">The views to show</param>
+        /// <param name="frame">The frame the views belong to; its project handles the context menu</param>
+        public MultiViewProperty(IView[] views, IFrame frame)
         {
-            this.condorViews = condorViews;
+            this.views = views;
             this.frame = frame;
             base.resourceIdInternal = "MultiViewProperty";
         }
-        #region IShowProperty Members
-        public override ShowPropertyLabelFlags LabelType
+        #region IPropertyEntry Members
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyLabelFlags.Selectable | ShowPropertyLabelFlags.ContextMenu;
+                PropertyEntryType flags = PropertyEntryType.Selectable | PropertyEntryType.ContextMenu;
+                flags |= PropertyEntryType.GroupTitle;
+                if (views.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -32,52 +44,27 @@ namespace CADability.UserInterface
                 return MenuResource.LoadMenuDefinition("MenuId.ViewProperty", false, frame.Project);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
-        {
-            get
-            {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return condorViews.Length;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {
-                    subEntries = new IShowProperty[condorViews.Length];
-                    for (int i = 0; i < condorViews.Length; ++i)
+                    subEntries = new IPropertyEntry[views.Length];
+                    for (int i = 0; i < views.Length; ++i)
                     {
-                        subEntries[i] = condorViews[i].GetShowProperties(frame);
+                        subEntries[i] = views[i].GetPropertyEntry(frame);
                     }
                 }
                 return subEntries;
             }
         }
-        public override void Removed(IPropertyTreeView propertyTreeView)
+        /// <inheritdoc/>
+        public override void Removed(IPropertyPage propertyPage)
         {
-            base.Removed(propertyTreeView);
-            subEntries = null;
-            frame = null;
+            base.Removed(propertyPage);
+            subEntries = null; // collected again when the entry is shown the next time
         }
         #endregion
     }

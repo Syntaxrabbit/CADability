@@ -83,9 +83,7 @@ namespace CADability.Actions
         }
         #endregion
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnSetAction ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void OnSetAction()
         {
             base.TitleId = "Construct.DistanceOfCurve";
@@ -104,25 +102,21 @@ namespace CADability.Actions
             else base.SetInput(curveInput);
             base.OnSetAction();
         }
+        /// <inheritdoc/>
         public override void OnRemoveAction()
         {
             base.OnRemoveAction();
             Frame.Project.Undo.ClearContext();
-			if (lengthProperty != null)
-				lengthProperty.Select();
+            if (lengthProperty != null)
+                lengthProperty.Select();
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.Action.GetID ()"/>
-        /// </summary>
-        /// <returns></returns>
-		public override string GetID()
+        /// <inheritdoc/>
+        public override string GetID()
         {
             return "Construct.DistanceOfCurve";
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnDone ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void OnDone()
         {
             succeeded = true;

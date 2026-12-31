@@ -6,7 +6,7 @@ namespace CADability
     /// <summary>
     /// Simple class used for performance timing
     /// </summary>
-    public class PerformanceTick : IDisposable
+    internal class PerformanceTick : IDisposable
     {
         private string Name;
         private bool IsRunning;
@@ -26,13 +26,16 @@ namespace CADability
             IsRunning = false;
             stopWatch.Stop();
             TimeSpan dt = stopWatch.Elapsed;
-            if (PerformanceTimer.AllTimers.ContainsKey(Name))
+            lock (PerformanceTimer.AllTimers)
             {
-                PerformanceTimer.AllTimers[Name] = PerformanceTimer.AllTimers[Name].Add(dt);
-            }
-            else
-            {
-                PerformanceTimer.AllTimers[Name] = dt;
+                if (PerformanceTimer.AllTimers.ContainsKey(Name))
+                {
+                    PerformanceTimer.AllTimers[Name] = PerformanceTimer.AllTimers[Name].Add(dt);
+                }
+                else
+                {
+                    PerformanceTimer.AllTimers[Name] = dt;
+                }
             }
         }
 
@@ -43,7 +46,7 @@ namespace CADability
     /// Summary description for PerformanceTimer.
     /// </summary>
 
-    public class PerformanceTimer
+    internal class PerformanceTimer
     {
         static public Dictionary<string, TimeSpan> AllTimers;
         static PerformanceTimer()
@@ -52,7 +55,7 @@ namespace CADability
         }
         static public void Print()
         {
-            foreach (KeyValuePair<string, TimeSpan> de in AllTimers)
+            lock (AllTimers) foreach (KeyValuePair<string, TimeSpan> de in AllTimers)
             {
                 string Category = de.Key.ToString();
                 System.Diagnostics.Trace.WriteLine(Category + ": " + de.Value.ToString());
@@ -61,7 +64,7 @@ namespace CADability
         static public string TimersString()
         {
             string res = "";
-            foreach (KeyValuePair<string, TimeSpan> de in AllTimers)
+            lock (AllTimers) foreach (KeyValuePair<string, TimeSpan> de in AllTimers)
             {
                 string Category = de.Key.ToString();
                 res += Category + ": " + de.Value.ToString() + "\n";

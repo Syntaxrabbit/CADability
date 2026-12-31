@@ -5,14 +5,23 @@ using System.Reflection;
 namespace CADability.UserInterface
 {
     /// <summary>
-    /// 
+    /// Property entry which shows and edits a string property (typically "Name") of an arbitrary object via reflection: the
+    /// property is looked up by name on the type of the object (or its base type) and its getter and setter are invoked when the
+    /// entry is displayed or the user enters a new text. Used e.g. for the names of blocks, faces, shells and solids.
     /// </summary>
 
-    public class NameProperty : IShowPropertyImpl
+    public class NameProperty : PropertyEntryImpl
     {
         private object ObjectWithName;
         private PropertyInfo TheProperty;
 
+        /// <summary>
+        /// Creates the entry for the string property <paramref name="PropertyName"/> of <paramref name="ObjectWithName"/>. The
+        /// property is looked up on the type of the object and, when it is not found there, on its base type.
+        /// </summary>
+        /// <param name="ObjectWithName">The object holding the property</param>
+        /// <param name="PropertyName">Name of the public string property</param>
+        /// <param name="resourceId">Resource id of the label text</param>
         public NameProperty(object ObjectWithName, string PropertyName, string resourceId)
         {
             this.ObjectWithName = ObjectWithName;
@@ -43,17 +52,9 @@ namespace CADability.UserInterface
             return (string)mi.Invoke(ObjectWithName, prm);
         }
 
-        #region IShowPropertyImpl Overrides
-
-
-        /// <summary>
-        /// Overrides <see cref="CADability.UserInterface.IShowPropertyImpl.UnSelected ()"/>
-        /// </summary>
-        public override void UnSelected()
-        {
-            base.UnSelected();
-        }
-        #endregion
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags => ReadOnly ? PropertyEntryType.Selectable : PropertyEntryType.Selectable | PropertyEntryType.ValueEditable;
+        /// <inheritdoc/>
         public override string Value
         {
             get
@@ -64,10 +65,12 @@ namespace CADability.UserInterface
             }
         }
         private string oldName;
+        /// <inheritdoc/>
         public override void StartEdit(bool editValue)
         {
             oldName = GetName();
         }
+        /// <inheritdoc/>
         public override bool EditTextChanged(string newValue)
         {
             using (Frame.Project.Undo.ContextFrame(this))
@@ -76,6 +79,7 @@ namespace CADability.UserInterface
                 return true;
             }
         }
+        /// <inheritdoc/>
         public override void EndEdit(bool aborted, bool modified, string newValue)
         {
             if (aborted)

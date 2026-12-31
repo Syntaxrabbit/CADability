@@ -1,13 +1,8 @@
 ﻿using CADability.GeoObject;
 using CADability.UserInterface;
 using System;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
@@ -130,17 +125,14 @@ namespace CADability.Actions
         void OnSetFileName(string val)
         {
             fileName = val; // save the name
-            Bitmap bmp = Picture.CopyFrom(fileName); // load the bitmap
-            picture.Bitmap = bmp; // set the bitmap to the picture object
+            picture.ImageData = Picture.ReadImageFile(fileName); // load the image
             picture.Path = fileName; // set the name to the picture object
             base.ActiveObject = picture; // set the active object:
                                          // now that we have a bitmap we set this object as the active object, which means
                                          // that is will be displayed while the location is positioned and at the end of the
                                          // action it will automatically be inserted into the model
-#if !WEBASSEMBLY
-            widthValue = picture.Bitmap.PhysicalDimension.Width;
-            heightValue = picture.Bitmap.PhysicalDimension.Height;
-#endif
+            widthValue = picture.PixelWidth;
+            heightValue = picture.PixelHeight;
             picture.DirectionWidth = ActiveDrawingPlane.DirectionX;
             picture.DirectionHeight = ActiveDrawingPlane.DirectionY;
         }
@@ -241,7 +233,7 @@ namespace CADability.Actions
                 picture.DirectionWidth = widthValue * picture.DirectionWidth.Normalized;
                 if (keepAspectRatioValue)
                 {
-                    picture.DirectionHeight = l * picture.Bitmap.Height / picture.Bitmap.Width * picture.DirectionHeight.Normalized;
+                    picture.DirectionHeight = l * ShowPropertyPicture.PixelRatio(picture, false) * picture.DirectionHeight.Normalized;
                     heightValue = picture.DirectionHeight.Length;
                 }
                 return true;
@@ -262,7 +254,7 @@ namespace CADability.Actions
                 picture.DirectionHeight = heightValue * picture.DirectionHeight.Normalized;
                 if (keepAspectRatioValue)
                 {
-                    picture.DirectionWidth = l * picture.Bitmap.Width / picture.Bitmap.Height * picture.DirectionWidth.Normalized;
+                    picture.DirectionWidth = l * ShowPropertyPicture.PixelRatio(picture, true) * picture.DirectionWidth.Normalized;
                     widthValue = picture.DirectionWidth.Length;
                 }
                 return true;
@@ -301,7 +293,7 @@ namespace CADability.Actions
             keepAspectRatioValue = NewValue;
             if (NewValue)
             {
-                picture.DirectionHeight = picture.DirectionWidth.Length * picture.Bitmap.Height / picture.Bitmap.Width * picture.DirectionHeight.Normalized;
+                picture.DirectionHeight = picture.DirectionWidth.Length * ShowPropertyPicture.PixelRatio(picture, false) * picture.DirectionHeight.Normalized;
                 height.Optional = true;
             }
             else height.Optional = false;
@@ -321,11 +313,7 @@ namespace CADability.Actions
         }
 
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnActivate (Action, bool)"/>
-        /// </summary>
-        /// <param name="OldActiveAction"></param>
-        /// <param name="SettingAction"></param>
+        /// <inheritdoc/>
         public override void OnActivate(Action OldActiveAction, bool SettingAction)
         {
             base.OnActivate(OldActiveAction, SettingAction);

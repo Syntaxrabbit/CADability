@@ -13,61 +13,43 @@ namespace CADability.Attribute
     /// Shows a list of Attributes as checkboxes.
     /// </summary>
 
-    public class CheckedAttributes : IShowPropertyImpl, ICommandHandler
+    public class CheckedAttributes : PropertyEntryImpl, ICommandHandler
     {
         IAttributeList attributeList;
         Filter filter;
+        /// <summary>
+        /// Creates the group of check boxes for the entries of an attribute list.
+        /// </summary>
+        /// <param name="resourceId">resource id of the label and the tooltip of the group, e.g. "Filter.LayerList"</param>
+        /// <param name="attributeList">the list whose entries are shown, one check box per entry</param>
+        /// <param name="filter">the filter whose set of accepted attributes is displayed and modified</param>
         public CheckedAttributes(string resourceId, IAttributeList attributeList, Filter filter)
         {
             base.resourceIdInternal = resourceId;
             this.attributeList = attributeList;
             this.filter = filter;
         }
-        #region IShowProperty Members
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
+        #region IPropertyEntry Members
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyEntryType.GroupTitle;
+                PropertyEntryType flags = PropertyEntryType.ContextMenu | PropertyEntryType.Selectable;
+                flags |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
-        public override ShowPropertyLabelFlags LabelType
-        {
-            get
-            {
-                return ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.Selectable;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
-        IShowProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        IPropertyEntry[] subEntries;
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {
-                    subEntries = new IShowProperty[attributeList.Count];
+                    subEntries = new IPropertyEntry[attributeList.Count];
                     for (int i = 0; i < attributeList.Count; ++i)
                     {
                         CheckProperty cp = new CheckProperty(this, "Checked", "CheckedAttribute.Entry"); // the methods GetChecked and SteChecked
@@ -79,12 +61,24 @@ namespace CADability.Attribute
                 return subEntries;
             }
         }
+        /// <summary>
+        /// Tells whether the attribute with the given name is accepted by the filter. The check boxes call it by
+        /// reflection to determine their state.
+        /// </summary>
+        /// <param name="name">the name of an attribute of the list</param>
+        /// <returns>true when the filter accepts the attribute, false when it does not or no attribute with that name exists</returns>
         public bool GetChecked(string name)
         {
             INamedAttribute na = attributeList.Find(name);
             if (na != null) return filter.Contains(na);
             return false;
         }
+        /// <summary>
+        /// Adds the attribute with the given name to or removes it from the attributes accepted by the filter. The check
+        /// boxes call it by reflection when the user toggles them. Does nothing when no attribute with that name exists.
+        /// </summary>
+        /// <param name="name">the name of an attribute of the list</param>
+        /// <param name="check">true: accept the attribute, false: do not accept it</param>
         public void SetChecked(string name, bool check)
         {
             INamedAttribute na = attributeList.Find(name);
@@ -101,16 +95,19 @@ namespace CADability.Attribute
             }
         }
         List<IPropertyPage> propertyPages = new List<IPropertyPage>(); // the same filter is in the project and in the action propertypage
+        /// <inheritdoc/>
         public override void Added(IPropertyPage pp)
         {
             base.Added(pp);
             propertyPages.Add(pp);
         }
+        /// <inheritdoc/>
         public override void Removed(IPropertyPage pp)
         {
             base.Removed(pp);
             propertyPages.Remove(pp);
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -131,6 +128,13 @@ namespace CADability.Attribute
             }
         }
         #region ICommandHandler Members
+        /// <summary>
+        /// Handles the commands of the context menu of the group: "MenuId.AttributeFilter.SelectAll" accepts all
+        /// attributes of the list and "MenuId.AttributeFilter.SelectNone" accepts none; the check boxes are refreshed.
+        /// Override it to handle additional menu items.
+        /// </summary>
+        /// <param name="MenuId">the id of the menu item</param>
+        /// <returns>true when the command was handled</returns>
         virtual public bool OnCommand(string MenuId)
         {
             switch (MenuId)
@@ -142,9 +146,9 @@ namespace CADability.Attribute
                     }
                     for (int i = 0; i < propertyPages.Count; i++)
                     {
-                        for (int j = 0; j < SubEntries.Length; j++)
+                        for (int j = 0; j < SubItems.Length; j++)
                         {
-                            propertyPages[i].Refresh(SubEntries[j] as IPropertyEntry); // if they are not visible, this is ok
+                            propertyPages[i].Refresh(SubItems[j] as IPropertyEntry); // if they are not visible, this is ok
                         }
                     }
                     return true;
@@ -155,9 +159,9 @@ namespace CADability.Attribute
                     }
                     for (int i = 0; i < propertyPages.Count; i++)
                     {
-                        for (int j = 0; j < SubEntries.Length; j++)
+                        for (int j = 0; j < SubItems.Length; j++)
                         {
-                            propertyPages[i].Refresh(SubEntries[j] as IPropertyEntry); // if they are not visible, this is ok
+                            propertyPages[i].Refresh(SubItems[j] as IPropertyEntry); // if they are not visible, this is ok
                         }
                     }
                     return true;
@@ -165,6 +169,13 @@ namespace CADability.Attribute
             return false;
         }
 
+        /// <summary>
+        /// Updates the state of a menu item before the context menu is shown. The menu items of this group have no
+        /// state, so it returns false; override it to set the state of additional menu items.
+        /// </summary>
+        /// <param name="MenuId">the id of the menu item</param>
+        /// <param name="CommandState">receives the enabled and checked state</param>
+        /// <returns>true when the state was set</returns>
         virtual public bool OnUpdateCommand(string MenuId, CommandState CommandState)
         {
             // TODO:  Add CheckedAttributes.OnUpdateCommand implementation
@@ -175,7 +186,7 @@ namespace CADability.Attribute
         #endregion
     }
 
-    internal class CheckedList : IShowPropertyImpl, ICommandHandler
+    internal class CheckedList : PropertyEntryImpl, ICommandHandler
     {
         bool[] states;
         object[] assoziatedObjects;
@@ -190,45 +201,21 @@ namespace CADability.Attribute
         }
         public delegate void ItemStateChangedDelegate(object assoz, bool state);
         public event ItemStateChangedDelegate ItemStateChangedEvent;
-        #region IShowProperty Members
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
+        #region IPropertyEntry Members
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
-        public override ShowPropertyLabelFlags LabelType
-        {
-            get
-            {
-                return ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.Selectable;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
+                PropertyEntryType flags = PropertyEntryType.ContextMenu | PropertyEntryType.Selectable;
+                flags |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
         CheckProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
@@ -352,9 +339,9 @@ namespace CADability.Attribute
                     }
                     for (int i = 0; i < propertyPages.Count; i++)
                     {
-                        for (int j = 0; j < SubEntries.Length; j++)
+                        for (int j = 0; j < SubItems.Length; j++)
                         {
-                            propertyPages[i].Refresh(SubEntries[j] as IPropertyEntry); // if they are not visible, this is ok
+                            propertyPages[i].Refresh(SubItems[j] as IPropertyEntry); // if they are not visible, this is ok
                         }
                     }
                     return true;
@@ -369,9 +356,9 @@ namespace CADability.Attribute
                     }
                     for (int i = 0; i < propertyPages.Count; i++)
                     {
-                        for (int j = 0; j < SubEntries.Length; j++)
+                        for (int j = 0; j < SubItems.Length; j++)
                         {
-                            propertyPages[i].Refresh(SubEntries[j] as IPropertyEntry); // if they are not visible, this is ok
+                            propertyPages[i].Refresh(SubItems[j] as IPropertyEntry); // if they are not visible, this is ok
                         }
                     }
                     return true;
@@ -393,7 +380,7 @@ namespace CADability.Attribute
     /// This class filters <see cref="IGeoObject"/>s according to their attributes or other properties.
     /// A <see cref="Project"/> contains a <see cref="FilterList"/> which contains Filters. The task of a filter
     /// is to decide, whether a IGeoObject is accepted by this filter or not. The <see cref="FilterList"/> is
-    /// used by the <see cref="SelectObjectsAction"/> to decide, whether an object may be selected or not.
+    /// used by the <see cref="CADability.Actions.SelectObjectsAction"/> to decide, whether an object may be selected or not.
     /// Filters may also be used for other purposes. In this standard implementation the attributes of a IGeoObject
     /// and the type of the object are used to accept or reject an object. 
     /// You may derive a class from this Filter class and handle the static <see cref="Constructor"/> delegate
@@ -401,7 +388,7 @@ namespace CADability.Attribute
     /// for filtering, e.g. the contents of <see cref="IGeoObject.UserData"/>.
     /// </summary>
     [Serializable]
-    public class Filter : IShowPropertyImpl, ISerializable, ICommandHandler
+    public class Filter : PropertyEntryImpl, ISerializable, ICommandHandler
     {
         // Die Daten für die Filter sind folgendermaßen organisiert:
         // für jedes AttributInterface (z.B. ILayer) gibt es eine 
@@ -543,9 +530,9 @@ namespace CADability.Attribute
             set
             {
                 isActive = value;
-                if (propertyTreeView != null)
+                if (propertyPage != null)
                 {
-                    propertyTreeView.Refresh(this);
+                    propertyPage.Refresh(this);
                 }
             }
         }
@@ -560,6 +547,7 @@ namespace CADability.Attribute
             // jetzt so implementiert: wenn ein Attribut verlangt wird und ein Objekt nicht das
             // passende Interface hat, dann wird es nicht akzeptiert
             // wenn z.B. der Layer eines Objektes null ist, dann wird dieses von keinem Filter anerkannt
+            if (go.Owner is Edge edg && edg.Owner is Face fce) go = fce; // curves of edges dont have attributes themselfs so we want the attribute of the owning face
             if (acceptedLayers.Count > 0)
             {
                 ILayer ilayer = go as ILayer;
@@ -676,53 +664,28 @@ namespace CADability.Attribute
                 acceptedTypes.Remove(type);
             }
         }
-#region IShowProperty Members
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
+#region IPropertyEntry Members
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
-        public override ShowPropertyLabelFlags LabelType
-        {
-            get
-            {
-                ShowPropertyLabelFlags res = ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.Selectable | ShowPropertyLabelFlags.Editable;
-                if (isActive) res |= ShowPropertyLabelFlags.Bold;
+                PropertyEntryType res = PropertyEntryType.ContextMenu | PropertyEntryType.Selectable | PropertyEntryType.LabelEditable;
+                if (isActive) res |= PropertyEntryType.Bold;
+                res |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) res |= PropertyEntryType.HasSubEntries;
                 return res;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
-        IShowProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        IPropertyEntry[] subEntries;
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {
-                    subEntries = new IShowProperty[7];
+                    subEntries = new IPropertyEntry[7];
                     subEntries[0] = new CheckedAttributes("Filter.LayerList", parent.AttributeListContainer.LayerList, this);
                     subEntries[1] = new CheckedAttributes("Filter.ColorList", parent.AttributeListContainer.ColorList, this);
                     subEntries[2] = new CheckedAttributes("Filter.LineWidthList", parent.AttributeListContainer.LineWidthList, this);
@@ -759,9 +722,11 @@ namespace CADability.Attribute
                 acceptedTypes.Remove(type);
             }
         }
+        /// <inheritdoc/>
         public override void StartEdit(bool editValue)
         {   // nothing to do here
         }
+        /// <inheritdoc/>
         public override void EndEdit(bool aborted, bool modified, string newValue)
         {
             if (!aborted && !string.IsNullOrWhiteSpace(newValue))
@@ -773,7 +738,9 @@ namespace CADability.Attribute
                 catch (NameAlreadyExistsException) { }
             }
         }
+        /// <inheritdoc/>
         public override string LabelText { get => Name; set => Name = value; }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -781,17 +748,15 @@ namespace CADability.Attribute
                 return MenuResource.LoadMenuDefinition("MenuId.Filter", false, this);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.Added"/>
-        /// </summary>
-        /// <param name="propertyTreeView"></param>
-        public override void Added(IPropertyPage propertyTreeView)
+        /// <inheritdoc/>
+        public override void Added(IPropertyPage propertyPage)
         {
-            base.Added(propertyTreeView);
+            base.Added(propertyPage);
             base.LabelText = name;
             base.resourceIdInternal = "FilterName";
         }
-        public override void LabelChanged(string NewText)
+        /// <inheritdoc/>
+        protected override void LabelChanged(string NewText)
         {
             try
             {
@@ -828,10 +793,11 @@ namespace CADability.Attribute
             isActive = (bool)info.GetValue("IsActive", typeof(bool));
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public virtual void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("AcceptedLayers", acceptedLayers);
@@ -858,9 +824,9 @@ namespace CADability.Attribute
                     IsActive = true;
                     return true;
                 case "MenuId.Filter.Rename":
-                    if (propertyTreeView != null)
+                    if (propertyPage != null)
                     {
-                        propertyTreeView.StartEditLabel(this);
+                        propertyPage.StartEditLabel(this);
                     }
                     return true;
                 case "MenuId.Filter.Delete":

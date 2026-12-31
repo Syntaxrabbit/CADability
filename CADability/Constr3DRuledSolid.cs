@@ -5,6 +5,14 @@ using System.Collections;
 
 namespace CADability.Actions
 {
+    /// <summary>
+    /// Interactive construction of a ruled solid between two closed planar paths in different planes (a loft between two profiles):
+    /// the user picks the two paths (single curves are combined to paths with the connected curves of the model) and the solid created
+    /// by <see cref="Make3D.MakeRuledSolid(Path, Path, Project)"/> is inserted into the model, united with or subtracted from the
+    /// existing solids according to <see cref="IFrame.SolidModellingMode"/>. When two suitable paths are already selected,
+    /// <see cref="ruledSolidDo(GeoObjectList, IFrame)"/> creates the solid without further interaction. Started by the menu command
+    /// "MenuId.Constr.Solid.RuledSolid"; its id is "Constr.Solid.RuledSolid".
+    /// </summary>
     public class Constr3DRuledSolid : ConstructAction
     {
         private GeoObjectInput geoObjectInput1;
@@ -60,8 +68,8 @@ namespace CADability.Actions
                         for (int i = 0; i < p2.Count; ++i)
                         {
                             IGeoObject obj = null;
-                            if ((p2.Curve(i) as IGeoObject).UserData.ContainsData("CADability.Path.Original"))
-                                obj = (p2.Curve(i) as IGeoObject).UserData.GetData("CADability.Path.Original") as IGeoObject;
+                            if (p2.Curve(i).UserData.ContainsData("CADability.Path.Original"))
+                                obj = p2.Curve(i).UserData.GetData("CADability.Path.Original") as IGeoObject;
                             if (obj != null && obj.Owner != null) obj.Owner.Remove(obj); // löschen
                         }
                     }
@@ -71,8 +79,8 @@ namespace CADability.Actions
                         for (int i = 0; i < p1.Count; ++i)
                         {
                             IGeoObject obj = null;
-                            if ((p1.Curve(i) as IGeoObject).UserData.ContainsData("CADability.Path.Original"))
-                                obj = (p1.Curve(i) as IGeoObject).UserData.GetData("CADability.Path.Original") as IGeoObject;
+                            if (p1.Curve(i).UserData.ContainsData("CADability.Path.Original"))
+                                obj = p1.Curve(i).UserData.GetData("CADability.Path.Original") as IGeoObject;
                             if (obj != null && obj.Owner != null) obj.Owner.Remove(obj); // löschen
                         }
                     }
@@ -166,6 +174,7 @@ namespace CADability.Actions
             selectedMode = 0;
         }
 
+        /// <inheritdoc/>
         public override bool AutoRepeat()
         {   // only repeat, when this action was started without any objects selected
             return selectedMode == 0;
@@ -386,6 +395,7 @@ namespace CADability.Actions
         }
 
 
+        /// <inheritdoc/>
         public override void OnSetAction()
         {
             base.ActiveObject = Face.Construct();
@@ -411,9 +421,11 @@ namespace CADability.Actions
         }
 
 
+        /// <inheritdoc/>
         public override string GetID()
         { return "Constr.Solid.RuledSolid"; }
 
+        /// <inheritdoc/>
         public override void OnDone()
         {
             if (base.ShowActiveObject == true)
@@ -441,8 +453,8 @@ namespace CADability.Actions
                             for (int i = 0; i < pathCreatedFromModel1.Count; ++i)
                             {
                                 IGeoObject obj = null;
-                                if ((pathCreatedFromModel1.Curve(i) as IGeoObject).UserData.ContainsData("CADability.Path.Original"))
-                                    obj = (pathCreatedFromModel1.Curve(i) as IGeoObject).UserData.GetData("CADability.Path.Original") as IGeoObject;
+                                if (pathCreatedFromModel1.Curve(i).UserData.ContainsData("CADability.Path.Original"))
+                                    obj = pathCreatedFromModel1.Curve(i).UserData.GetData("CADability.Path.Original") as IGeoObject;
                                 if (obj != null && obj.Owner != null) obj.Owner.Remove(obj); // löschen
                             }
                         }
@@ -453,8 +465,8 @@ namespace CADability.Actions
                             for (int i = 0; i < pathCreatedFromModel2.Count; ++i)
                             {
                                 IGeoObject obj = null;
-                                if ((pathCreatedFromModel2.Curve(i) as IGeoObject).UserData.ContainsData("CADability.Path.Original"))
-                                    obj = (pathCreatedFromModel2.Curve(i) as IGeoObject).UserData.GetData("CADability.Path.Original") as IGeoObject;
+                                if (pathCreatedFromModel2.Curve(i).UserData.ContainsData("CADability.Path.Original"))
+                                    obj = pathCreatedFromModel2.Curve(i).UserData.GetData("CADability.Path.Original") as IGeoObject;
                                 if (obj != null && obj.Owner != null) obj.Owner.Remove(obj); // löschen
                             }
                         }

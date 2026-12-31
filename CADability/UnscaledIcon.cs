@@ -2,25 +2,22 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.Serialization;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.GeoObject
 {
     /// <summary>
     /// A GeoObject that displays an icon at a given position. The icon will always face the viewer
     /// and will not be scaled. The icon appears with a small offset in direction to the viewer, so it will not be covered
-    /// by a face with which it coincides.
+    /// by a face with which it coincides. The image is kept as the bytes of a PNG, JPEG, GIF or BMP file
+    /// (<see cref="ImageData"/>), which is also what project files contain (issue #412).
     /// </summary>
     [Serializable()]
     public class Icon : IGeoObjectImpl, ISerializable
     {
-        private Bitmap bitmap;
+        private byte[] imageData; // the bytes of the image file, null for no image
+        private RasterImage image; // imageData for painting, created on demand; the paint interface caches the decoded image per instance
         private GeoPoint location;
         private int offsetx, offsety;
         #region polymorph construction
@@ -54,27 +51,64 @@ namespace CADability.GeoObject
         /// </summary>
         public static event ConstructedDelegate Constructed;
         #endregion
+        /// <summary>
+        /// Protected constructor: raises <see cref="Constructed"/>. Use <see cref="Construct"/> to create an icon and
+        /// <see cref="Set(byte[], GeoPoint, int, int)"/> to define it.
+        /// </summary>
         protected Icon()
         {
             if (Constructed != null) Constructed(this);
         }
         /// <summary>
-        /// Sets the Data of the UnscaledIcon.
+        /// Sets the image and the position of the icon.
         /// </summary>
-        /// <param name="bitmap">The icon to be displayed</param>
+        /// <param name="imageData">The bytes of a PNG, JPEG, GIF or BMP file; null for no image. The array is kept, so it
+        /// must not be changed afterwards.</param>
         /// <param name="location">Position where the icon will be displayed</param>
         /// <param name="offsetx">X-Position in the icon where location is applied</param>
         /// <param name="offsety">Y-Position in the icon where location is applied. (0,0) is lower left of the icon</param>
-        public void Set(Bitmap bitmap, GeoPoint location, int offsetx, int offsety)
+        /// <exception cref="ArgumentException">The data is not a PNG, JPEG, GIF or BMP file</exception>
+        public void Set(byte[] imageData, GeoPoint location, int offsetx, int offsety)
         {
+            EncodedImage.Validate(imageData, nameof(imageData));
             using (new Changing(this))
             {
-                this.bitmap = bitmap;
+                SetImage(imageData, null);
                 this.location = location;
                 this.offsetx = offsetx;
                 this.offsety = offsety;
             }
         }
+        /// <summary>
+        /// The image of the icon as the bytes of a PNG, JPEG, GIF or BMP file, null if the icon has no image. The array must
+        /// not be changed; use <see cref="Set(byte[], GeoPoint, int, int)"/> to replace it.
+        /// </summary>
+        public byte[] ImageData => imageData;
+        /// <summary>
+        /// The width of the image in pixels, read from the header of <see cref="ImageData"/>; 0 without an image.
+        /// </summary>
+        public int PixelWidth => EncodedImage.TryGetSize(imageData, out int width, out _) ? width : 0;
+        /// <summary>
+        /// The height of the image in pixels, read from the header of <see cref="ImageData"/>; 0 without an image.
+        /// </summary>
+        public int PixelHeight => EncodedImage.TryGetSize(imageData, out _, out int height) ? height : 0;
+        private void SetImage(byte[] data, RasterImage forPainting)
+        {
+            imageData = data;
+            image = forPainting;
+        }
+        /// <summary>
+        /// The image to paint, null without an image or when the image data cannot be read.
+        /// </summary>
+        private RasterImage ImageForPainting()
+        {
+            if (image == null && imageData != null && EncodedImage.TryGetSize(imageData, out _, out _)) image = RasterImage.Wrap(imageData);
+            return image;
+        }
+        /// <summary>
+        /// The point in world coordinates at which the icon is displayed: the pixel of the bitmap given by the offsets in
+        /// <see cref="Set(byte[], GeoPoint, int, int)"/> is placed at this point. Setting it raises the change events and is undoable.
+        /// </summary>
         public GeoPoint Location
         {
             get
@@ -90,10 +124,7 @@ namespace CADability.GeoObject
             }
         }
         #region IGeoObject override
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Modify (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
+        /// <inheritdoc/>
         public override void Modify(ModOp m)
         {
             using (new Changing(this, "ModifyInverse", m))
@@ -101,167 +132,113 @@ namespace CADability.GeoObject
                 location = m * location;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IGeoObject Clone()
         {
             Icon res = new Icon();
             res.location = location;
-            res.bitmap = bitmap;
+            res.SetImage(imageData, image); // the bytes are never changed in place, so they can be shared
             res.offsetx = offsetx;
             res.offsety = offsety;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.CopyGeometry (IGeoObject)"/>
-        /// </summary>
-        /// <param name="ToCopyFrom"></param>
+        /// <inheritdoc/>
         public override void CopyGeometry(IGeoObject ToCopyFrom)
         {
             Icon from = ToCopyFrom as Icon;
             if (from == null) return;
             this.location = from.location;
-            this.bitmap = from.bitmap;
+            SetImage(from.imageData, from.image);
             this.offsetx = from.offsetx;
             this.offsety = from.offsety;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override BoundingRect GetExtent(Projection projection, ExtentPrecision extentPrecision)
         {
             BoundingRect res = new BoundingRect(projection.Project(location));
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetBoundingCube ()"/>
-        /// </summary>
-        /// <returns></returns>
-        public override BoundingCube GetBoundingCube()
+        /// <inheritdoc/>
+        public override BoundingBox GetBoundingBox()
         {
-            return new BoundingCube(location);
+            return new BoundingBox(location);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3D (IPaintTo3D)"/>
-        /// </summary>
-        /// <param name="paintTo3D"></param>
+        /// <inheritdoc/>
         public override void PaintTo3D(IPaintTo3D paintTo3D)
         {
-            paintTo3D.DisplayBitmap(location, bitmap);
+            RasterImage bitmap = ImageForPainting();
+            if (bitmap != null) paintTo3D.DisplayBitmap(location, bitmap);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PrePaintTo3D (IPaintTo3D)"/>
-        /// </summary>
-        /// <param name="paintTo3D"></param>
+        /// <inheritdoc/>
         public override void PrePaintTo3D(IPaintTo3D paintTo3D)
         {
-            paintTo3D.PrepareBitmap(bitmap, offsetx, offsety);
+            RasterImage bitmap = ImageForPainting();
+            if (bitmap != null) paintTo3D.PrepareBitmap(bitmap, offsetx, offsety);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PrepareDisplayList (double)"/>
-        /// </summary>
-        /// <param name="precision"></param>
+        /// <inheritdoc/>
         public override void PrepareDisplayList(double precision)
         {
 
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3DList (IPaintTo3D, ICategorizedDislayLists)"/>
-        /// </summary>
-        /// <param name="paintTo3D"></param>
-        /// <param name="lists"></param>
-        public override void PaintTo3DList(IPaintTo3D paintTo3D, ICategorizedDislayLists lists)
+        /// <inheritdoc/>
+        public override void PaintTo3DList(IPaintTo3D paintTo3D, ICategorizedDisplayLists lists)
         {   // zählt zu den linienartigen, damit kommt es etwas nach vorne
             // in der Basisklasse schon richtig implementiert
             base.PaintTo3DList(paintTo3D, lists);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetShowProperties (IFrame)"/>
-        /// </summary>
-        /// <param name="Frame"></param>
-        /// <returns></returns>
-        public override IPropertyEntry GetShowProperties(IFrame Frame)
+        /// <inheritdoc/>
+        public override IPropertyEntry GetPropertyEntry(IFrame Frame)
         {
             return new ShowPropertyUnscaledIcon(this, Frame);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetQuadTreeItem (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IQuadTreeInsertableZ GetQuadTreeItem(Projection projection, ExtentPrecision extentPrecision)
         {
             return null;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (double)"/>
-        /// </summary>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override BoundingCube GetExtent(double precision)
+        /// <inheritdoc/>
+        public override BoundingBox GetExtent(double precision)
         {
-            return new BoundingCube(location);
+            return new BoundingBox(location);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (ref BoundingCube, double)"/>
-        /// </summary>
-        /// <param name="cube"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override bool HitTest(ref BoundingCube cube, double precision)
+        /// <inheritdoc/>
+        public override bool HitTest(ref BoundingBox cube, double precision)
         {
             return cube.Contains(location);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection, BoundingRect, bool)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="rect"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection projection, BoundingRect rect, bool onlyInside)
         {
             return false;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection.PickArea, bool)"/>
-        /// </summary>
-        /// <param name="area"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection.PickArea area, bool onlyInside)
         {
-            return BoundingCube.UnitBoundingCube.Contains(area.ToUnitBox * location);
+            return BoundingBox.UnitCube.Contains(area.ToUnitBox * location);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Position (GeoPoint, GeoVector, double)"/>
-        /// </summary>
-        /// <param name="fromHere"></param>
-        /// <param name="direction"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double Position(GeoPoint fromHere, GeoVector direction, double precision)
         {
             return Geometry.LinePar(fromHere, direction, location);
         }
         #endregion
         #region ISerializable Members
+        /// <summary>
+        /// Constructor required by deserialization
+        /// </summary>
+        /// <param name="info">SerializationInfo</param>
+        /// <param name="context">StreamingContext</param>
         protected Icon(SerializationInfo info, StreamingContext context)
         {
-            bitmap = info.GetValue("Bitmap", typeof(Bitmap)) as Bitmap;
+            imageData = Picture.ReadImage(info, null, "Icon");
             location = (GeoPoint)info.GetValue("Location", typeof(GeoPoint));
             offsetx = info.GetInt32("Offsetx");
             offsety = info.GetInt32("Offsety");
         }
         void ISerializable.GetObjectData(SerializationInfo info, StreamingContext context)
         {
-            info.AddValue("Bitmap", bitmap);
+            // the image file as Base64, see Picture.GetObjectData
+            info.AddValue("ImageData", imageData == null ? null : Convert.ToBase64String(imageData));
             info.AddValue("Location", location);
             info.AddValue("Offsetx", offsetx);
             info.AddValue("Offsety", offsety);
@@ -319,7 +296,7 @@ namespace CADability.GeoObject
 
         #region IGeoObjectShowProperty Members
 
-        event CreateContextMenueDelegate IGeoObjectShowProperty.CreateContextMenueEvent
+        event CreateContextMenuDelegate IGeoObjectShowProperty.CreateContextMenuEvent
         {
             add { }
             remove { }
@@ -332,7 +309,7 @@ namespace CADability.GeoObject
 
         string IGeoObjectShowProperty.GetContextMenuId()
         {
-            throw new Exception("The method or operation is not implemented.");
+            return null; // no context menu of its own
         }
 
         #endregion

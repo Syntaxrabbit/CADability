@@ -8,8 +8,10 @@ the user interface and some organizational classes.
 For your first experience you can simply build and start the solution and try to draw or construct 3d objects. Typically you will replace the CADability.App 
 by your own application or use only the CADability.dll to analyze some 3d models.
 
-Here is a quick overview of the [organizational classes](orgclass.html)
+The [getting started](gettingstarted.md) article shows the first steps with code: read a file, look at the model, build and combine solids, export, and show the model in a form.
 
-This is an overview of the CAD [database](articles/database.html), the geometrical entities that make up a model.
+Here is a quick overview of the [organizational classes](orgclass.md)
 
-And this is the [complete table of contents](api/toc.html).
+This is an overview of the CAD [database](database.md), the geometrical entities that make up a model.
+
+And this is the [API documentation](../api/index.md).

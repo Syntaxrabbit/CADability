@@ -135,10 +135,8 @@ namespace CADability.Actions
             return actualVector;
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnSetAction ()"/>
-        /// </summary>
-		public override void OnSetAction()
+        /// <inheritdoc/>
+        public override void OnSetAction()
         {
             base.TitleId = "Construct.DirectionOfCurve";
 
@@ -168,25 +166,21 @@ namespace CADability.Actions
             else base.SetInput(curveInput, dirPoint, dirOffset);
             base.OnSetAction();
         }
+        /// <inheritdoc/>
         public override void OnRemoveAction()
         {
             base.OnRemoveAction();
             Frame.Project.Undo.ClearContext();
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.Action.GetID ()"/>
-        /// </summary>
-        /// <returns></returns>
-		public override string GetID()
+        /// <inheritdoc/>
+        public override string GetID()
         {
             return "Construct.DirectionOfCurve";
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnDone ()"/>
-        /// </summary>
-		public override void OnDone()
+        /// <inheritdoc/>
+        public override void OnDone()
         {
             succeeded = true;
             if (vectorProperty != null) vectorProperty.ModifiedByAction(this);

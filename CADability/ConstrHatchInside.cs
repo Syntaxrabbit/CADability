@@ -1,13 +1,20 @@
 ﻿using CADability.Attribute;
 using CADability.GeoObject;
 using CADability.Shapes;
+using System.Collections.Generic;
 using System.Threading;
-using Wintellect.PowerCollections;
 
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Construction of a <see cref="Hatch"/> from the curves that surround a clicked point. The user clicks
+    /// a point inside a region bounded by curves of the model (as seen in the current projection); the
+    /// action collects the curves around that point, builds a <see cref="CurveGraph"/> from them and makes
+    /// the enclosing shape the compound shape of a hatch with the current hatch style. The
+    /// <see cref="HatchMode"/> given to the constructor decides whether holes are left out, whether the
+    /// smallest or the largest enclosing outline is used. The action does not auto-repeat. Started from
+    /// the menu commands "MenuId.Constr.Hatch.Inside", "MenuId.Constr.Hatch.WithHoles" and
+    /// "MenuId.Constr.Hatch.Hull"; <see cref="GetID"/> returns "Constr.Hatch.InnerPoint".
     /// </summary>
 
     public class ConstrHatchInside : CADability.Actions.ConstructAction
@@ -50,17 +57,12 @@ namespace CADability.Actions
         {
             this.mode = mode;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.Action.GetID ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override string GetID()
         {
             return "Constr.Hatch.InnerPoint";
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnSetAction ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void OnSetAction()
         {
             // die Titel Ids müssen sich unterscheiden, auch wg. der Hilfe
@@ -88,10 +90,7 @@ namespace CADability.Actions
             base.SetInput(gpi);
             base.OnSetAction();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.AutoRepeat ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool AutoRepeat()
         {
             return false;
@@ -134,17 +133,11 @@ namespace CADability.Actions
                 GeoPoint2D onPlane = foundOnPlane.Project(p);
                 // hier müsste man irgendwie erst wenig picken und wenn nix geht dann immer mehr
                 BoundingRect pickrect = new BoundingRect(onPlane, base.WorldViewSize, base.WorldViewSize);
-                Set<Layer> visibleLayers = null;
+                HashSet<Layer> visibleLayers = null;
                 if (Frame.ActiveView is ModelView)
                 {
-                    visibleLayers = new Set<Layer>((Frame.ActiveView as ModelView).GetVisibleLayers());
+                    visibleLayers = new HashSet<Layer>((Frame.ActiveView as ModelView).GetVisibleLayers());
                 }
-#if !WEBASSEMBLY
-                else if (Frame.ActiveView is GDI2DView)
-                {
-                    visibleLayers = new Set<Layer>((Frame.ActiveView as GDI2DView).VisibleLayers.Checked);
-                }
-#endif
                 GeoObjectList l = Frame.ActiveView.Model.GetObjectsFromRect(pickrect, CurrentMouseView.Projection, visibleLayers, PickMode.normal, Frame.Project.FilterList);
                 // Problem: ein großese Rechteck, welches weit über pickrect hinausgeht hat Inseln, die nicht im pickrect liegen
                 // Diese werden nicht gefunden. Deshalb hier nochmal das pickrect ggf. erweitern
@@ -322,9 +315,7 @@ namespace CADability.Actions
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnRemoveAction ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void OnRemoveAction()
         {
             if (findShapeIsRunning)

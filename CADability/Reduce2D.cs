@@ -1,27 +1,26 @@
 ﻿using CADability.GeoObject;
 using System.Collections.Generic;
-using Wintellect.PowerCollections;
 
 namespace CADability.Curve2D
 {
     /// <summary>
     /// Helper class to reduce duplicated or 2d connected curves. To use this class create an empty instance,
-    /// <see cref="Reduce2D.Add">Add</see>/> curves to it and access the <see cref="Reduce2D.Reduced">Reduced</see>/>
+    /// <see cref="Reduce2D.Add(ICurve2D)">Add</see> curves to it and access the <see cref="Reduce2D.Reduced">Reduced</see>
     /// property. Some flags add additional control on how the reduction is performed
     /// </summary>
 
     public class Reduce2D : IEqualityComparer<ICurve2D>
     {
-        Set<ICurve2D> curves;
+        HashSet<ICurve2D> curves;
         QuadTree<ICurve2D> quadtree;
 
         private int curveId;
         /// <summary>
-        /// Empty constructor. Use <see cref="Add"/> to add curves.
+        /// Empty constructor. Use <see cref="Add(ICurve2D)"/> to add curves.
         /// </summary>
         public Reduce2D()
         {
-            curves = new Set<ICurve2D>(this);
+            curves = new HashSet<ICurve2D>(this);
             Precision = CADability.Precision.eps;
             FlattenPolylines = 0.0;
             curveId = 0;

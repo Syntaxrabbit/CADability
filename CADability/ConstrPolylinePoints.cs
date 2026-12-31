@@ -4,7 +4,8 @@ using CADability.UserInterface;
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Construction of a polyline through any number of points picked by the user; a boolean input decides whether the
+    /// polyline is closed. Menu id: "Constr.Polyline".
     /// </summary>
     internal class ConstrPolylinePoints : ConstructAction, IIndexedGeoPoint
     {
@@ -96,7 +97,7 @@ namespace CADability.Actions
             if (NewActiveAction != null && NewActiveAction.GetID().StartsWith("Constr.") && polyline.Vertices.Length > 1)
             {
                 polyline.RemoveDoublePoints();
-                CurrentMouseView.Model.Add(polyline);
+                if (polyline.HasValidData()) CurrentMouseView.Model.Add(polyline);
             }
             base.OnInactivate(NewActiveAction, RemovingAction);
         }
@@ -108,7 +109,7 @@ namespace CADability.Actions
                 if (polyline.Vertices.Length > 1)
                 {
                     polyline.RemoveDoublePoints();
-                    CurrentMouseView.Model.Add(polyline);
+                    if (polyline.HasValidData()) CurrentMouseView.Model.Add(polyline);
                 }
             }
             return base.OnCommand(MenuId);

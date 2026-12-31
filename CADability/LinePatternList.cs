@@ -9,10 +9,13 @@ using System.Runtime.Serialization;
 namespace CADability.Attribute
 {
     /// <summary>
-    /// 
+    /// The list of <see cref="LinePattern"/> attributes (dash patterns) available in a <see cref="Project"/>
+    /// or in the global <see cref="Settings"/>. The entries are identified by their unique names, one of
+    /// them is the current pattern that newly constructed objects get, and the list is shown as an editable
+    /// group in the control center. A new project gets a clone of the global default list.
     /// </summary>
     [Serializable()]
-    public class LinePatternList : IShowPropertyImpl, IAttributeList, ISerializable, ICommandHandler, IDeserializationCallback
+    public class LinePatternList : PropertyEntryImpl, IAttributeList, ISerializable, ICommandHandler, IDeserializationCallback
     {
         private ArrayList entries; // alphabetisch oder nicht, das ist noch nicht geklärt
         private LinePattern current; // die aktuelle
@@ -69,10 +72,10 @@ namespace CADability.Attribute
                 else
                     current = null;
             }
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {	// d.h. es wird gerade angezeigt
                 subEntries = null;
-                propertyTreeView.Refresh(this);
+                propertyPage.Refresh(this);
             }
             if (DidModifyEvent != null) DidModifyEvent(this, null); // ist das ok? der Modelview brauchts
         }
@@ -80,7 +83,7 @@ namespace CADability.Attribute
         {
             entries.Clear();
             subEntries = null;
-            if (propertyTreeView != null) propertyTreeView.OpenSubEntries(this, false); // zuklappen
+            if (propertyPage != null) propertyPage.OpenSubEntries(this, false); // zuklappen
         }
         /// <summary>
         /// Gets or sets the current LinePattern. The current LinePattern is used when a new
@@ -99,9 +102,9 @@ namespace CADability.Attribute
             set
             {
                 current = value;
-                if (propertyTreeView != null)
+                if (propertyPage != null)
                 {	// d.h. es wird gerade angezeigt
-                    propertyTreeView.Refresh(this);
+                    propertyPage.Refresh(this);
                 }
             }
         }
@@ -145,6 +148,14 @@ namespace CADability.Attribute
                 return entries[Index] as LinePattern;
             }
         }
+        /// <summary>
+        /// Returns the line pattern with the given name; when there is none, a new <see cref="LinePattern"/> with that name
+        /// and the given stroke/gap lengths (see <see cref="LinePattern.LinePattern(string, double[])"/>, layout scaling) is
+        /// added to the list and returned. The pattern of an existing entry is left as it is.
+        /// </summary>
+        /// <param name="Name">the name of the line pattern</param>
+        /// <param name="pattern">alternating stroke and gap lengths for a newly created entry; empty for a solid line</param>
+        /// <returns>the existing or newly created LinePattern</returns>
         public LinePattern CreateOrFind(string Name, params double[] pattern)
         {
             LinePattern res = Find(Name);
@@ -227,6 +238,10 @@ namespace CADability.Attribute
             }
             return res;
         }
+        /// <summary>
+        /// Raised when a line pattern is added to or removed from the list. Changes of the properties of a line pattern are
+        /// forwarded to the owner of the list (the project) instead.
+        /// </summary>
         public event CADability.DidModifyDelegate DidModifyEvent;
         //Hilfsfunktion für Import
         internal LinePattern CreateOrFind(double[] pattern, LinePattern.Scaling scale)
@@ -255,69 +270,48 @@ namespace CADability.Attribute
             return res;
         }
 
-        #region IShowProperty Members (IShowPropertyImpl)
-        private IShowProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
+        #region IPropertyEntry Members
+        private IPropertyEntry[] subEntries;
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyEntryType.GroupTitle;
+                PropertyEntryType flags = PropertyEntryType.ContextMenu | PropertyEntryType.Selectable;
+                flags |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
-        public override ShowPropertyLabelFlags LabelType
-        {
-            get
-            {
-                return ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.Selectable;
-            }
-        }
+        /// <inheritdoc/>
         public override void Added(IPropertyPage pp)
         {
             base.resourceIdInternal = "LinePatternList";
             base.Added(pp);
         }
+        /// <inheritdoc/>
         public override void Removed(IPropertyPage pp)
         {
             base.Removed(pp);
             subEntries = null;
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {
-                    subEntries = new IShowProperty[entries.Count];
+                    subEntries = new IPropertyEntry[entries.Count];
                     for (int i = 0; i < entries.Count; ++i)
                     {
-                        subEntries[i] = entries[i] as IShowProperty;
+                        subEntries[i] = entries[i] as IPropertyEntry;
                     }
                 }
                 return subEntries;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -557,7 +551,7 @@ namespace CADability.Attribute
                 }
             }
             subEntries = null;
-            if (propertyTreeView != null) propertyTreeView.Refresh(this);
+            if (propertyPage != null) propertyPage.Refresh(this);
         }
         private void OnMakeGlobal()
         {
@@ -586,7 +580,7 @@ namespace CADability.Attribute
                 }
             }
             subEntries = null;
-            if (propertyTreeView != null) propertyTreeView.Refresh(this);
+            if (propertyPage != null) propertyPage.Refresh(this);
         }
         private void OnRemoveUnused()
         {
@@ -640,9 +634,9 @@ namespace CADability.Attribute
                         lw.Name = GetNewName();
                         Add(lw);
                         subEntries = null;
-                        propertyTreeView.Refresh(this);
-                        propertyTreeView.OpenSubEntries(this, true);
-                        propertyTreeView.StartEditLabel(SubEntries[entries.Count - 1] as IPropertyEntry); // der letzte
+                        propertyPage.Refresh(this);
+                        propertyPage.OpenSubEntries(this, true);
+                        propertyPage.StartEditLabel(SubItems[entries.Count - 1] as IPropertyEntry); // der letzte
                         return true;
                     }
                 case "MenuId.LinePatternList.RemoveUnused":

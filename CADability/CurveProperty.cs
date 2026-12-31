@@ -3,45 +3,61 @@
 namespace CADability.UserInterface
 {
     /// <summary>
-    /// 
+    /// Property entry (a selectable group title) which represents a single <see cref="ICurve"/> in the property grid. It shows the
+    /// description of the curve as its label and raises <see cref="SelectionChangedEvent"/> when the user selects it. Used by
+    /// <see cref="CurvesProperty"/> to list the curves a curve input of a construction has found under the mouse.
     /// </summary>
 
-    public class CurveProperty : IShowPropertyImpl
+    public class CurveProperty : PropertyEntryImpl
     {
         private ICurve curve;
-        private new bool IsSelected;
+        private bool IsSelected;
         private string contextMenuId; // MenueId für ContextMenu
         private ICommandHandler handleContextMenu;
+        /// <summary>
+        /// Creates the entry for <paramref name="curve"/>; the description of the curve (<see cref="IGeoObject.Description"/>)
+        /// becomes its label.
+        /// </summary>
+        /// <param name="curve">The curve represented by this entry</param>
         public CurveProperty(ICurve curve)
         {
             this.curve = curve;
             IsSelected = false;
             base.resourceIdInternal = "Curve.Object"; // kommt nicht dran, oder?
         }
+        /// <summary>
+        /// Sets whether the entry is displayed as selected (<see cref="PropertyEntryType.Selected"/>) without raising
+        /// <see cref="SelectionChangedEvent"/>. <see cref="CurvesProperty"/> uses it to mark the current curve.
+        /// </summary>
+        /// <param name="IsSelected">true to display the entry as selected</param>
         public void SetSelected(bool IsSelected)
         {
             this.IsSelected = IsSelected;
         }
+        /// <summary>
+        /// Delegate for <see cref="SelectionChangedEvent"/>.
+        /// </summary>
+        /// <param name="cp">The entry that was selected</param>
+        /// <param name="selectedCurve">The curve represented by that entry</param>
         public delegate void SelectionChangedDelegate(CurveProperty cp, ICurve selectedCurve);
+        /// <summary>
+        /// Raised when the user selects this entry in the property page.
+        /// </summary>
         public event SelectionChangedDelegate SelectionChangedEvent;
-        #region IShowPropertyImpl Overrides
-        public override ShowPropertyLabelFlags LabelType
+        #region IPropertyEntry overrides
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                ShowPropertyLabelFlags res = ShowPropertyLabelFlags.Selectable;
-                if (IsSelected) res |= ShowPropertyLabelFlags.Selected;
-                if (contextMenuId != null) res |= ShowPropertyLabelFlags.ContextMenu;
+                PropertyEntryType res = PropertyEntryType.Selectable;
+                if (IsSelected) res |= PropertyEntryType.Selected;
+                if (contextMenuId != null) res |= PropertyEntryType.ContextMenu;
+                res |= PropertyEntryType.GroupTitle;
                 return res;
             }
         }
-        public override ShowPropertyEntryType EntryType
-        {
-            get
-            {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
+        /// <inheritdoc/>
         public override string LabelText
         {
             get
@@ -54,10 +70,8 @@ namespace CADability.UserInterface
                 base.LabelText = value;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.Selected"/>
-        /// </summary>
-        public override void Selected()
+        /// <inheritdoc/>
+        public override void Selected(IPropertyEntry previousSelected)
         {
             this.IsSelected = true;
             if (SelectionChangedEvent != null)
@@ -65,6 +79,7 @@ namespace CADability.UserInterface
                 SelectionChangedEvent(this, curve);
             }
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get

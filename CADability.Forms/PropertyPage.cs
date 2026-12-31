@@ -1,5 +1,6 @@
 ﻿using CADability.UserInterface;
 using System;
+using System.ComponentModel;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -11,15 +12,10 @@ using System.Windows.Forms;
 
 namespace CADability.Forms
 {
-    /* Alte und neue Klassen:
-     * altes CADability: ShowProperty : IPropertyTreeView entspricht PropertyPage: IPropertyPage, es ist ein Tab im ControlCenter
-     * altes CADability: ControlCenter entspricht PropertiesExplorer : IControlCenter 
-     * 
-     * ShowProperty: public void AddShowProperty(IShowProperty ToAdd, bool TopMost) ist die Stelle, an der die Anzeige der Properties zusammengesetzt wird.
-     * Das also muss ersetzt werden
-     * 
-     * Klick auf "TreeViewButton" geht an IPropertyPage
-    */
+    /* Compared with CADability 1.x: PropertyPage : IPropertyPage, one tab of the control center, replaces
+     * ShowProperty : IPropertyTreeView, and PropertiesExplorer : IControlCenter replaces ControlCenter.
+     * A click on the tree button of an entry is handled by the IPropertyPage.
+     */
     public class PropertyPage : ScrollableControl, IPropertyPage
     {
         List<IPropertyEntry> rootProperties; // a list of all root entries (not including the subentries of opened entries)
@@ -58,7 +54,7 @@ namespace CADability.Forms
             toolTip = new ToolTip();
             toolTip.InitialDelay = 500;
             propertiesExplorer = propExplorer;
-            string[] keyboardModifierStrings = StringTable.GetSplittedStrings("Shortcuts.Modifier");
+            string[] keyboardModifierStrings = StringTable.GetSplitStrings("Shortcuts.Modifier");
             if (keyboardModifierStrings.Length < 3) keyboardModifierStrings = new string[] { "Ctrl", "Alt", "Shift" };
             keyboardModifier = new Dictionary<char, string>();
             keyboardModifier['c'] = keyboardModifierStrings[0];
@@ -191,7 +187,7 @@ namespace CADability.Forms
         }
         /// <summary>
         /// Splits the label text into the visible text portion and the shortcut parts.
-        /// The shortcut syntax is expected to appear at the end of the label in the format [[<modifier1><modifier2><key>]].
+        /// The shortcut syntax is expected to appear at the end of the label in the format [[&lt;modifier1&gt;&lt;modifier2&gt;&lt;key&gt;]].
         /// Each modifier is optional and must be one of 's', 'c' or 'a' (for Shift, Ctrl, Alt respectively).
         /// The key should be an uppercase letter. If any component is missing, '\0' is returned for it.
         /// </summary>
@@ -292,7 +288,7 @@ namespace CADability.Forms
                 else
                     graphics.DrawString(labelText, Font, SystemBrushes.HighlightText, labelRect, stringFormat);
             }
-            else if (entries[index].Flags.HasFlag(PropertyEntryType.Seperator))
+            else if (entries[index].Flags.HasFlag(PropertyEntryType.Separator))
             {
                 int ym = (labelRect.Top + labelRect.Bottom) / 2;
                 labelRect.Width -= buttonWidth;
@@ -792,10 +788,11 @@ namespace CADability.Forms
         }
         public void Remove(IPropertyEntry toRemove)
         {
-            if (rootProperties.Count > toRemove.Index)
+            int rootIndex = rootProperties.IndexOf(toRemove); // toRemove.Index is the index in the visible entries, not in rootProperties
+            if (rootIndex >= 0)
             {
                 if (selected >= 0 && selected < entries.Length) propertiesExplorer.UnSelected(entries[selected]); // to close the textbox (if any) and call EndEdit
-                rootProperties.RemoveAt(toRemove.Index);
+                rootProperties.RemoveAt(rootIndex);
                 RefreshEntries(-1, 0);
                 Invalidate();
             }
@@ -826,6 +823,7 @@ namespace CADability.Forms
                 {
                     if (pe.SubItems[i] != null)
                     {
+                        pe.SubItems[i].Parent = pe; // the entry it is shown under, not the page (see IPropertyEntry.Parent)
                         pe.SubItems[i].IndentLevel = level + 1;
                         res.Add(pe.SubItems[i]);
                         res.AddRange(GetSubEntries(pe.SubItems[i], level + 1));
@@ -837,6 +835,8 @@ namespace CADability.Forms
         private void SetEntries(IPropertyEntry[] entries, int index, int added)
         {
             HashSet<IPropertyEntry> oldEntries, newEntries = new HashSet<IPropertyEntry>(entries);
+            // remember the selected entry, the index "selected" refers to the old list and is not valid for the new one
+            IPropertyEntry selectedEntry = (this.entries != null && selected >= 0 && selected < this.entries.Length) ? this.entries[selected] : null;
             if (this.entries != null) oldEntries = new HashSet<IPropertyEntry>(this.entries);
             else oldEntries = new HashSet<IPropertyEntry>(); // there is no HashSet.AddRange
             // don't call Removed with a subsequent Added on the same entry, because some entries keep a list of
@@ -861,12 +861,19 @@ namespace CADability.Forms
                 if (!oldEntries.Contains(entries[i]))
                 {
                     entries[i].Added(this);
-                    entries[i].Parent = this; // the propertypage should be responsible that all entries have the correct parent. No other code reqired.
                 }
+                // The page is the parent of the root entries only. GetSubEntries has already set the parent of the sub entries
+                // to the entry they are shown under; overwriting it with the page would break every walk up the tree.
+                if (rootProperties.Contains(entries[i])) entries[i].Parent = this;
             }
+            // The selected entry keeps its selection when it is still shown, possibly at another index (e.g. an entry above it
+            // was opened or closed). When it is no longer shown, nothing is selected; a stale index would point to another
+            // entry or beyond the end of the list (GetCurrentSelection threw an IndexOutOfRangeException).
+            selected = selectedEntry != null ? Array.IndexOf(this.entries, selectedEntry) : -1;
             int totalHeight = entries.Length * lineHeight;
             AutoScrollMinSize = new Size(0, totalHeight);
             Invalidate();
+            if (selectedEntry != null && selected < 0) OnSelectionChanged?.Invoke(selectedEntry, null);
         }
         public void Refresh(IPropertyEntry toRefresh)
         {
@@ -993,6 +1000,7 @@ namespace CADability.Forms
                 }
             }
         }
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public IFrame Frame { get; set; }
         internal void OnEnter(bool ctrl)
         {
@@ -1129,25 +1137,11 @@ namespace CADability.Forms
             propertiesExplorer.ShowTextBox(RectangleToScreen(labelRect), entries[index].Label, entries[index], PointToScreen(new Point(labelRect.Right, labelRect.Top)));
         }
 
-        #region quick adaption to IPropertyTreeView, remove later
-        public IView ActiveView => Frame.ActiveView;
-        public IPropertyEntry GetParent(IShowProperty child)
-        {   // this is a work around, because Parent is not correct implemented. It is always the property page, but it is also used in that way
-            return (child as IPropertyEntry).Parent as IPropertyEntry;
-        }
-        public IFrame GetFrame()
-        {
-            return Frame;
-        }
-        public bool IsOpen(IShowProperty toTest)
-        {
-            return (toTest as IPropertyEntry).IsOpen;
-        }
+        /// <inheritdoc/>
         public bool IsOnTop()
         {
             return propertiesExplorer.ActivePropertyPage == this;
         }
-        #endregion
 
         protected override void Dispose(bool disposing)
         {

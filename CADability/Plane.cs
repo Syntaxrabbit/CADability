@@ -9,10 +9,27 @@ using System.Runtime.Serialization;
 namespace CADability
 {
 
+    /// <summary>
+    /// Exception thrown by <see cref="Plane"/> when a plane cannot be constructed (e.g. from collinear points or parallel
+    /// direction vectors) or when an intersection does not exist (e.g. a line parallel to the plane).
+    /// <see cref="ExceptionType"/> tells which of the two happened.
+    /// </summary>
     public class PlaneException : System.ApplicationException
     {
+        /// <summary>
+        /// The kind of failure: <c>ConstructorFailed</c> when a plane could not be constructed from the given data
+        /// (collinear points, parallel or null direction vectors), <c>IntersectionFailed</c> when an intersection does not
+        /// exist, e.g. the line in <see cref="Plane.Intersect(GeoPoint, GeoVector)"/> is parallel to the plane.
+        /// </summary>
         public enum tExceptionType { ConstructorFailed, IntersectionFailed };
+        /// <summary>
+        /// The kind of failure, see <see cref="tExceptionType"/>.
+        /// </summary>
         public tExceptionType ExceptionType;
+        /// <summary>
+        /// Creates the exception for the given kind of failure.
+        /// </summary>
+        /// <param name="ExceptionType">the kind of failure</param>
         public PlaneException(tExceptionType ExceptionType)
         {
             this.ExceptionType = ExceptionType;
@@ -46,7 +63,7 @@ namespace CADability
         /// <summary>
         /// Operator to seamlessly use a Plane as a PlaneRef 
         /// </summary>
-        /// <param name="pr">The Plane to convert</param>
+        /// <param name="p">The Plane to convert</param>
         /// <returns>The resulting PlaneRef</returns>
         public static implicit operator PlaneRef(Plane p) { return new PlaneRef(p); }
         /// <summary>
@@ -54,8 +71,8 @@ namespace CADability
         /// If there is no common plane the result may be not optimal (residual is not minimal)
         /// </summary>
         /// <param name="Cloud">the cloud of points</param>
-        /// <param name="isCommon">yields true, if all points lie on the plane</param>
-        /// <returns>the plane, may be null</returns>
+        /// <param name="commonPlane">the common plane of the points, if one was found, otherwise the XY plane</param>
+        /// <returns>true, if all points lie on the plane</returns>
         public static bool FindCommonPlane(GeoPoint[] Cloud, out Plane commonPlane)
         {   // für besseren Algorithmus suche nach "Householder" in open cascade
             // Plane muss halt gemacht werden
@@ -113,10 +130,10 @@ namespace CADability
         /// <summary>
         /// Creates a new plane with the given parameters. Throws a <see cref="PlaneException"/>, if <paramref name="DirectionX"/>
         /// and <paramref name="DirectionY"/> have the same direction.
-		/// </summary>
-		/// <param name="Location">location of the plane</param>
-		/// <param name="DirectionX">direction of the x-axis</param>
-		/// <param name="DirectionY">direction of the y-axis, will be adapted if not perpendicular to the x-axis</param>
+        /// </summary>
+        /// <param name="Location">location of the plane</param>
+        /// <param name="DirectionX">direction of the x-axis</param>
+        /// <param name="DirectionY">direction of the y-axis, will be adapted if not perpendicular to the x-axis</param>
         public Plane(GeoPoint Location, GeoVector DirectionX, GeoVector DirectionY)
         {
             try
@@ -135,7 +152,7 @@ namespace CADability
         /// <param name="location">location of the plane</param>
         /// <param name="p1">specifies the direction of the x-axis</param>
         /// <param name="p2">specifies the direction of the y-axis, wich will be perpendicular to the x-axis</param>
-		public Plane(GeoPoint location, GeoPoint p1, GeoPoint p2)
+        public Plane(GeoPoint location, GeoPoint p1, GeoPoint p2)
         {
             try
             {
@@ -152,15 +169,19 @@ namespace CADability
         /// </summary>
         /// <param name="location">location of the plane</param>
         /// <param name="normal">normal vector of the plane</param>
-		public Plane(GeoPoint location, GeoVector normal)
+        public Plane(GeoPoint location, GeoVector normal)
         {   // this is arbitrary
             if (normal.IsNullVector()) throw new PlaneException(PlaneException.tExceptionType.ConstructorFailed);
             try
             {
-                if (normal.x == 0 && normal.y == 0)
-                {   // two very common cases
-                    if (normal.z > 0) coordSys = new CoordSys(location, GeoVector.XAxis, GeoVector.YAxis);
-                    else coordSys = new CoordSys(location, GeoVector.YAxis, GeoVector.XAxis);
+                double tolerance = 1e-8 * normal.Length;
+                if (Math.Abs(normal.x) <= tolerance && Math.Abs(normal.y) <= tolerance)
+                {   // two very common cases: normal is +Z or -Z, maybe with some rounding errors (issue #204). The x-axis is then X
+                    // (for +Z) or Y (for -Z), projected onto the plane, so that the normal stays exactly as provided.
+                    GeoVector n = normal.Normalized;
+                    GeoVector dirx = n.z > 0 ? GeoVector.XAxis : GeoVector.YAxis;
+                    dirx = dirx - (dirx * n) * n;
+                    coordSys = new CoordSys(location, dirx, n ^ dirx);
                 }
                 else
                 {
@@ -199,20 +220,35 @@ namespace CADability
                 throw new PlaneException(PlaneException.tExceptionType.ConstructorFailed);
             }
         }
+        /// <summary>
+        /// Creates a plane parallel to <paramref name="basePlane"/>, shifted by <paramref name="offset"/> along the normal of
+        /// the base plane. The direction vectors are those of the base plane. Same as <see cref="Offset(double)"/>.
+        /// </summary>
+        /// <param name="basePlane">the plane to shift</param>
+        /// <param name="offset">signed distance along the normal of <paramref name="basePlane"/></param>
         public Plane(Plane basePlane, double offset)
         {
             coordSys = new CoordSys(basePlane.Location + offset * basePlane.Normal, basePlane.DirectionX, basePlane.DirectionY);
         }
+        /// <summary>
+        /// Creates a copy of <paramref name="basePlane"/>. Since Plane is a value type an assignment does the same; the
+        /// constructor is used where a copy is subsequently modified, e.g. by the <c>*</c> operator of <see cref="ModOp"/>.
+        /// </summary>
+        /// <param name="basePlane">the plane to copy</param>
         public Plane(Plane basePlane)
         {
             coordSys = new CoordSys(basePlane.Location, basePlane.DirectionX, basePlane.DirectionY);
         }
         /// <summary>
         /// Finds a plane that best fits through the given points. Calculates also the maximum distance
-        /// of the points from that plane. If <paramref name="MaxDistance"/> is 0.0 or small, the points are coplanar.
+        /// of the points from that plane. If <paramref name="maxDistance"/> is 0.0 or small, the points are coplanar.
+        /// The normal of the plane points to positive z. If it is (almost) perpendicular to the z-axis, it points to positive y,
+        /// and if it is (almost) the x-axis, it points to positive x. Points in the XY plane yield a plane with the normal +Z.
         /// </summary>
-        /// <param name="Points">points to build the plane from</param>
-        /// <param name="MaxDistance">maximum distance of the points from the plane</param>
+        /// <param name="points">points to build the plane from</param>
+        /// <param name="maxDistance">maximum distance of the points from the plane</param>
+        /// <param name="isLinear">true, if the points do not define a plane because there are fewer than three distinct points
+        /// or they all lie (almost) on a line; the XY plane is returned in that case</param>
         /// <returns>the plane</returns>
         public static Plane FromPoints(GeoPoint[] points, out double maxDistance, out bool isLinear)
         {
@@ -224,201 +260,86 @@ namespace CADability
                 return Plane.XYPlane; // there is no "invalid plane"
             }
 
-            Matrix A = new DenseMatrix(points.Length, 3);
-            Vector B = new DenseVector(points.Length);
+            // The plane is fitted relative to the centroid of the points (orthogonal least squares: the normal is the eigenvector
+            // of the smallest eigenvalue of the covariance matrix), so the result does not depend on where the points are. The
+            // previous fit of a*x + b*y + c*z + 1 = 0 to the absolute coordinates cannot describe a plane through the origin, so
+            // the points had to be moved first, which decided the orientation of the normal (always -Z for points with z = 0,
+            // issue #204), and far away from the origin its normal equations looked rank deficient, so planar points were
+            // reported as linear (issue #147).
+            GeoPoint centroid = new GeoPoint(points);
+            double xx = 0.0, xy = 0.0, xz = 0.0, yy = 0.0, yz = 0.0, zz = 0.0;
+            double maxCoordinate = 0.0;
             for (int i = 0; i < points.Length; i++)
             {
-                A[i, 0] = points[i].x; // move the points to (x,y,z)>(1,1,1)
-                A[i, 1] = points[i].y;
-                A[i, 2] = points[i].z;
-                B[i] = -1;
-            }
-            GeoVector translation = GeoVector.NullVector;
-            Matrix AAT = (Matrix)(A.Transpose().Multiply(A));
-            if (AAT.Rank() < 3)
-            {   // this might be the case when the optimal plane geos through the origin
-                // then we need to move the point cloud
-                // a goo direction seems to be the axis direction where the extent is smallest
-                BoundingCube ext = new BoundingCube(points.ToArray());
-                int ind;
-                if (ext.XDiff < ext.YDiff && ext.XDiff < ext.ZDiff) ind = 0;
-                else if (ext.YDiff < ext.XDiff && ext.YDiff < ext.ZDiff) ind = 1;
-                else ind = 2;
-                double sz = ext.Size;
-                translation[ind] += sz;
-                for (int i = 0; i < points.Length; i++)
-                {
-                    A[i, ind] += sz;
-                }
-                AAT = (Matrix)(A.Transpose().Multiply(A));
-                if (AAT.Rank() < 3)
-                {
-                    isLinear = true;
-                    return Plane.XYPlane;
-                }
-            }
-            Vector res = (Vector)AAT.Solve(A.Transpose().Multiply(B));
-            if (res.IsValid())
-            {
-                //double err = 0.0;
-                //if (translation.IsNullVector())
-                //{
-                //    for (int i = 0; i < points.Length; i++)
-                //    {
-                //        err += sqr(res[0] * points[i].x + res[1] * points[i].y + res[2] * points[i].z + 1);
-                //    }
-                //}
-                //else
-                //{
-                //    for (int i = 0; i < points.Length; i++)
-                //    {
-                //        err += sqr(res[0] * (points[i].x + translation.x) + res[1] * (points[i].y + translation.y) + res[2] * (points[i].z + translation.z) + 1);
-                //    }
-                //}
-                //maxDistance = Math.Sqrt(err);
-                double l = -1.0 / (res[0] * res[0] + res[1] * res[1] + res[2] * res[2]);
-                GeoPoint axisLocation = new GeoPoint(l * res[0], l * res[1], l * res[2]);
-                Plane plane = new Plane(axisLocation - translation, (new GeoVector(res[0], res[1], res[2])).Normalized);
-                maxDistance = 0.0;
-                for (int i = 0; i < points.Length; i++)
-                {
-                    double d = Math.Abs(plane.Distance(points[i]));
-                    if (d > maxDistance) maxDistance = d;
-                }
-                return plane;
-            }
-            isLinear = true;
-            return Plane.XYPlane;
-        }
-        private static double sqr(double d) { return d * d; }
-        public static Plane FromPointsOld(GeoPoint[] Points, out double MaxDistance, out bool isLinear)
-        {
-            // nach http://www.ilikebigbits.com/blog/2015/3/2/plane-from-points
-            // nicht unbedingt das optimale Ergebnis :"this method will minimize the squares of the residuals as perpendicular to the main axis, 
-            // not the residuals perpendicular to the plane." Sonst wohl besser: https://math.stackexchange.com/questions/99299/best-fitting-plane-given-a-set-of-points
-#if DEBUG
-            // Plane dbgsvd = FromPointsSVD(Points, out MaxDistance, out isLinear); // bringt nichts!
-            // double dbgerr = GaussNewtonMinimizer.PlaneFit(Points, out Plane dbgpln);
-            //if (Points.Length > 4)
-            //{
-            //    bool lmok = BoxedSurfaceExtension.PlaneFit(Points, out GeoPoint lmLoc, out GeoVector lmNormal);
-            //}
-#endif
-            if (Points.Length < 3)
-            {
-                isLinear = true;
-                MaxDistance = double.MaxValue;
-                return Plane.XYPlane;
-            }
-            isLinear = false;
-            MaxDistance = double.MaxValue;
-            GeoPoint centroid = new GeoPoint(Points);
-            BoundingCube ext = new BoundingCube(Points);
-            if (ext.Size == 0.0)
-            {
-                isLinear = true;
-                MaxDistance = double.MaxValue;
-                return Plane.XYPlane;
-            }
-            double xx = 0.0; double xy = 0.0; double xz = 0.0;
-            double yy = 0.0; double yz = 0.0; double zz = 0.0;
-
-            for (int i = 0; i < Points.Length; i++)
-            {
-                GeoVector r = Points[i] - centroid;
+                GeoVector r = points[i] - centroid;
                 xx += r.x * r.x;
                 xy += r.x * r.y;
                 xz += r.x * r.z;
                 yy += r.y * r.y;
                 yz += r.y * r.z;
                 zz += r.z * r.z;
+                maxCoordinate = Math.Max(maxCoordinate, Math.Max(Math.Abs(points[i].x), Math.Max(Math.Abs(points[i].y), Math.Abs(points[i].z))));
             }
-
-            double det_x = yy * zz - yz * yz;
-            double det_y = xx * zz - xz * xz;
-            double det_z = xx * yy - xy * xy;
-
-            double det_max = Math.Max(Math.Max(det_x, det_y), det_z);
-            if (det_max < ext.Size * 1e-13) // this is not a good condition
+            double size = new BoundingBox(points).Size;
+            if (!(size > 0.0)) // all points are identical (or invalid)
             {
-                double prec = Geometry.LineFit(Points, out GeoPoint lpos, out GeoVector ldir);
-                if (prec < ext.Size * 1e-6)
-                {
-                    isLinear = true;
-                    return Plane.XYPlane;
-                }
-                try
-                {
-                    prec = BoxedSurfaceExtension.LineFit(Points, ext.Size * 1e-6, out lpos, out ldir);
-                    // prec = GaussNewtonMinimizer.LineFit(Points.ToIArray(), ext.Size * 1e-6, out lpos, out ldir);
-                    if (prec < ext.Size * 1e-6)
-                    {
-                        isLinear = true;
-                        return Plane.XYPlane;
-                    }
-                }
-                catch  { }
-                // there must be a better way than this!
-                double mindist = double.MaxValue;
-                GeoVector dir=GeoVector.NullVector;
-                GeoPoint loc=GeoPoint.Origin;
-                for (int i = 0; i < Points.Length; i++)
-                {
-                    for (int j = i+1; j < Points.Length; j++)
-                    {
-                        GeoVector tdir = Points[i] - Points[j];
-                        if (tdir.Length<mindist)
-                        {
-                            mindist = tdir.Length;
-                            loc = Points[j];
-                            dir = tdir;
-                        }
-                    }
-                }
-                prec = 0;
-                for (int i = 0; i < Points.Length; i++)
-                {
-                    double d = Geometry.DistPL(Points[i], loc, dir);
-                    if (d > prec) prec = d;
-                }
-                if (prec < ext.Size * 1e-4)
-                {
-                    isLinear = true;
-                    return Plane.XYPlane;
-                }
+                isLinear = true;
+                return Plane.XYPlane;
             }
-            GeoVector normal;
-            if (det_x == det_max)
+            Matrix<double> covariance = DenseMatrix.OfArray(new double[,] { { xx, xy, xz }, { xy, yy, yz }, { xz, yz, zz } });
+            Evd<double> evd = covariance.Evd(Symmetricity.Symmetric);
+            int smallest = 0, largest = 0;
+            for (int i = 1; i < 3; i++)
             {
-                normal = new GeoVector(1, (xz * yz - xy * zz) / det_x, (xy * yz - xz * yy) / det_x);
+                if (evd.EigenValues[i].Real < evd.EigenValues[smallest].Real) smallest = i;
+                if (evd.EigenValues[i].Real > evd.EigenValues[largest].Real) largest = i;
             }
-            else if (det_max == det_y)
+            GeoVector mainDirection = new GeoVector(evd.EigenVectors[0, largest], evd.EigenVectors[1, largest], evd.EigenVectors[2, largest]);
+            GeoVector normal = new GeoVector(evd.EigenVectors[0, smallest], evd.EigenVectors[1, smallest], evd.EigenVectors[2, smallest]);
+            if (smallest == largest || !mainDirection.IsValid() || !normal.IsValid() || mainDirection.IsNullVector() || normal.IsNullVector())
+            {   // only with invalid coordinates
+                isLinear = true;
+                return Plane.XYPlane;
+            }
+            mainDirection.Norm();
+            normal.Norm();
+            // The points are linear, if they are all close to the line through the centroid in the main direction. Callers like
+            // BSpline.GetPlanarState accept a plane when MaxDistance < Precision.eps, so points within Precision.eps of a line do
+            // not define a plane: the normal would only reflect noise, and e.g. a straight spline with tiny deviations would no
+            // longer share a plane with a neighbouring arc. For small point sets the tolerance is limited to a fraction of their
+            // extent, so that small planar curves stay planar, and it is never below the rounding of the coordinates.
+            double lineDistance = 0.0;
+            for (int i = 0; i < points.Length; i++)
             {
-                normal = new GeoVector((yz * xz - xy * zz) / det_y, 1, (xy * xz - yz * xx) / det_y);
+                GeoVector r = points[i] - centroid;
+                lineDistance = Math.Max(lineDistance, (r - (r * mainDirection) * mainDirection).Length);
             }
-            else
+            double linearTolerance = Math.Max(Math.Min(Precision.eps, 1e-3 * size), 1e-10 * size + 1e-14 * maxCoordinate);
+            if (lineDistance <= linearTolerance)
             {
-                normal = new GeoVector((yz * xy - xz * yy) / det_z, (xz * xy - yz * xx) / det_z, 1);
+                isLinear = true;
+                return Plane.XYPlane;
             }
-#if DEBUG
-            //MaxDistance = 0.0;
-            //for (int i = 0; i < Points.Length; ++i)
-            //{
-            //    double d = Math.Abs(dbgpln.Distance(Points[i]));
-            //    if (d > MaxDistance) MaxDistance = d;
-            //}
-#endif
-            Plane res = new Plane(centroid, normal);
-            MaxDistance = 0.0;
-            double error = 0.0;
-            for (int i = 0; i < Points.Length; ++i)
+            // The points do not tell to which side the normal points. To make the result predictable, the normal is oriented so
+            // that its z component is positive. If z is (almost) 0, y must be positive, and if y is (almost) 0 too, x must be.
+            // Points in the XY plane therefore give the normal +Z and the x-axis +X (see the constructor Plane(GeoPoint, GeoVector)).
+            const double orientationTolerance = 1e-8;
+            double decisive;
+            if (Math.Abs(normal.z) > orientationTolerance) decisive = normal.z;
+            else if (Math.Abs(normal.y) > orientationTolerance) decisive = normal.y;
+            else decisive = normal.x;
+            if (decisive < 0.0) normal = -normal;
+            // the location is the foot of the perpendicular from the origin, as before
+            Plane plane = new Plane(GeoPoint.Origin + ((centroid - GeoPoint.Origin) * normal) * normal, normal);
+            maxDistance = 0.0;
+            for (int i = 0; i < points.Length; i++)
             {
-                double d = Math.Abs(res.Distance(Points[i]));
-                if (d > MaxDistance) MaxDistance = d;
-                error += d * d;
+                double d = Math.Abs(plane.Distance(points[i]));
+                if (d > maxDistance) maxDistance = d;
             }
-            return res;
+            return plane;
         }
+        private static double sqr(double d) { return d * d; }
 #if DEBUG
         public
 #else
@@ -452,7 +373,7 @@ namespace CADability
         /// <summary>
         /// Enumeration of the standard planes
         /// </summary>
-		public enum StandardPlane
+        public enum StandardPlane
         {
             /// <summary>
             /// X/Y-Plane
@@ -491,7 +412,7 @@ namespace CADability
         /// <summary>
         /// Returns the X/Y plane.
         /// </summary>
-		public static readonly Plane XYPlane = new Plane(StandardPlane.XYPlane, 0.0);
+        public static readonly Plane XYPlane = new Plane(StandardPlane.XYPlane, 0.0);
         /// <summary>
         /// Returns the X/Z plane.
         /// </summary>
@@ -500,6 +421,20 @@ namespace CADability
         /// Returns the Y/Z plane.
         /// </summary>
         public static readonly Plane YZPlane = new Plane(StandardPlane.YZPlane, 0.0);
+        /// <summary>
+        /// An invalid plane (its location is <see cref="GeoPoint.Invalid"/>, <see cref="IsValid"/> returns false), as a
+        /// result where no plane can be determined.
+        /// </summary>
+        public static readonly Plane Invalid = new Plane(GeoPoint.Invalid, GeoVector.XAxis, GeoVector.YAxis);
+        /// <summary>
+        /// Intersects the infinite line given by <paramref name="LinePoint"/> and <paramref name="LineDir"/> with this plane.
+        /// Unlike <see cref="Intersect(GeoPoint, GeoVector)"/> this overload does not return an invalid point when the line is
+        /// (almost) parallel to the plane but returns false.
+        /// </summary>
+        /// <param name="LinePoint">point on the line</param>
+        /// <param name="LineDir">direction of the line</param>
+        /// <param name="ip">the intersection point, <see cref="GeoPoint.Origin"/> if there is none</param>
+        /// <returns>true, if the line intersects the plane</returns>
         public bool Intersect(GeoPoint LinePoint, GeoVector LineDir, out GeoPoint ip)
         {
 
@@ -521,11 +456,13 @@ namespace CADability
             return true;
         }
         /// <summary>
-        /// Returns the intersection plane of the line given by the parameters with this plane.
+        /// Returns the intersection point of the line given by the parameters with this plane.
         /// </summary>
         /// <param name="LinePoint">point on the line</param>
         /// <param name="LineDir">direction of the line</param>
-        /// <returns></returns>
+        /// <returns>the intersection point</returns>
+        /// <exception cref="PlaneException">the line is parallel to the plane; <see cref="Intersect(GeoPoint, GeoVector, out GeoPoint)"/>
+        /// returns false instead</exception>
         public GeoPoint Intersect(GeoPoint LinePoint, GeoVector LineDir)
         {
             LineDir.Norm();
@@ -534,7 +471,6 @@ namespace CADability
             ModOp toloc = this.coordSys.GlobalToLocal;
             GeoPoint sp = toloc * LinePoint;
             GeoVector dir = toloc * LineDir;
-            //if (dir.z == 0.0) throw new DivideByZeroException();
             if (dir.z == 0.0) throw new PlaneException(PlaneException.tExceptionType.IntersectionFailed);
             double l = -sp.z / dir.z; // Exception wenn dir.z==0.0
                                       //GeoPoint dbg = LinePoint + l*LineDir;
@@ -577,6 +513,16 @@ namespace CADability
             //			double l = -Geometry.Determinant(m1)/Geometry.Determinant(m2);
             //			return LinePoint + l*LineDir;
         }
+        /// <summary>
+        /// Intersects this plane with another plane. The intersection line is returned as a point on it and its direction,
+        /// which is the cross product of the two normals (not normalized).
+        /// </summary>
+        /// <param name="other">the other plane</param>
+        /// <param name="loc">a point on the intersection line: the point of the line closest to the <see cref="Location"/>
+        /// of this plane</param>
+        /// <param name="dir">direction of the intersection line</param>
+        /// <returns>true, if the planes intersect; false if they are parallel, <paramref name="loc"/> and <paramref name="dir"/>
+        /// are then the origin and the x-axis</returns>
         public bool Intersect(Plane other, out GeoPoint loc, out GeoVector dir)
         {
             dir = this.Normal ^ other.Normal;
@@ -591,8 +537,20 @@ namespace CADability
             return true;
         }
 
+        /// <summary>
+        /// Intersects the line segment from <paramref name="sp"/> to <paramref name="ep"/> with this plane.
+        /// </summary>
+        /// <param name="sp">start point of the segment</param>
+        /// <param name="ep">end point of the segment</param>
+        /// <returns>an array with the single intersection point if the segment crosses the plane between its end points,
+        /// otherwise an empty array</returns>
         public GeoPoint[] Interfere(GeoPoint sp, GeoPoint ep)
         {
+            if (Precision.IsEqual(sp,ep))
+            {
+                if (Precision.IsPointOnPlane(sp,this)) return new GeoPoint[] { sp };
+                else return new GeoPoint[0];
+            }
             GeoPoint ip;
             if (Intersect(sp, ep - sp, out ip))
             {
@@ -609,6 +567,11 @@ namespace CADability
             return new GeoPoint[0];
         }
 
+        /// <summary>
+        /// Checks whether the point lies on this plane, i.e. its distance from the plane is less than <see cref="Precision.eps"/>.
+        /// </summary>
+        /// <param name="g">the point to test</param>
+        /// <returns>true, if the point is on the plane</returns>
         public bool Elem(GeoPoint g)
         {
             return (Math.Abs(Distance(g)) < Precision.eps);
@@ -641,7 +604,7 @@ namespace CADability
         /// Gets or sets the normal vector of this plane. Setting the normal vector results in a 
         /// recalculation of the x-axis and y-axis of this plane
         /// </summary>
-		public GeoVector Normal
+        public GeoVector Normal
         {
             get { return coordSys.Normal; }
             set
@@ -672,7 +635,7 @@ namespace CADability
         /// Gets or sets the direction of the x-axis of this plane. Setting the x-axis results in a 
         /// reculculation of the y-axis to make the axis perpendicular.
         /// </summary>
-		public GeoVector DirectionX
+        public GeoVector DirectionX
         {
             get
             {
@@ -710,7 +673,7 @@ namespace CADability
         /// <returns></returns>
         public bool IsValid()
         {
-            return !coordSys.Normal.IsNullVector();
+            return Location.IsValid && !coordSys.Normal.IsNullVector();
         }
         /// <summary>
         /// Returns the coordinate system corresponding to this plane. The z-axis of the coordinate system 
@@ -728,7 +691,7 @@ namespace CADability
         /// plane will be changed to a point closest to the location of AlignTo, if relocate
         /// is true, otherwise the location remains unchanged.
         /// </summary>
-        /// <param name="AlignTo">Plane to align to</param>
+        /// <param name="alignTo">Plane to align to</param>
         /// <param name="relocate">relocate this plane</param>
         public void Align(Plane alignTo, bool relocate)
         {
@@ -770,6 +733,11 @@ namespace CADability
                 }
             }
         }
+        /// <summary>
+        /// Flips this plane: <see cref="Normal"/> and <see cref="DirectionX"/> are reversed, <see cref="DirectionY"/> and
+        /// <see cref="Location"/> stay, so the coordinate system remains right handed. The signed
+        /// <see cref="Distance(GeoPoint)"/> of all points changes its sign.
+        /// </summary>
         public void Reverse()
         {
             coordSys.Reverse();
@@ -847,6 +815,21 @@ namespace CADability
         {
             return Location + p.x * DirectionX + p.y * DirectionY;
         }
+        /// <summary>
+        /// Returns the explicit form of the plane: Ax + By + Cz + D = 0
+        /// </summary>
+        /// <returns>the coefficients A, B, C and D</returns>
+        public double[] Explicit()
+        {
+            double d = -(Normal * Location.ToVector());
+            return [Normal.x, Normal.y, Normal.z, d];
+        }
+        /// <summary>
+        /// Returns the perpendicular projection of the given point onto this plane as a 3d point, in contrast to
+        /// <see cref="Project(GeoPoint)"/>, which returns it in the 2d coordinate system of the plane.
+        /// </summary>
+        /// <param name="fromHere">the point to project</param>
+        /// <returns>the foot of the perpendicular from <paramref name="fromHere"/> onto this plane</returns>
         public GeoPoint FootPoint(GeoPoint fromHere)
         {
             GeoPoint onPlane = coordSys.GlobalToLocal* fromHere;
@@ -864,6 +847,11 @@ namespace CADability
         {
             return Location + p.x * DirectionX + p.y * DirectionY + p.z * Normal;
         }
+        /// <summary>
+        /// The modification that transforms from the coordinate system of this plane into the global system: the origin
+        /// goes to <see cref="Location"/>, the x-, y- and z-axis to <see cref="DirectionX"/>, <see cref="DirectionY"/> and
+        /// <see cref="Normal"/>. It does the same as <see cref="ToGlobal(GeoPoint)"/>, but can be applied to whole objects.
+        /// </summary>
         public ModOp ModOpToGlobal
         {
             get
@@ -877,7 +865,7 @@ namespace CADability
         /// </summary>
         /// <param name="v">2d vector in the coordinate system of the plane</param>
         /// <returns>3d vector in the global coordinate system</returns>
-		public GeoVector ToGlobal(GeoVector2D v)
+        public GeoVector ToGlobal(GeoVector2D v)
         {
             return v.x * DirectionX + v.y * DirectionY;
         }
@@ -910,6 +898,12 @@ namespace CADability
         {
             return new Projection(-coordSys.Normal, coordSys.DirectionY);
         }
+        /// <summary>
+        /// Transforms this plane by the given modification: location, x-direction and normal are transformed, the directions
+        /// are normalized and <see cref="DirectionY"/> is recomputed so that the coordinate system stays orthonormal and right
+        /// handed. A scaling or shearing modification therefore does not preserve the 2d coordinates of points on the plane.
+        /// </summary>
+        /// <param name="m">the modification to apply</param>
         public void Modify(ModOp m)
         {
             coordSys.Modify(m);
@@ -928,30 +922,69 @@ namespace CADability
         {
             info.AddValue("CoordSys", coordSys);
         }
+        /// <summary>
+        /// Constructor required by JSON deserialization. Reads the coordinate system written by
+        /// <see cref="GetObjectData(IJsonWriteData)"/>.
+        /// </summary>
+        /// <param name="data">the stored values</param>
         public Plane(IJsonReadStruct data)
         {
             coordSys = data.GetValue<CoordSys>();
         }
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.GetObjectData(IJsonWriteData)"/>: writes the coordinate system of the plane
+        /// as a list of values.
+        /// </summary>
+        /// <param name="data">the JSON writer</param>
         public void GetObjectData(IJsonWriteData data)
         {
             data.AddValues(coordSys);
         }
 
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.SetObjectData(IJsonReadData)"/>. Does nothing, because a Plane is serialized
+        /// as a struct and read back by the <see cref="Plane(IJsonReadStruct)"/> constructor.
+        /// </summary>
+        /// <param name="data">not used</param>
         public void SetObjectData(IJsonReadData data)
         {
         }
 #endregion
 
 
+        /// <summary>
+        /// Moves the origin of the coordinate system of this plane to the point <paramref name="c"/>, given in the current
+        /// 2d coordinates of the plane. The plane itself and its direction vectors do not change, only <see cref="Location"/>.
+        /// </summary>
+        /// <param name="c">the new origin in the 2d coordinate system of the plane</param>
         public void Align(GeoPoint2D c)
         {
             Location = ToGlobal(c);
         }
 
+        /// <summary>
+        /// Intersects the given axis (infinite line) with this plane and returns the intersection point in the 2d coordinate
+        /// system of the plane. Throws a <see cref="PlaneException"/> when the axis is parallel to the plane.
+        /// </summary>
+        /// <param name="SourceBeam">the axis to intersect</param>
+        /// <returns>the intersection point in plane coordinates</returns>
         public GeoPoint2D Intersect(Axis SourceBeam)
         {
             return this.Project(Intersect(SourceBeam.Location, SourceBeam.Direction));
         }
+        /// <summary>
+        /// Computes the common point of three planes, each given by a point and its normal vector, by solving the three
+        /// linear equations norm_i * x = norm_i * loc_i.
+        /// </summary>
+        /// <param name="loc1">point on the first plane</param>
+        /// <param name="norm1">normal of the first plane</param>
+        /// <param name="loc2">point on the second plane</param>
+        /// <param name="norm2">normal of the second plane</param>
+        /// <param name="loc3">point on the third plane</param>
+        /// <param name="norm3">normal of the third plane</param>
+        /// <param name="ip">the intersection point, <see cref="GeoPoint.Origin"/> if there is none</param>
+        /// <returns>true, if the planes meet in a single point; false if the normals are linearly dependent (two of the
+        /// planes are parallel or all three share a common line)</returns>
         public static bool Intersect3Planes(GeoPoint loc1, GeoVector norm1, GeoPoint loc2, GeoVector norm2, GeoPoint loc3, GeoVector norm3, out GeoPoint ip)
         {
             Matrix m = DenseMatrix.OfRowArrays(norm1, norm2, norm3);
@@ -985,6 +1018,7 @@ namespace CADability
                 return CADability.GeoObject.Face.MakeFace(ps, new Shapes.SimpleShape(CADability.Shapes.Border.MakeRectangle(0, 100, 0, 100)));
             }
         }
+
 #endif
     }
 }

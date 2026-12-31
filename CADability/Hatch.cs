@@ -4,13 +4,8 @@ using CADability.UserInterface;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 using System.Runtime.Serialization;
 
 namespace CADability.GeoObject
@@ -52,7 +47,17 @@ namespace CADability.GeoObject
             if (Constructor != null) return Constructor();
             return new Hatch();
         }
+        /// <summary>
+        /// Signature of the handlers of the <see cref="Constructed"/> event.
+        /// </summary>
+        /// <param name="justConstructed">The hatch that has just been created</param>
         public delegate void ConstructedDelegate(Hatch justConstructed);
+        /// <summary>
+        /// Raised from the constructor whenever a hatch is created, by <see cref="Construct"/> as well as when a hatch is
+        /// read from a file. The handler gets the new hatch; when it was created by <see cref="Construct"/>, its
+        /// <see cref="Plane"/>, <see cref="CompoundShape"/> and <see cref="HatchStyle"/> are not set yet. Lets an application
+        /// attach to every hatch without deriving from the class.
+        /// </summary>
         public static event ConstructedDelegate Constructed;
         #endregion
         /// <summary>
@@ -63,7 +68,18 @@ namespace CADability.GeoObject
             needsRecalc = false;
             if (Constructed != null) Constructed(this);
         }
+        /// <summary>
+        /// Signature of the handler for <see cref="OnRecalc"/>.
+        /// </summary>
+        /// <param name="toRecalc">The hatch whose contents (hatch lines etc.) are to be computed</param>
+        /// <returns>The objects that make up the hatch, or null to let the <see cref="HatchStyle"/> generate them</returns>
         public delegate GeoObjectList RecalcDelegate(Hatch toRecalc);
+        /// <summary>
+        /// Hook to replace the generation of the hatch contents: when set, <see cref="Recalc"/> calls this delegate and uses
+        /// the returned objects as the contents of the hatch instead of what
+        /// <see cref="CADability.Attribute.HatchStyle.GenerateContent"/> produces. Returning null falls back to the hatch
+        /// style. Applies to all hatches. Null by default.
+        /// </summary>
         public static RecalcDelegate OnRecalc;
         /// <summary>
         /// After the <see cref="HatchStyle"/>, the <see cref="CompoundShape"/> or the <see cref="HatchStyle"/> has been modified
@@ -83,7 +99,8 @@ namespace CADability.GeoObject
             {
                 if (l[i].Layer == null)
                 {
-                    l[i].Layer = this.Layer;
+                    // with a layer "from parent" the contents follow this hatch, which follows its block
+                    l[i].Layer = this.LayerOrFromParent;
                 }
                 if (l[i] is IColorDef && (l[i] as IColorDef).ColorDef == null)
                 {
@@ -104,6 +121,7 @@ namespace CADability.GeoObject
                 Recalc();
             }
         }
+        /// <inheritdoc/>
         public override ColorDef ColorDef
         {
             get
@@ -119,6 +137,10 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// The 2d shape (outline and holes, in the coordinate system of <see cref="Plane"/>) that is filled by
+        /// this hatch. Setting it marks the hatch lines for recalculation.
+        /// </summary>
         /// <value>
         /// The shape (<see cref="CADability.Shapes.CompoundShape"/>, bounding curves and holes) which is handled by this object
         /// </value>
@@ -146,6 +168,7 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <inheritdoc/>
         public override Layer Layer
         {
             get
@@ -154,14 +177,16 @@ namespace CADability.GeoObject
             }
             set
             {
-                using (new Changing(this, "Layer")) // default wird ChangingAttribute verwendet und das wird vom OctTree
-                // ignoriert, hier aber wird u.U. die Geometrie geändert bzw. die enthaltenen Objekte neu bestimmt
+                // Not a ChangingAttribute as in the base class, which the octtree ignores: the contained objects are
+                // determined anew here. Undo restores LayerOrFromParent: "from parent" and not the layer it resolved to.
+                using (new Changing(this, "Layer", new object[] { LayerOrFromParent }))
                 {
                     base.Layer = value;
                     needsRecalc = true; // die einzelnen Linien u.s.w. müssen auch auf diesen Layer gesetzt werden
                 }
             }
         }
+        /// <inheritdoc/>
         public override Style Style
         {
             get
@@ -185,6 +210,7 @@ namespace CADability.GeoObject
             get { return plane; }
             set { plane = value; needsRecalc = true; }
         }
+        /// <inheritdoc/>
         public override IGeoObject[] OwnedItems
         {
             get
@@ -193,10 +219,7 @@ namespace CADability.GeoObject
                 return base.OwnedItems;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Decompose ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoObjectList Decompose()
         {
             if (needsRecalc) Recalc();
@@ -292,11 +315,11 @@ namespace CADability.GeoObject
             return res.ToArray();
         }
         /// <summary>
-        /// Overrides IGeoObjectImpl.<see cref="IGeoObjectImpl.GetShowProperties"/> and implements IGeoObject.<see cref="IGeoObject.GetShowProperties"/>.
+        /// Overrides IGeoObjectImpl.<see cref="IGeoObjectImpl.GetPropertyEntry"/> and implements IGeoObject.<see cref="IGeoObject.GetPropertyEntry"/>.
         /// </summary>
-        /// <param name="Frame">see <see cref="IGeoObject.GetShowProperties"/></param>
-        /// <returns>see <see cref="IGeoObject.GetShowProperties"/></returns>
-        public override IPropertyEntry GetShowProperties(IFrame Frame)
+        /// <param name="Frame">see <see cref="IGeoObject.GetPropertyEntry"/></param>
+        /// <returns>see <see cref="IGeoObject.GetPropertyEntry"/></returns>
+        public override IPropertyEntry GetPropertyEntry(IFrame Frame)
         {
             return new ShowPropertyHatch(this, Frame);
         }
@@ -310,23 +333,29 @@ namespace CADability.GeoObject
             if (Attribute == hatchStyle) return true;
             return base.IsAttributeUsed(Attribute);
         }
-        public new delegate bool PaintTo3DDelegate(Hatch toPaint, IPaintTo3D paintTo3D);
-        public new static PaintTo3DDelegate OnPaintTo3D;
         /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3DList (IPaintTo3D, ICategorizedDislayLists)"/>
+        /// Signature of the handler for <see cref="OnPaintTo3D"/>. Hides <see cref="Block.PaintTo3DDelegate"/> in order to
+        /// pass the hatch.
         /// </summary>
-        /// <param name="paintTo3D"></param>
-        /// <param name="lists"></param>
-        public override void PaintTo3DList(IPaintTo3D paintTo3D, ICategorizedDislayLists lists)
+        /// <param name="toPaint">The hatch that is about to be painted</param>
+        /// <param name="paintTo3D">The paint interface to paint to</param>
+        /// <returns>true if the handler has painted the hatch itself and the default painting must be skipped, false to let
+        /// the hatch paint its contents as usual</returns>
+        public new delegate bool PaintTo3DDelegate(Hatch toPaint, IPaintTo3D paintTo3D);
+        /// <summary>
+        /// Hook to replace the painting of hatches: when set, <see cref="PaintTo3D"/> calls this delegate and does nothing
+        /// more if it returns true. It is not consulted for a solid hatch on a paint interface that can fill paths, which is
+        /// painted as a filled path directly. Hides <see cref="Block.OnPaintTo3D"/>, which is not used for hatches. Null by default.
+        /// </summary>
+        public new static PaintTo3DDelegate OnPaintTo3D;
+        /// <inheritdoc/>
+        public override void PaintTo3DList(IPaintTo3D paintTo3D, ICategorizedDisplayLists lists)
         {
             if (this.compoundShape == null) return;
             if (needsRecalc) Recalc();
             base.PaintTo3DList(paintTo3D, lists);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3D (IPaintTo3D)"/>
-        /// </summary>
-        /// <param name="paintTo3D"></param>
+        /// <inheritdoc/>
         public override void PaintTo3D(IPaintTo3D paintTo3D)
         {
             if (this.compoundShape == null) return;
@@ -366,28 +395,19 @@ namespace CADability.GeoObject
                 if (!ps) paintTo3D.PaintFaces(CADability.PaintTo3D.PaintMode.CurvesOnly);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override BoundingRect GetExtent(Projection projection, ExtentPrecision extentPrecision)
         {
             if (compoundShape == null) return BoundingRect.EmptyBoundingRect;
             return compoundShape.Project(this.plane, projection.ProjectionPlane).GetExtent();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetQuadTreeItem (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IQuadTreeInsertableZ GetQuadTreeItem(Projection projection, ExtentPrecision extentPrecision)
         {
             ConditionalRecalc();
             return base.GetQuadTreeItem(projection, extentPrecision);
         }
+        /// <inheritdoc/>
         public override Style.EDefaultFor PreferredStyle
         {
             get
@@ -395,25 +415,18 @@ namespace CADability.GeoObject
                 return Style.EDefaultFor.Curves;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetBoundingCube ()"/>
-        /// </summary>
-        /// <returns></returns>
-        public override BoundingCube GetBoundingCube()
+        /// <inheritdoc/>
+        public override BoundingBox GetBoundingBox()
         {
             ConditionalRecalc();
-            return base.GetBoundingCube();
+            return base.GetBoundingBox();
         }
         #endregion
         #region IOctTreeInsertable members
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (double)"/>
-        /// </summary>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override BoundingCube GetExtent(double precision)
+        /// <inheritdoc/>
+        public override BoundingBox GetExtent(double precision)
         {
-            BoundingCube res = BoundingCube.EmptyBoundingCube;
+            BoundingBox res = BoundingBox.Empty;
             if (compoundShape != null)
             {
                 for (int i = 0; i < compoundShape.SimpleShapes.Length; ++i)
@@ -425,13 +438,8 @@ namespace CADability.GeoObject
             }
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (ref BoundingCube, double)"/>
-        /// </summary>
-        /// <param name="cube"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override bool HitTest(ref BoundingCube cube, double precision)
+        /// <inheritdoc/>
+        public override bool HitTest(ref BoundingBox cube, double precision)
         {
             if (base.Count == 0) Recalc();
             if (base.Count > 0)
@@ -448,13 +456,7 @@ namespace CADability.GeoObject
                 return false;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection, BoundingRect, bool)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="rect"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection projection, BoundingRect rect, bool onlyInside)
         {
             CompoundShape cs = compoundShape.Project(plane, projection.ProjectionPlane);
@@ -474,13 +476,7 @@ namespace CADability.GeoObject
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Position (GeoPoint, GeoVector, double)"/>
-        /// </summary>
-        /// <param name="fromHere"></param>
-        /// <param name="direction"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double Position(GeoPoint fromHere, GeoVector direction, double precision)
         {
             GeoPoint p = plane.Intersect(fromHere, direction);
@@ -504,10 +500,11 @@ namespace CADability.GeoObject
         }
 
         /// <summary>
-        /// Implements ISerializable:GetObjectData
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info"></param>
-        /// <param name="context"></param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public override void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             ConditionalRecalc();
@@ -516,6 +513,12 @@ namespace CADability.GeoObject
             info.AddValue("HatchStyle", hatchStyle);
             info.AddValue("Plane", plane);
         }
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.GetObjectData"/>: writes the data of the block
+        /// (<see cref="Block.GetObjectData(IJsonWriteData)"/>) followed by the shape, the hatch style and the plane of the
+        /// hatch. The contents are brought up to date first. Hides the base method so that the interface is bound to this one.
+        /// </summary>
+        /// <param name="data">receives the data</param>
         new public void GetObjectData(IJsonWriteData data)
         {
             ConditionalRecalc();
@@ -525,6 +528,12 @@ namespace CADability.GeoObject
             data.AddProperty("Plane", plane);
         }
 
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.SetObjectData"/>: reads the data of the block
+        /// (<see cref="Block.SetObjectData(IJsonReadData)"/>) followed by the shape, the hatch style and the plane of the
+        /// hatch. Hides the base method so that the interface is bound to this one.
+        /// </summary>
+        /// <param name="data">provides the data</param>
         new public void SetObjectData(IJsonReadData data)
         {
             base.SetObjectData(data);

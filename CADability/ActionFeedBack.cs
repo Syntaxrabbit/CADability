@@ -1,13 +1,8 @@
 ﻿using CADability.Attribute;
 using CADability.GeoObject;
 using System.Collections.Generic;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
@@ -56,35 +51,34 @@ namespace CADability.Actions
         {
             if (Settings.GlobalSettings.GetBoolValue("ActionFeedBack.UseZBuffer", true)) paintTo3D.UseZBuffer(true);
 
-            Color selectColor = frame.GetColorSetting("Select.SelectColor", Color.Yellow); // die Farbe für die selektierten Objekte
-            Color focusColor = frame.GetColorSetting("Select.FocusColor", Color.LightBlue); // die Farbe für das Objekt mit dem Focus
-            foreach (IView vw in frame.AllViews)
+            Color selectColor = frame.GetColorSetting("Select.SelectColor", Color.Yellow); // the color of the selected objects
+            // Repaint is called once for each view with that view's paintTo3D, so the feedback is painted once here (issue #308:
+            // a loop over all views painted it once per view into the same view).
+            for (int i = 0; i < repaintObjects.Count; ++i)
             {
-                for (int i = 0; i < repaintObjects.Count; ++i)
+                IFeedBack go = repaintObjects[i] as IFeedBack;
+                if (go != null)
                 {
-                    IFeedBack go = repaintObjects[i] as IFeedBack;
-                    if (go != null)
-                    {
-                        go.PaintTo3D(paintTo3D);
-                    }
+                    go.PaintTo3D(paintTo3D);
                 }
+            }
 
+            if (paintAsSelected.Count > 0)
+            {
                 bool oldSelectMode = paintTo3D.SelectMode;
                 paintTo3D.SelectMode = true;
                 bool pse = paintTo3D.PaintSurfaceEdges;
                 paintTo3D.PaintSurfaceEdges = false;
+                paintTo3D.SelectColor = selectColor;
+                // all objects painted as selected go into a single display list, not one list per object and repaint (issue #308)
+                paintTo3D.OpenList("feedback");
                 for (int i = 0; i < paintAsSelected.Count; ++i)
                 {
                     IGeoObjectImpl go = paintAsSelected[i] as IGeoObjectImpl;
-                    if (go != null)
-                    {
-                        paintTo3D.SelectColor = selectColor;
-                        paintTo3D.OpenList("feedback");
-                        go.PaintTo3D(paintTo3D);
-                        IPaintTo3DList list = paintTo3D.CloseList();
-                        if (list != null) paintTo3D.SelectedList(list, -1); // changed from selectWidth to -1 (also show faces which are behind other faces)
-                    }
+                    if (go != null) go.PaintTo3D(paintTo3D);
                 }
+                IPaintTo3DList list = paintTo3D.CloseList();
+                if (list != null) paintTo3D.SelectedList(list, -1); // changed from selectWidth to -1 (also show faces which are behind other faces)
                 paintTo3D.PaintSurfaceEdges = pse;
                 paintTo3D.SelectMode = oldSelectMode;
             }
@@ -105,7 +99,18 @@ namespace CADability.Actions
                 paintTo3D.Blending(false);
             }
         }
+        /// <summary>
+        /// Meant to switch the outline of the objects added with <see cref="AddSelected(IGeoObject)"/> on (width from the
+        /// setting "Select.SelectWidth") or off. The current repaint does not evaluate it and always draws these objects
+        /// in the select mode, so setting it has no visible effect.
+        /// </summary>
         public bool SelectOutline { get{ return selectWidth > 0; } set { selectWidth = value ? frame.GetIntSetting("Select.SelectWidth", 2) : 0; } }
+        /// <summary>
+        /// Requests that the views draw the model transparent while the action runs, so that feedback objects inside
+        /// solids stay visible, and triggers a repaint. The request is forwarded to the views whenever the feedback
+        /// changes; whether it is honoured depends on the view (<see cref="ModelView"/> currently only repaints).
+        /// </summary>
+        /// <param name="transparent">true to draw the model transparent, false to draw it normally</param>
         public void MakeModelTransparent(bool transparent)
         {
             makeTransparent = transparent;
@@ -126,6 +131,12 @@ namespace CADability.Actions
             OnFeedBackChanged(feedBackObject);
             return repaintObjects.Count - 1;
         }
+        /// <summary>
+        /// Adds all objects of <paramref name="feedBackObjects"/> that implement <see cref="IFeedBack"/> (which the
+        /// GeoObjects of CADability do) to the list of feedback objects, see <see cref="Add(IFeedBack)"/>.
+        /// </summary>
+        /// <param name="feedBackObjects">the objects to show</param>
+        /// <returns>the index of the last added object in the list, may be used for <see cref="Remove(int)"/></returns>
         public int Add(GeoObjectList feedBackObjects)
         {
             foreach (IGeoObject go in feedBackObjects)
@@ -139,6 +150,13 @@ namespace CADability.Actions
             }
             return repaintObjects.Count - 1;
         }
+        /// <summary>
+        /// Adds all objects of <paramref name="feedBackObjects"/> to the list of feedback objects, see
+        /// <see cref="Add(IFeedBack)"/>. The objects must implement <see cref="IFeedBack"/>, which the GeoObjects of
+        /// CADability do.
+        /// </summary>
+        /// <param name="feedBackObjects">the objects to show</param>
+        /// <returns>the index of the last added object in the list, may be used for <see cref="Remove(int)"/></returns>
         public int Add(IEnumerable<IGeoObject> feedBackObjects)
         {
             foreach (IGeoObject go in feedBackObjects)
@@ -153,7 +171,7 @@ namespace CADability.Actions
 
         void OnFeedBackChanged(IFeedBack sender)
         {
-            BoundingCube ext = BoundingCube.EmptyBoundingCube;
+            BoundingBox ext = BoundingBox.Empty;
             for (int i = 0; i < repaintObjects.Count; i++)
             {
                 ext.MinMax(repaintObjects[i].GetExtent());
@@ -173,7 +191,7 @@ namespace CADability.Actions
                     if (!ext.IsEmpty && vw is IActionInputView)
                     {
                         (vw as IActionInputView).SetAdditionalExtent(ext);
-                        (vw as IActionInputView).MakeEverythingTranparent(makeTransparent);
+                        (vw as IActionInputView).MakeEverythingTransparent(makeTransparent);
                     }
                     vw.InvalidateAll();
                 }
@@ -205,7 +223,7 @@ namespace CADability.Actions
             OnFeedBackChanged(fb);
         }
         /// <summary>
-        /// Adds a GeoObject to the list of displayed objects. In contrary to <see cref="Add"/> the object is displayed
+        /// Adds a GeoObject to the list of displayed objects. In contrary to <see cref="Add(IFeedBack)"/> the object is displayed
         /// in the select color and the select display mode.
         /// </summary>
         /// <param name="feedBackObject">Object to add</param>
@@ -217,6 +235,12 @@ namespace CADability.Actions
             OnFeedBackChanged(feedBackObject as IFeedBack);
             return paintAsSelected.Count - 1;
         }
+        /// <summary>
+        /// Adds all objects of <paramref name="feedBackObjects"/> to the list of objects displayed in the select color
+        /// and the select display mode, see <see cref="AddSelected(IGeoObject)"/>.
+        /// </summary>
+        /// <param name="feedBackObjects">the objects to add</param>
+        /// <returns>the index of the last added object in the list, may be used for <see cref="RemoveSelected(int)"/></returns>
         public int AddSelected(GeoObjectList feedBackObjects)
         {
             paintAsSelected.AddRange(feedBackObjects);
@@ -230,6 +254,12 @@ namespace CADability.Actions
             }
             return paintAsSelected.Count - 1;
         }
+        /// <summary>
+        /// Adds all objects of <paramref name="feedBackObjects"/> to the list of objects displayed in the select color
+        /// and the select display mode, see <see cref="AddSelected(IGeoObject)"/>.
+        /// </summary>
+        /// <param name="feedBackObjects">the objects to add</param>
+        /// <returns>the index of the last added object in the list, may be used for <see cref="RemoveSelected(int)"/></returns>
         public int AddSelected(IEnumerable<IGeoObject> feedBackObjects)
         {
             paintAsSelected.AddRange(feedBackObjects);
@@ -280,12 +310,22 @@ namespace CADability.Actions
             OnFeedBackChanged(null);
             paintAsSelected.Clear();
         }
+        /// <summary>
+        /// Adds a GeoObject to the list of objects that are displayed semi-transparent (with blending) on top of the
+        /// model, e.g. the rotation arrow of the parametric angle action. The view reflects changes of the object.
+        /// </summary>
+        /// <param name="feedBackObject">the object to add</param>
         public void AddTransparent(IGeoObject feedBackObject)
         {
             paintAsTransparent.Add(feedBackObject);
             (feedBackObject as IFeedBack).FeedBackChangedEvent += new FeedBackChangedDelegate(OnFeedBackChanged);
             OnFeedBackChanged(feedBackObject as IFeedBack);
         }
+        /// <summary>
+        /// Adds all objects of <paramref name="feedBackObjects"/> to the list of objects displayed semi-transparent, see
+        /// <see cref="AddTransparent(IGeoObject)"/>.
+        /// </summary>
+        /// <param name="feedBackObjects">the objects to add</param>
         public void AddTransparent(IEnumerable<IGeoObject> feedBackObjects)
         {
             paintAsTransparent.AddRange(feedBackObjects);
@@ -295,6 +335,11 @@ namespace CADability.Actions
                 OnFeedBackChanged(feedBackObject as IFeedBack);
             }
         }
+        /// <summary>
+        /// Removes a previously added object from the list of objects displayed semi-transparent. Does nothing if the
+        /// object is not in the list.
+        /// </summary>
+        /// <param name="feedBackObject">the object to remove</param>
         public void RemoveTransparent(IGeoObject feedBackObject)
         {
             if (paintAsTransparent.Contains(feedBackObject))
@@ -304,6 +349,9 @@ namespace CADability.Actions
                 OnFeedBackChanged(feedBackObject as IFeedBack);
             }
         }
+        /// <summary>
+        /// Removes all objects from the list of objects displayed semi-transparent.
+        /// </summary>
         public void ClearTransparent()
         {
             for (int i = 0; i < paintAsTransparent.Count; ++i)
@@ -344,10 +392,12 @@ namespace CADability.Actions
             return (FeedbackPoint(frame, pointSymbol));
         }
         /// <summary>
-        /// 
+        /// Creates a point which can be used as a feedback object and is displayed with the given <paramref name="pointSymbol"/>.
+        /// The point uses the feedback color ("Colors.Feedback") as specified in the project settings. Construction actions
+        /// typically add the returned point to their feedback to mark positions they are working with.
         /// </summary>
-        /// <param name="frame">Frame to gat access to the settings</param>
-        /// <param name="pointSymbol">The icon, in which the point is beiing displayed</param>
+        /// <param name="frame">Frame to get access to the settings</param>
+        /// <param name="pointSymbol">The symbol with which the point is displayed</param>
         /// <returns>A <see cref="GeoObject.Point"/> as a feedback object</returns>
         static public CADability.GeoObject.Point FeedbackPoint(IFrame frame, PointSymbol pointSymbol)
         {

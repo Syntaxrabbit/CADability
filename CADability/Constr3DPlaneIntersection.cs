@@ -1,12 +1,7 @@
 ﻿using CADability.GeoObject;
 using System.Collections.Generic;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
@@ -84,7 +79,7 @@ namespace CADability.Actions
             Plane plane = pls.Plane;
             if (go is Solid)
             {
-                BoundingCube bc = go.GetBoundingCube();
+                BoundingBox bc = go.GetBoundingBox();
                 if (bc.Interferes(plane))
                 {
                     return (go as Solid).GetPlaneIntersection(pls);
@@ -92,7 +87,7 @@ namespace CADability.Actions
             }
             if (go is Shell)
             {
-                BoundingCube bc = go.GetBoundingCube();
+                BoundingBox bc = go.GetBoundingBox();
                 if (bc.Interferes(plane))
                 {
                     return (go as Shell).GetPlaneIntersection(pls);
@@ -100,7 +95,7 @@ namespace CADability.Actions
             }
             if (go is Face)
             {
-                BoundingCube bc = go.GetBoundingCube();
+                BoundingBox bc = go.GetBoundingBox();
                 if (bc.Interferes(plane))
                 {
                     return (go as Face).GetPlaneIntersection(pls);
@@ -132,7 +127,7 @@ namespace CADability.Actions
                         {
                             for (int k = 0; k < crvs.Length; k++)
                             {
-                                IGeoObject go = crvs[k] as IGeoObject;
+                                IGeoObject go = crvs[k];
                                 go.CopyAttributes(base.ActiveObject);
                                 ToAdd.Add(go);
                             }

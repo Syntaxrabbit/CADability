@@ -2,13 +2,8 @@
 using CADability.GeoObject;
 using CADability.UserInterface;
 using System;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
@@ -129,6 +124,7 @@ namespace CADability.Actions
             else return 0;
         }
 
+        /// <inheritdoc/>
         public override void OnSetAction()
         {
             base.TitleId = "Construct.DistanceTwoPoints";
@@ -167,18 +163,21 @@ namespace CADability.Actions
             else base.SetInput(firstPointInput, secondPointInput);
             base.OnSetAction();
         }
+        /// <inheritdoc/>
         public override void OnRemoveAction()
         {
             base.OnRemoveAction();
             Frame.Project.Undo.ClearContext();
-			if (lengthProperty != null)
-				lengthProperty.Select();
+            if (lengthProperty != null)
+                lengthProperty.Select();
         }
 
+        /// <inheritdoc/>
         public override string GetID()
         {
             return "Construct.DistanceTwoPoints";
         }
+        /// <inheritdoc/>
         public override void OnDone()
         {
             succeeded = true;

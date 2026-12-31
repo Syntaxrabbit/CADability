@@ -3,14 +3,14 @@ using CADability.GeoObject;
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using Wintellect.PowerCollections;
+
 
 namespace CADability
 {
     /// <summary>
-    /// Ein Interface für Objekte, die in einen QuadTree eingefügt werden können.
-    /// Der QuadTree kann also nicht nur IGeoObject Objekte aufnehmen, sondern alle
-    /// Objekte, die IQuadTreeInsertable unterstützen.
+    /// Interface for objects which can be inserted into a <see cref="QuadTree"/>. The quadtree can thus hold not only
+    /// <see cref="IGeoObject"/>s but any objects that implement this interface, e.g. 2d curves or borders: an object has to
+    /// provide its 2d extent and a hit test against a rectangle.
     /// </summary>
 
     public interface IQuadTreeInsertable
@@ -33,8 +33,8 @@ namespace CADability
         object ReferencedObject { get; }
     }
     /// <summary>
-    /// Eine Collection, die sicherstellt, dass jedes Objekt nur einmal eingefügt wird.
-    /// Leider gibt es so etwas wie "set" aus STL nicht
+    /// A collection which ensures that each object is inserted only once: a set of <see cref="IQuadTreeInsertable"/> objects,
+    /// implemented as a hashtable with the objects as keys, since there was nothing like the "set" of the STL.
     /// </summary>
     internal class QuadTreeInsertableHashtable : Hashtable
     {
@@ -91,13 +91,12 @@ namespace CADability
     public class QuadTree : IEnumerable
     {
         /// <summary>
-        /// Ein Knoten im QuadTree. Er enthält entweder eine Liste von Objekten oder
-        /// vier Unterknoten, aber nie beides gleichzeitig.
+        /// A node of the quadtree. It contains either a list of objects (a leaf) or four sub-nodes, but never both at the same time.
         /// </summary>
         internal class QuadNode
         {
             /// <summary>
-            /// Einfache typensichere Liste für IQuadTreeInsertable
+            /// Simple type-safe list of <see cref="IQuadTreeInsertable"/> objects (the objects of a leaf node).
             /// </summary>
             public class IQuadTreeInsertableCollection : CollectionBase
             {
@@ -240,8 +239,8 @@ namespace CADability
                         QuadTree Root;
                         Root = GetRoot(ref deepth);
                         bool split = false;
-                        if ((Root.MaxDeepth < 0 && (ObjectList.Count > (1 << deepth)))) split = true;
-                        if ((Root.MaxDeepth > 0 && deepth < Root.MaxDeepth && ObjectList.Count >= Root.MaxListLen)) split = true;
+                        if ((Root.MaxDepth < 0 && (ObjectList.Count > (1 << deepth)))) split = true;
+                        if ((Root.MaxDepth > 0 && deepth < Root.MaxDepth && ObjectList.Count >= Root.MaxListLen)) split = true;
                         if (split)
                         {	// das Blatt wird zum Knoten
                             // Untereinträge erzeugen
@@ -344,7 +343,7 @@ namespace CADability
                     }
                 }
             }
-            public void GetObjectsFromRect(BoundingRect r, Set<IQuadTreeInsertable> List)
+            public void GetObjectsFromRect(BoundingRect r, HashSet<IQuadTreeInsertable> List)
             {
                 if (!BoundingRect.Disjoint(r, Rect))
                 {
@@ -357,7 +356,7 @@ namespace CADability
                     }
                     else
                     {
-                        List.AddMany(ObjectList);
+                        List.UnionWith(ObjectList);
                     }
                 }
             }
@@ -381,9 +380,9 @@ namespace CADability
         }
 
         /// <summary>
-        /// Liefert alle Objekte im QuadTree, aber möglicherweise mehrfach. Um wirklich über 
-        /// alle Objekte einzeln zu iterieren, müsste man sie erst in einer HashTable (als Keys)
-        /// sammeln.
+        /// Enumerates all objects in the quadtree below a node, possibly returning the same object several times, since an
+        /// object may be contained in several leaves. To really iterate over each object only once, the objects would have to be
+        /// collected in a hashtable (as keys) first.
         /// </summary>
         internal class EnumerateNode : IEnumerator
         {
@@ -453,23 +452,25 @@ namespace CADability
         }
         internal QuadNode mRoot;
         public int MaxListLen;
-        public int MaxDeepth;
+        public int MaxDepth;
         public bool DirectMode;
         public GeoPoint2D InitialCenter;
         public double InitialSize;
         public QuadTree()
         {
             MaxListLen = 20;
-            MaxDeepth = 9;
+            MaxDepth = 9;
             mRoot = new QuadNode(this);
             mRoot.TheTree = this;
             InitialCenter = new GeoPoint2D(0.0, 0.0);
             InitialSize = 0.0; // d.h. nicht gegeben
         }
         /// <summary>
-        /// Erzeugt einen neuen QuadTree, dessen (anfängliche) Ausdehnung gegeben ist.
+        /// Creates a new quadtree whose initial extent is given. The root square is chosen a little larger than the rectangle and
+        /// its center is shifted by a tiny amount, so that horizontal or vertical lines do not come to lie exactly on the inner
+        /// edges of the quadtree. The tree grows when objects outside of the initial extent are added.
         /// </summary>
-        /// <param name="InitialRect"></param>
+        /// <param name="InitialRect">The expected extent of the objects to be inserted</param>
         public QuadTree(BoundingRect InitialRect)
             : this()
         {
@@ -594,7 +595,7 @@ namespace CADability
         public ICollection GetObjectsFromRect(BoundingRect r)
         {
             QuadTreeInsertableHashtable List = new QuadTreeInsertableHashtable();
-            // Set<IQuadTreeInsertable> List = new Set<IQuadTreeInsertable>(); // Hashtable schneller als Set
+            // HashSet<IQuadTreeInsertable> List = new HashSet<IQuadTreeInsertable>(); // Hashtable schneller als Set
             mRoot.GetObjectsFromRect(r, List);
             return List.Keys;
             // return List;
@@ -639,451 +640,470 @@ namespace CADability
         #endregion
     }
 
+    /// <summary>
+    /// A quadtree of 2d objects which implement <see cref="IQuadTreeInsertable"/>: the plane is recursively divided into quadrants so
+    /// that the objects at a position or in a rectangle can be found without testing all of them (<see cref="GetObjectsFromRect"/>,
+    /// <see cref="GetObjectsCloseTo(T)"/>, <see cref="ObjectsFromRect"/>...). Objects are added with <see cref="AddObject"/>; a leaf is
+    /// split when it holds more than <see cref="MaxListLen"/> objects, down to a depth of <see cref="MaxDepth"/>. Used e.g. for
+    /// picking in 2d, for the triangulation of faces and for intersecting 2d curves. This generic version supersedes the older
+    /// non-generic <see cref="QuadTree"/>.
+    /// </summary>
+    /// <typeparam name="T">Type of the objects in the tree</typeparam>
     public class QuadTree<T> where T : class, IQuadTreeInsertable
     {
+        /// <summary>
+        /// The answer of <see cref="IIterateQuadTreeLists.Iterate"/> for a node: branchDone (do not descend into the sub nodes), goDeeper
+        /// (continue with the sub nodes, if any) or goDeeperAndSplit (split the leaf into four sub nodes and continue with them, e.g.
+        /// because it still holds too many objects to decide).
+        /// </summary>
         public enum IterateAction { branchDone, goDeeper, goDeeperAndSplit };
+        /// <summary>
+        /// Callback for walking the tree node by node: <see cref="Iterate"/> is called with the rectangle and the objects of each node
+        /// and decides with the returned <see cref="IterateAction"/> whether and how to continue below that node. Used internally by the
+        /// GDI printing (PrintToGDI) to resolve the visibility of the print items.
+        /// </summary>
         public interface IIterateQuadTreeLists
         {
             IterateAction Iterate(ref BoundingRect rect, HashSet<T> objects, bool hasSubNodes);
         }
 
-		class QuadNode<U> where U : class, IQuadTreeInsertable
-		{
-			public QuadNode<U> TopRight;
-			public QuadNode<U> TopLeft;
-			public QuadNode<U> BottomLeft;
-			public QuadNode<U> BottomRight;
-			// wird das gebraucht? public QuadNode Parent; // Parent, ist beim Root null
-			public GeoPoint2D Center; // Mittelpunkt des Rechtecks
-			public double halfWidth, halfHeight; // halbe Breite und Höhe des Rechtecks
-			public BoundingRect rect; // das Rechteck selbst
-			public QuadTree<U> root; // der QuadTree mit seinen Infos zu MaxListlen u.s.w.
-			List<U> objectList; // existiert nur, wenn es ein Blatt ist, war vorher ein Set, Set ist aber viel aufwendiger als List
-								// (außer bei Remove). Man darf dasselbe Objekt nicht zweimal in den QuadTree hängen, sonst ist es zweimal in der Liste
-								// aber das scheint keine große Einschränkung zu sein, oder?
-			int deepth; // die Tiefe des Baums
-			bool IsRoot
-			{
-				get
-				{
-					return object.Equals(root.root, this);
-				}
-			}
-			public void AddObject(U ObjectToAdd)
-			{
-				if (IsRoot && TopRight == null)
-				{   // der Baum ist noch unreif, da er nur aus einer Liste besteht
-					// das von der Wurzel überdeckte Rechteck kann also noch beliebig manipuliert
-					// werden. Es soll 10% größer sein als alle Objekte in der Wurzel
-					BoundingRect ext = ObjectToAdd.GetExtent();
-					if (ext.IsEmpty()) return; // welche Fälle sind das, nichts wird eingefügt?
-					if (objectList.Count == 0)
-					{   // das erste Objekt wird eingefügt
-						if (!root.initialRect.IsEmpty())
-						{
-							rect = root.initialRect;
-							if (ext <= rect)
-							{
-								Center = rect.GetCenter();
-								halfWidth = rect.Width / 2.0;
-								halfHeight = rect.Height / 2.0;
-							}
-							else
-							{   // vorgegebenes Rechteck ist schon zu klein
-								Center = ext.GetCenter();
-								halfWidth = ext.Width / 2.0 * 1.1;
-								halfHeight = ext.Height / 2.0 * 1.1; // 10% größer
-								rect = new BoundingRect(Center, halfWidth, halfHeight);
-							}
-						}
-						else
-						{
-							Center = ext.GetCenter();
-							halfWidth = ext.Width / 2.0 * 1.1;
-							halfHeight = ext.Height / 2.0 * 1.1; // 10% größer
-							rect = new BoundingRect(Center, halfWidth, halfHeight);
-							// Breite und/oder Höhe kann immer noch 0.0 sein
-						}
-					}
-					else
-					{   // ein weiteres Objekt wird zugefügt
-						// wenn ein Rechteck vorgegeben ist und es groß genug ist,
-						// wird es hier nicht verändert
-						BoundingRect total = rect;
-						ext = ext * 1.1; // 10% größer, wenn es aber leer ist (Punkt), dann greift folgende Zeile:
-										 // if (ext.Width == 0.0 && ext.Height == 0.0) ext.Inflate(Size / 1000);
-						total.MinMax(ext);
-						Center = total.GetCenter();
-						halfWidth = total.Width / 2.0 * 1.1;
-						halfHeight = total.Height / 2.0 * 1.1; // 10% größer
-						rect = new BoundingRect(Center, halfWidth, halfHeight);
-					}
-				}
-				// nach den Vorbereitungen für die Wurzel beginnt hier das normale Zufügen
-				if (ObjectToAdd.HitTest(ref rect, true))
-				{
-					if (TopRight == null)
-					{   // es ist ein Blatt und kein Knoten
-						// Ein Blatt wird aufgeteilt, wenn es zu viele Objekte hat (MaxListlen), aber nicht, wenn
-						// die breite oder Höhe noch nicht bestimmt sind, oder wenn der baum zu tief würde
-						bool split = false;
-						if (root.MaxDeepth <= 0)
-						{   // dynamische Aufteilung, MaxDeepth gibt die Stärke an
-							// MaxDeepth ist negativ, der shift Faktor wird so bestimmt
-							int shift = Math.Max(0, deepth + root.MaxDeepth);
-							if (objectList.Count > (1 << deepth)) split = true;
-						}
-						// if ((root.MaxDeepth < 0 && (objectList.Count > (1 << deepth)))) split = true;
-						if ((root.MaxDeepth > 0 && deepth < root.MaxDeepth && objectList.Count >= root.MaxListLen && halfHeight > 0.0 && halfWidth > 0.0)) split = true;
-						if (split)
-						// if (deepth < root.MaxDeepth && objectList.Count >= root.MaxListLen && halfHeight > 0.0 && halfWidth > 0.0)
-						{   // das Blatt wird zum Knoten
-							// Untereinträge erzeugen
-							double quarterWidth = halfWidth / 2.0;
-							double quarterHeight = halfHeight / 2.0;
-							TopRight = new QuadNode<U>(root, new GeoPoint2D(Center, quarterWidth, quarterHeight), quarterWidth, quarterHeight, deepth + 1);
-							TopLeft = new QuadNode<U>(root, new GeoPoint2D(Center, -quarterWidth, quarterHeight), quarterWidth, quarterHeight, deepth + 1);
-							BottomLeft = new QuadNode<U>(root, new GeoPoint2D(Center, -quarterWidth, -quarterHeight), quarterWidth, quarterHeight, deepth + 1);
-							BottomRight = new QuadNode<U>(root, new GeoPoint2D(Center, quarterWidth, -quarterHeight), quarterWidth, quarterHeight, deepth + 1);
-							// die vorhanden Objekte aufteilen (for ist marginal schneller als foreach)
-							foreach (U obj in objectList)
-							{
-								TopRight.AddObject(obj);
-								TopLeft.AddObject(obj);
-								BottomLeft.AddObject(obj);
-								BottomRight.AddObject(obj);
-							}
-							// das neue Objekt ebenfalls zufügen
-							TopRight.AddObject(ObjectToAdd);
-							TopLeft.AddObject(ObjectToAdd);
-							BottomLeft.AddObject(ObjectToAdd);
-							BottomRight.AddObject(ObjectToAdd);
-							// die Liste wird nicht mehr gebraucht
-							objectList = null;
-						}
-						else
-						{   // es bleibt ein Blatt, einfach in die Liste damit
-							objectList.Add(ObjectToAdd);
-						}
-					}
-					else
-					{
-						TopRight.AddObject(ObjectToAdd);
-						TopLeft.AddObject(ObjectToAdd);
-						BottomLeft.AddObject(ObjectToAdd);
-						BottomRight.AddObject(ObjectToAdd);
-					}
-				}
-			}
-			public void RemoveObject(U ObjectToRemove)
-			{
-				if (TopRight == null)
-				{   // damit ist der Fall des Root Objektes, wenn noch kein Rechteck vorliegt, abgedeckt
-					objectList.Remove(ObjectToRemove);
-				}
-				else if (ObjectToRemove.HitTest(ref rect, true))
-				{
-					TopRight.RemoveObject(ObjectToRemove);
-					TopLeft.RemoveObject(ObjectToRemove);
-					BottomLeft.RemoveObject(ObjectToRemove);
-					BottomRight.RemoveObject(ObjectToRemove);
-					if (TopRight.FirstObject == null && TopLeft.FirstObject == null && BottomRight.FirstObject == null && BottomLeft.FirstObject == null)
-					{   // alle 4 Unterknoten sind leer
-						TopRight = TopLeft = BottomRight = BottomLeft = null;
-						objectList = new List<U>();
-					}
-				}
-			}
-			public IEnumerable<U> AllObjects()
-			{
-				if (objectList != null)
-				{
-					foreach (U obj in objectList)
-					{
-						yield return obj;
-					}
-				}
-				else if (TopRight != null)
-				{
-					foreach (U obj in TopRight.AllObjects())
-					{
-						yield return obj;
-					}
-					foreach (U obj in TopLeft.AllObjects())
-					{
-						yield return obj;
-					}
-					foreach (U obj in BottomLeft.AllObjects())
-					{
-						yield return obj;
-					}
-					foreach (U obj in BottomRight.AllObjects())
-					{
-						yield return obj;
-					}
-				}
-			}
-			public IEnumerable<U> ObjectsFromRect(BoundingRect r)
-			{
-				if (!BoundingRect.Disjoint(r, rect))
-				{
-					if (objectList != null)
-					{
-						foreach (U obj in objectList)
-						{
-							yield return obj;
-						}
-					}
-					else if (TopRight != null)
-					{
-						foreach (U obj in TopRight.ObjectsFromRect(r))
-						{
-							yield return obj;
-						}
-						foreach (U obj in TopLeft.ObjectsFromRect(r))
-						{
-							yield return obj;
-						}
-						foreach (U obj in BottomLeft.ObjectsFromRect(r))
-						{
-							yield return obj;
-						}
-						foreach (U obj in BottomRight.ObjectsFromRect(r))
-						{
-							yield return obj;
-						}
-					}
-				}
-			}
-			public IEnumerable<U> ObjectsCloseTo(IQuadTreeInsertable CloseToThis)
-			{   // liefert alle also auch mehrfach
-				if (CloseToThis.HitTest(ref rect, true))
-				{
-					if (objectList != null)
-					{
-						foreach (U obj in objectList)
-						{
-							yield return obj;
-						}
-					}
-					else if (TopRight != null)
-					{
-						foreach (U obj in TopRight.ObjectsCloseTo(CloseToThis))
-						{
-							yield return obj;
-						}
-						foreach (U obj in TopLeft.ObjectsCloseTo(CloseToThis))
-						{
-							yield return obj;
-						}
-						foreach (U obj in BottomLeft.ObjectsCloseTo(CloseToThis))
-						{
-							yield return obj;
-						}
-						foreach (U obj in BottomRight.ObjectsCloseTo(CloseToThis))
-						{
-							yield return obj;
-						}
-					}
-				}
-			}
-			public IEnumerable<List<U>> AllLists
-			{
-				get
-				{
-					if (objectList != null) yield return objectList;
-					else if (TopRight != null)
-					{
-						foreach (List<U> list in TopRight.AllLists)
-						{
-							yield return list;
-						}
-						foreach (List<U> list in TopLeft.AllLists)
-						{
-							yield return list;
-						}
-						foreach (List<U> list in BottomRight.AllLists)
-						{
-							yield return list;
-						}
-						foreach (List<U> list in BottomLeft.AllLists)
-						{
-							yield return list;
-						}
-					}
-				}
-			}
-			public U FirstObject
-			{
-				get
-				{
-					if (objectList != null)
-					{
-						if (objectList.Count > 0) return objectList[0];
-						//foreach (U res in objectList)
-						//{
-						//    return res; // läuft halt nur einmal und liefert das erste
-						//}
-					}
-					else if (TopRight != null)
-					{
-						U res = TopRight.FirstObject;
-						if (res != null) return res;
-						res = TopLeft.FirstObject;
-						if (res != null) return res;
-						res = BottomLeft.FirstObject;
-						if (res != null) return res;
-						res = BottomRight.FirstObject;
-						if (res != null) return res;
-					}
-					return null;
-				}
-			}
-			internal void SetNodes(QuadNode<U> qn0, QuadNode<U> qn1, QuadNode<U> qn2, QuadNode<U> qn3)
-			{
-				TopRight = qn0;
-				TopLeft = qn1;
-				BottomLeft = qn2;
-				BottomRight = qn3;
-				TopRight.root = root;
-				TopLeft.root = root;
-				BottomLeft.root = root;
-				BottomRight.root = root;
-				objectList = null;
-			}
+        class QuadNode<U> where U : class, IQuadTreeInsertable
+        {
+            public QuadNode<U> TopRight;
+            public QuadNode<U> TopLeft;
+            public QuadNode<U> BottomLeft;
+            public QuadNode<U> BottomRight;
+            // wird das gebraucht? public QuadNode Parent; // Parent, ist beim Root null
+            public GeoPoint2D Center; // Mittelpunkt des Rechtecks
+            public double halfWidth, halfHeight; // halbe Breite und Höhe des Rechtecks
+            public BoundingRect rect; // das Rechteck selbst
+            public QuadTree<U> root; // der QuadTree mit seinen Infos zu MaxListlen u.s.w.
+            List<U> objectList; // existiert nur, wenn es ein Blatt ist, war vorher ein Set, Set ist aber viel aufwendiger als List
+                                // (außer bei Remove). Man darf dasselbe Objekt nicht zweimal in den QuadTree hängen, sonst ist es zweimal in der Liste
+                                // aber das scheint keine große Einschränkung zu sein, oder?
+            int deepth; // die Tiefe des Baums
+            bool IsRoot
+            {
+                get
+                {
+                    return object.Equals(root.root, this);
+                }
+            }
+            public void AddObject(U ObjectToAdd)
+            {
+                if (IsRoot && TopRight == null)
+                {   // der Baum ist noch unreif, da er nur aus einer Liste besteht
+                    // das von der Wurzel überdeckte Rechteck kann also noch beliebig manipuliert
+                    // werden. Es soll 10% größer sein als alle Objekte in der Wurzel
+                    BoundingRect ext = ObjectToAdd.GetExtent();
+                    if (ext.IsEmpty()) return; // welche Fälle sind das, nichts wird eingefügt?
+                    if (objectList.Count == 0)
+                    {   // das erste Objekt wird eingefügt
+                        if (!root.initialRect.IsEmpty())
+                        {
+                            rect = root.initialRect;
+                            if (ext <= rect)
+                            {
+                                Center = rect.GetCenter();
+                                halfWidth = rect.Width / 2.0;
+                                halfHeight = rect.Height / 2.0;
+                            }
+                            else
+                            {   // vorgegebenes Rechteck ist schon zu klein
+                                Center = ext.GetCenter();
+                                halfWidth = ext.Width / 2.0 * 1.1;
+                                halfHeight = ext.Height / 2.0 * 1.1; // 10% größer
+                                rect = new BoundingRect(Center, halfWidth, halfHeight);
+                            }
+                        }
+                        else
+                        {
+                            Center = ext.GetCenter();
+                            halfWidth = ext.Width / 2.0 * 1.1;
+                            halfHeight = ext.Height / 2.0 * 1.1; // 10% größer
+                            rect = new BoundingRect(Center, halfWidth, halfHeight);
+                            // Breite und/oder Höhe kann immer noch 0.0 sein
+                        }
+                    }
+                    else
+                    {   // ein weiteres Objekt wird zugefügt
+                        // wenn ein Rechteck vorgegeben ist und es groß genug ist,
+                        // wird es hier nicht verändert
+                        BoundingRect total = rect;
+                        ext = ext * 1.1; // 10% größer, wenn es aber leer ist (Punkt), dann greift folgende Zeile:
+                                         // if (ext.Width == 0.0 && ext.Height == 0.0) ext.Inflate(Size / 1000);
+                        total.MinMax(ext);
+                        Center = total.GetCenter();
+                        halfWidth = total.Width / 2.0 * 1.1;
+                        halfHeight = total.Height / 2.0 * 1.1; // 10% größer
+                        rect = new BoundingRect(Center, halfWidth, halfHeight);
+                    }
+                }
+                // nach den Vorbereitungen für die Wurzel beginnt hier das normale Zufügen
+                if (ObjectToAdd.HitTest(ref rect, true))
+                {
+                    if (TopRight == null)
+                    {   // es ist ein Blatt und kein Knoten
+                        // Ein Blatt wird aufgeteilt, wenn es zu viele Objekte hat (MaxListlen), aber nicht, wenn
+                        // die breite oder Höhe noch nicht bestimmt sind, oder wenn der baum zu tief würde
+                        bool split = false;
+                        if (root.MaxDepth <= 0)
+                        {   // dynamische Aufteilung, MaxDepth gibt die Stärke an
+                            // MaxDepth ist negativ, der shift Faktor wird so bestimmt
+                            int shift = Math.Max(0, deepth + root.MaxDepth);
+                            if (objectList.Count > (1 << deepth)) split = true;
+                        }
+                        // if ((root.MaxDepth < 0 && (objectList.Count > (1 << deepth)))) split = true;
+                        if ((root.MaxDepth > 0 && deepth < root.MaxDepth && objectList.Count >= root.MaxListLen && halfHeight > 0.0 && halfWidth > 0.0)) split = true;
+                        if (split)
+                        // if (deepth < root.MaxDepth && objectList.Count >= root.MaxListLen && halfHeight > 0.0 && halfWidth > 0.0)
+                        {   // das Blatt wird zum Knoten
+                            // Untereinträge erzeugen
+                            double quarterWidth = halfWidth / 2.0;
+                            double quarterHeight = halfHeight / 2.0;
+                            TopRight = new QuadNode<U>(root, new GeoPoint2D(Center, quarterWidth, quarterHeight), quarterWidth, quarterHeight, deepth + 1);
+                            TopLeft = new QuadNode<U>(root, new GeoPoint2D(Center, -quarterWidth, quarterHeight), quarterWidth, quarterHeight, deepth + 1);
+                            BottomLeft = new QuadNode<U>(root, new GeoPoint2D(Center, -quarterWidth, -quarterHeight), quarterWidth, quarterHeight, deepth + 1);
+                            BottomRight = new QuadNode<U>(root, new GeoPoint2D(Center, quarterWidth, -quarterHeight), quarterWidth, quarterHeight, deepth + 1);
+                            // die vorhanden Objekte aufteilen (for ist marginal schneller als foreach)
+                            foreach (U obj in objectList)
+                            {
+                                TopRight.AddObject(obj);
+                                TopLeft.AddObject(obj);
+                                BottomLeft.AddObject(obj);
+                                BottomRight.AddObject(obj);
+                            }
+                            // das neue Objekt ebenfalls zufügen
+                            TopRight.AddObject(ObjectToAdd);
+                            TopLeft.AddObject(ObjectToAdd);
+                            BottomLeft.AddObject(ObjectToAdd);
+                            BottomRight.AddObject(ObjectToAdd);
+                            // die Liste wird nicht mehr gebraucht
+                            objectList = null;
+                        }
+                        else
+                        {   // es bleibt ein Blatt, einfach in die Liste damit
+                            objectList.Add(ObjectToAdd);
+                        }
+                    }
+                    else
+                    {
+                        TopRight.AddObject(ObjectToAdd);
+                        TopLeft.AddObject(ObjectToAdd);
+                        BottomLeft.AddObject(ObjectToAdd);
+                        BottomRight.AddObject(ObjectToAdd);
+                    }
+                }
+            }
+            public void RemoveObject(U ObjectToRemove)
+            {
+                if (TopRight == null)
+                {   // damit ist der Fall des Root Objektes, wenn noch kein Rechteck vorliegt, abgedeckt
+                    objectList.Remove(ObjectToRemove);
+                }
+                else if (ObjectToRemove.HitTest(ref rect, true))
+                {
+                    TopRight.RemoveObject(ObjectToRemove);
+                    TopLeft.RemoveObject(ObjectToRemove);
+                    BottomLeft.RemoveObject(ObjectToRemove);
+                    BottomRight.RemoveObject(ObjectToRemove);
+                    if (TopRight.FirstObject == null && TopLeft.FirstObject == null && BottomRight.FirstObject == null && BottomLeft.FirstObject == null)
+                    {   // alle 4 Unterknoten sind leer
+                        TopRight = TopLeft = BottomRight = BottomLeft = null;
+                        objectList = new List<U>();
+                    }
+                }
+            }
+            public IEnumerable<U> AllObjects()
+            {
+                if (objectList != null)
+                {
+                    foreach (U obj in objectList)
+                    {
+                        yield return obj;
+                    }
+                }
+                else if (TopRight != null)
+                {
+                    foreach (U obj in TopRight.AllObjects())
+                    {
+                        yield return obj;
+                    }
+                    foreach (U obj in TopLeft.AllObjects())
+                    {
+                        yield return obj;
+                    }
+                    foreach (U obj in BottomLeft.AllObjects())
+                    {
+                        yield return obj;
+                    }
+                    foreach (U obj in BottomRight.AllObjects())
+                    {
+                        yield return obj;
+                    }
+                }
+            }
+            public IEnumerable<U> ObjectsFromRect(BoundingRect r)
+            {
+                if (!BoundingRect.Disjoint(r, rect))
+                {
+                    if (objectList != null)
+                    {
+                        foreach (U obj in objectList)
+                        {
+                            yield return obj;
+                        }
+                    }
+                    else if (TopRight != null)
+                    {
+                        foreach (U obj in TopRight.ObjectsFromRect(r))
+                        {
+                            yield return obj;
+                        }
+                        foreach (U obj in TopLeft.ObjectsFromRect(r))
+                        {
+                            yield return obj;
+                        }
+                        foreach (U obj in BottomLeft.ObjectsFromRect(r))
+                        {
+                            yield return obj;
+                        }
+                        foreach (U obj in BottomRight.ObjectsFromRect(r))
+                        {
+                            yield return obj;
+                        }
+                    }
+                }
+            }
+            public IEnumerable<U> ObjectsCloseTo(IQuadTreeInsertable CloseToThis)
+            {   // liefert alle also auch mehrfach
+                if (CloseToThis.HitTest(ref rect, true))
+                {
+                    if (objectList != null)
+                    {
+                        foreach (U obj in objectList)
+                        {
+                            yield return obj;
+                        }
+                    }
+                    else if (TopRight != null)
+                    {
+                        foreach (U obj in TopRight.ObjectsCloseTo(CloseToThis))
+                        {
+                            yield return obj;
+                        }
+                        foreach (U obj in TopLeft.ObjectsCloseTo(CloseToThis))
+                        {
+                            yield return obj;
+                        }
+                        foreach (U obj in BottomLeft.ObjectsCloseTo(CloseToThis))
+                        {
+                            yield return obj;
+                        }
+                        foreach (U obj in BottomRight.ObjectsCloseTo(CloseToThis))
+                        {
+                            yield return obj;
+                        }
+                    }
+                }
+            }
+            public IEnumerable<List<U>> AllLists
+            {
+                get
+                {
+                    if (objectList != null) yield return objectList;
+                    else if (TopRight != null)
+                    {
+                        foreach (List<U> list in TopRight.AllLists)
+                        {
+                            yield return list;
+                        }
+                        foreach (List<U> list in TopLeft.AllLists)
+                        {
+                            yield return list;
+                        }
+                        foreach (List<U> list in BottomRight.AllLists)
+                        {
+                            yield return list;
+                        }
+                        foreach (List<U> list in BottomLeft.AllLists)
+                        {
+                            yield return list;
+                        }
+                    }
+                }
+            }
+            public U FirstObject
+            {
+                get
+                {
+                    if (objectList != null)
+                    {
+                        if (objectList.Count > 0) return objectList[0];
+                        //foreach (U res in objectList)
+                        //{
+                        //    return res; // läuft halt nur einmal und liefert das erste
+                        //}
+                    }
+                    else if (TopRight != null)
+                    {
+                        U res = TopRight.FirstObject;
+                        if (res != null) return res;
+                        res = TopLeft.FirstObject;
+                        if (res != null) return res;
+                        res = BottomLeft.FirstObject;
+                        if (res != null) return res;
+                        res = BottomRight.FirstObject;
+                        if (res != null) return res;
+                    }
+                    return null;
+                }
+            }
+            internal void SetNodes(QuadNode<U> qn0, QuadNode<U> qn1, QuadNode<U> qn2, QuadNode<U> qn3)
+            {
+                TopRight = qn0;
+                TopLeft = qn1;
+                BottomLeft = qn2;
+                BottomRight = qn3;
+                TopRight.root = root;
+                TopLeft.root = root;
+                BottomLeft.root = root;
+                BottomRight.root = root;
+                objectList = null;
+            }
 
-			public QuadNode(QuadTree<U> root, GeoPoint2D center, double halfWidth, double halfHeight, int deepth)
-			{
-				this.root = root;
-				this.objectList = new List<U>();
-				this.deepth = deepth;
-				this.Center = center;
-				this.halfWidth = halfWidth;
-				this.halfHeight = halfHeight;
-				this.rect = new BoundingRect(Center, halfWidth, halfHeight);
-			}
-			public QuadNode(QuadTree<U> root)
-			{
-				this.halfWidth = 0.0;
-				this.halfHeight = 0.0;
-				this.root = root;
-				this.rect = BoundingRect.EmptyBoundingRect;
-				this.deepth = 0;
-				this.objectList = new List<U>();
-			}
+            public QuadNode(QuadTree<U> root, GeoPoint2D center, double halfWidth, double halfHeight, int deepth)
+            {
+                this.root = root;
+                this.objectList = new List<U>();
+                this.deepth = deepth;
+                this.Center = center;
+                this.halfWidth = halfWidth;
+                this.halfHeight = halfHeight;
+                this.rect = new BoundingRect(Center, halfWidth, halfHeight);
+            }
+            public QuadNode(QuadTree<U> root)
+            {
+                this.halfWidth = 0.0;
+                this.halfHeight = 0.0;
+                this.root = root;
+                this.rect = BoundingRect.EmptyBoundingRect;
+                this.deepth = 0;
+                this.objectList = new List<U>();
+            }
 #if DEBUG
-			internal void Debug(DebuggerContainer dc)
-			{
-				dc.Add(new Line2D(Center + new GeoVector2D(-halfWidth, -halfHeight), Center + new GeoVector2D(-halfWidth, halfHeight)));
-				dc.Add(new Line2D(Center + new GeoVector2D(-halfWidth, -halfHeight), Center + new GeoVector2D(halfWidth, -halfHeight)));
-				dc.Add(new Line2D(Center + new GeoVector2D(halfWidth, halfHeight), Center + new GeoVector2D(-halfWidth, halfHeight)));
-				dc.Add(new Line2D(Center + new GeoVector2D(halfWidth, halfHeight), Center + new GeoVector2D(halfWidth, -halfHeight)));
-				if (TopRight != null)
-				{
-					TopRight.Debug(dc);
-					TopLeft.Debug(dc);
-					BottomRight.Debug(dc);
-					BottomLeft.Debug(dc);
-				}
-			}
+            internal void Debug(DebuggerContainer dc)
+            {
+                dc.Add(new Line2D(Center + new GeoVector2D(-halfWidth, -halfHeight), Center + new GeoVector2D(-halfWidth, halfHeight)));
+                dc.Add(new Line2D(Center + new GeoVector2D(-halfWidth, -halfHeight), Center + new GeoVector2D(halfWidth, -halfHeight)));
+                dc.Add(new Line2D(Center + new GeoVector2D(halfWidth, halfHeight), Center + new GeoVector2D(-halfWidth, halfHeight)));
+                dc.Add(new Line2D(Center + new GeoVector2D(halfWidth, halfHeight), Center + new GeoVector2D(halfWidth, -halfHeight)));
+                if (TopRight != null)
+                {
+                    TopRight.Debug(dc);
+                    TopLeft.Debug(dc);
+                    BottomRight.Debug(dc);
+                    BottomLeft.Debug(dc);
+                }
+            }
 #endif
 
-			internal bool Check(IQuadTreeInsertable closeTo, QuadTree<U>.CheckOne check)
-			{
-				if (closeTo.HitTest(ref rect, true))
-				{
-					if (objectList != null)
-					{
-						foreach (U obj in objectList)
-						{
-							if (check(obj)) return true;
-						}
-					}
-					else if (TopRight != null)
-					{
-						if (TopRight.Check(closeTo, check)) return true;
-						if (TopLeft.Check(closeTo, check)) return true;
-						if (BottomRight.Check(closeTo, check)) return true;
-						if (BottomLeft.Check(closeTo, check)) return true;
-					}
-				}
-				return false;
-			}
+            internal bool Check(IQuadTreeInsertable closeTo, QuadTree<U>.CheckOne check)
+            {
+                if (closeTo.HitTest(ref rect, true))
+                {
+                    if (objectList != null)
+                    {
+                        foreach (U obj in objectList)
+                        {
+                            if (check(obj)) return true;
+                        }
+                    }
+                    else if (TopRight != null)
+                    {
+                        if (TopRight.Check(closeTo, check)) return true;
+                        if (TopLeft.Check(closeTo, check)) return true;
+                        if (BottomRight.Check(closeTo, check)) return true;
+                        if (BottomLeft.Check(closeTo, check)) return true;
+                    }
+                }
+                return false;
+            }
 
-			internal void AddList(List<Pair<BoundingRect, U[]>> res)
-			{
-				if (objectList != null)
-				{
-					if (objectList.Count > 0)
-						res.Add(new Pair<BoundingRect, U[]>(this.rect, objectList.ToArray()));
-				}
-				else if (TopRight != null)
-				{
-					TopRight.AddList(res);
-					TopLeft.AddList(res);
-					BottomRight.AddList(res);
-					BottomLeft.AddList(res);
-				}
-			}
+            internal void AddList(List<(BoundingRect Bounds, U[] Objects)> res)
+            {
+                if (objectList != null)
+                {
+                    if (objectList.Count > 0)
+                        res.Add((this.rect, objectList.ToArray()));
+                }
+                else if (TopRight != null)
+                {
+                    TopRight.AddList(res);
+                    TopLeft.AddList(res);
+                    BottomRight.AddList(res);
+                    BottomLeft.AddList(res);
+                }
+            }
 
-			internal void Iterate(int stepDownLevels, QuadTree<U>.IIterateQuadTreeLists it)
-			{
-				QuadTree<U>.IterateAction action = QuadTree<U>.IterateAction.branchDone;
-				if (stepDownLevels <= 0)
-				{
-					action = it.Iterate(ref this.rect, new HashSet<U>(AllObjects()), TopRight != null);
-				}
-				else if (objectList != null)
-				{
-					action = it.Iterate(ref this.rect, new HashSet<U>(objectList), false);
-				}
-				else action = QuadTree<U>.IterateAction.goDeeper;
-				if (action == QuadTree<U>.IterateAction.goDeeperAndSplit && objectList != null)
-				{      // Aufrufer möchte den Knoten aufteilen
-					   // das Blatt wird zum Knoten
-					   // Untereinträge erzeugen
-					double quarterWidth = halfWidth / 2.0;
-					double quarterHeight = halfHeight / 2.0;
-					TopRight = new QuadNode<U>(root, new GeoPoint2D(Center, quarterWidth, quarterHeight), quarterWidth, quarterHeight, deepth + 1);
-					TopLeft = new QuadNode<U>(root, new GeoPoint2D(Center, -quarterWidth, quarterHeight), quarterWidth, quarterHeight, deepth + 1);
-					BottomLeft = new QuadNode<U>(root, new GeoPoint2D(Center, -quarterWidth, -quarterHeight), quarterWidth, quarterHeight, deepth + 1);
-					BottomRight = new QuadNode<U>(root, new GeoPoint2D(Center, quarterWidth, -quarterHeight), quarterWidth, quarterHeight, deepth + 1);
-					// die vorhanden Objekte aufteilen (for ist marginal schneller als foreach)
-					foreach (U obj in objectList)
-					{
-						TopRight.AddObject(obj);
-						TopLeft.AddObject(obj);
-						BottomLeft.AddObject(obj);
-						BottomRight.AddObject(obj);
-					}
-					// die Liste wird nicht mehr gebraucht
-					objectList = null;
-				}
-				if (action != QuadTree<U>.IterateAction.branchDone && TopRight != null)
-				{
-					TopRight.Iterate(stepDownLevels - 1, it);
-					TopLeft.Iterate(stepDownLevels - 1, it);
-					BottomRight.Iterate(stepDownLevels - 1, it);
-					BottomLeft.Iterate(stepDownLevels - 1, it);
-				}
-			}
-		}
+            internal void Iterate(int stepDownLevels, QuadTree<U>.IIterateQuadTreeLists it)
+            {
+                QuadTree<U>.IterateAction action = QuadTree<U>.IterateAction.branchDone;
+                if (stepDownLevels <= 0)
+                {
+                    action = it.Iterate(ref this.rect, new HashSet<U>(AllObjects()), TopRight != null);
+                }
+                else if (objectList != null)
+                {
+                    action = it.Iterate(ref this.rect, new HashSet<U>(objectList), false);
+                }
+                else action = QuadTree<U>.IterateAction.goDeeper;
+                if (action == QuadTree<U>.IterateAction.goDeeperAndSplit && objectList != null)
+                {      // Aufrufer möchte den Knoten aufteilen
+                       // das Blatt wird zum Knoten
+                       // Untereinträge erzeugen
+                    double quarterWidth = halfWidth / 2.0;
+                    double quarterHeight = halfHeight / 2.0;
+                    TopRight = new QuadNode<U>(root, new GeoPoint2D(Center, quarterWidth, quarterHeight), quarterWidth, quarterHeight, deepth + 1);
+                    TopLeft = new QuadNode<U>(root, new GeoPoint2D(Center, -quarterWidth, quarterHeight), quarterWidth, quarterHeight, deepth + 1);
+                    BottomLeft = new QuadNode<U>(root, new GeoPoint2D(Center, -quarterWidth, -quarterHeight), quarterWidth, quarterHeight, deepth + 1);
+                    BottomRight = new QuadNode<U>(root, new GeoPoint2D(Center, quarterWidth, -quarterHeight), quarterWidth, quarterHeight, deepth + 1);
+                    // die vorhanden Objekte aufteilen (for ist marginal schneller als foreach)
+                    foreach (U obj in objectList)
+                    {
+                        TopRight.AddObject(obj);
+                        TopLeft.AddObject(obj);
+                        BottomLeft.AddObject(obj);
+                        BottomRight.AddObject(obj);
+                    }
+                    // die Liste wird nicht mehr gebraucht
+                    objectList = null;
+                }
+                if (action != QuadTree<U>.IterateAction.branchDone && TopRight != null)
+                {
+                    TopRight.Iterate(stepDownLevels - 1, it);
+                    TopLeft.Iterate(stepDownLevels - 1, it);
+                    BottomRight.Iterate(stepDownLevels - 1, it);
+                    BottomLeft.Iterate(stepDownLevels - 1, it);
+                }
+            }
+        }
 
-		QuadNode<T> root; // hier geht der Quadtree los
+        QuadNode<T> root; // hier geht der Quadtree los
         /// <summary>
-        /// The maximum number of objects in a leaf-node unless MaxDeepth has been reached
+        /// The maximum number of objects in a leaf-node unless MaxDepth has been reached
         /// </summary>
         public int MaxListLen;
         /// <summary>
         /// The maximum deepth of the tree. If a node has this deepth no more subnodes will be generated
         /// but the list of objects in that node might increase MaxListlen.
         /// </summary>
-        public int MaxDeepth;
+        public int MaxDepth;
         private BoundingRect initialRect;
         public QuadTree()
         {
             MaxListLen = 20;
-            MaxDeepth = 9;
+            MaxDepth = 9;
             root = new QuadNode<T>(this);
             root.root = this;
             initialRect = BoundingRect.EmptyBoundingRect;
@@ -1091,7 +1111,7 @@ namespace CADability
         public QuadTree(BoundingRect initialRect)
         {
             MaxListLen = 20;
-            MaxDeepth = 9;
+            MaxDepth = 9;
             root = new QuadNode<T>(this);
             root.root = this;
             this.initialRect = initialRect;
@@ -1220,13 +1240,12 @@ namespace CADability
             }
         }
         /// <summary>
-        /// Returns an enumerator for all objects that are close to the specified bounding rectangle.
+        /// Returns an enumerator for all objects in this QuadTree. Each object is returned only once.
         /// </summary>
-        /// <param name="r">The rectangle to filter objects</param>
-        /// <returns>Enumerator for those objects</returns>
+        /// <returns>Enumerator for all objects</returns>
         public IEnumerable<T> AllObjects()
         {
-            Set<T> elimiinateDouble = new Set<T>();
+            HashSet<T> elimiinateDouble = new HashSet<T>();
             foreach (T obj in root.AllObjects())
             {
                 if (!elimiinateDouble.Contains(obj))
@@ -1243,7 +1262,7 @@ namespace CADability
         /// <returns>Enumerator for those objects</returns>
         public IEnumerable<T> ObjectsFromRect(BoundingRect r)
         {
-            Set<T> elimiinateDouble = new Set<T>();
+            HashSet<T> elimiinateDouble = new HashSet<T>();
             foreach (T obj in root.ObjectsFromRect(r))
             {
                 if (!elimiinateDouble.Contains(obj))
@@ -1260,7 +1279,7 @@ namespace CADability
         /// <returns>Enumerator for those objects</returns>
         public IEnumerable<T> ObjectsInsideRect(BoundingRect r)
         {
-            Set<T> elimiinateDouble = new Set<T>();
+            HashSet<T> elimiinateDouble = new HashSet<T>();
             foreach (T obj in root.ObjectsFromRect(r))
             {
                 if (!elimiinateDouble.Contains(obj))
@@ -1278,7 +1297,7 @@ namespace CADability
         /// <returns>Enumertor for those objects</returns>
         public IEnumerable<T> ObjectsCloseTo(T CloseToThis)
         {
-            Set<T> elimiinateDouble = new Set<T>();
+            HashSet<T> elimiinateDouble = new HashSet<T>();
             foreach (T obj in root.ObjectsCloseTo(CloseToThis))
             {
                 if (!elimiinateDouble.Contains(obj))
@@ -1299,7 +1318,7 @@ namespace CADability
         /// <returns>Enumertor for those objects</returns>
         public IEnumerable<T> ObjectsCloseTo(IQuadTreeInsertable CloseToThis, bool eliminateMultiple)
         {
-            Set<T> elimiinateDouble = new Set<T>();
+            HashSet<T> elimiinateDouble = new HashSet<T>();
             foreach (T obj in root.ObjectsCloseTo(CloseToThis))
             {
                 if (!eliminateMultiple || !elimiinateDouble.Contains(obj))
@@ -1325,7 +1344,7 @@ namespace CADability
         /// <returns>Array of all appropriate objects</returns>
         public T[] GetObjectsFromRect(BoundingRect r)
         {
-            Set<T> all = new Set<T>();
+            HashSet<T> all = new HashSet<T>();
             foreach (T obj in root.ObjectsFromRect(r))
             {
                 all.Add(obj);
@@ -1339,7 +1358,7 @@ namespace CADability
         /// <returns>Array of all appropriate objects</returns>
         public T[] GetObjectsInsideRect(BoundingRect r)
         {
-            Set<T> all = new Set<T>();
+            HashSet<T> all = new HashSet<T>();
             foreach (T obj in root.ObjectsFromRect(r))
             {
                 if (obj.GetExtent() < r) all.Add(obj);
@@ -1355,7 +1374,7 @@ namespace CADability
         /// <returns>Array of all appropriate objects</returns>
         public T[] GetObjectsCloseTo(T CloseToThis)
         {
-            Set<T> all = new Set<T>();
+            HashSet<T> all = new HashSet<T>();
             foreach (T obj in root.ObjectsCloseTo(CloseToThis))
             {
                 all.Add(obj);
@@ -1364,7 +1383,7 @@ namespace CADability
         }
         public T[] GetObjectsCloseTo(IQuadTreeInsertable CloseToThis)
         {
-            Set<T> all = new Set<T>();
+            HashSet<T> all = new HashSet<T>();
             foreach (T obj in root.ObjectsCloseTo(CloseToThis))
             {
                 all.Add(obj);
@@ -1380,9 +1399,9 @@ namespace CADability
             }
             return res.ToArray();
         }
-        public Pair<BoundingRect, T[]>[] GetAllLists()
+        public (BoundingRect Bounds, T[] Objects)[] GetAllLists()
         {
-            List<Pair<BoundingRect, T[]>> res = new List<Pair<BoundingRect, T[]>>();
+            List<(BoundingRect Bounds, T[] Objects)> res = new();
             root.AddList(res);
             return res.ToArray();
         }
@@ -1398,6 +1417,11 @@ namespace CADability
         {
             return root.Check(closeTo, check);
         }
+        /// <summary>
+        /// Signature of the test passed to <see cref="Check"/>: called for the objects in the nodes which the reference object hits.
+        /// </summary>
+        /// <param name="toCheck">The object to test</param>
+        /// <returns>true to stop the search with a positive result, false to continue</returns>
         public delegate bool CheckOne(T toCheck);
         public BoundingRect Size
         {

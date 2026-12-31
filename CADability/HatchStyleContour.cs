@@ -66,45 +66,8 @@ namespace CADability.Attribute
         private LineWidth lineWidth;
         private LinePattern linePattern;
         private ColorDef colorDef;
-        // für IShowProperty:
+        // für IPropertyEntry:
         private IPropertyEntry[] subItems;
-        // für GenerateContent
-        class BorderTree
-        {   // von außen nach innen gehender Baum der Äquidistanten, oft nur eine einfache Kette
-            // machmal in zwei oder mehrere Konturen aufgeteilt
-            public BorderTree(Border bdr)
-            {
-                border = bdr;
-                next = new List<BorderTree>();
-            }
-            public Border border;
-            public List<BorderTree> next;
-#if DEBUG
-            void getAll(List<Border> list)
-            {
-                list.Add(border);
-                for (int i = 0; i < next.Count; ++i)
-                {
-                    next[i].getAll(list);
-                }
-            }
-            DebuggerContainer Debug
-            {
-                get
-                {
-                    DebuggerContainer res = new DebuggerContainer();
-                    BorderTree t = this;
-                    List<Border> list = new List<Border>();
-                    getAll(list);
-                    for (int i = 0; i < list.Count; ++i)
-                    {
-                        res.Add(list[i], System.Drawing.Color.Red, i);
-                    }
-                    return res;
-                }
-            }
-#endif
-        }
         internal override void Init(Project pr)
         {
             lineDistance = 1.0;
@@ -117,6 +80,12 @@ namespace CADability.Attribute
             linePattern = pr.LinePatternList.Current;
             colorDef = pr.ColorList.Current;
         }
+        /// <summary>
+        /// Creates a contour hatch style with all values at their defaults: distances 0, <see cref="EHoleMode.circumscribe"/>,
+        /// <see cref="ESpiralMode.Parallel"/>, <see cref="CounterClock"/> and <see cref="Inbound"/> false, and no colour,
+        /// line width or line pattern. Set at least <see cref="LineDistance"/> before the style is used; a hatch style
+        /// created from the control center gets sensible defaults instead.
+        /// </summary>
         public HatchStyleContour()
         {
             resourceIdInternal = "HatchStyleNameContour";
@@ -163,6 +132,10 @@ namespace CADability.Attribute
                 holeMode = value;
             }
         }
+        /// <summary>
+        /// Selects how the contours fill the area: separate parallel contours, one or more continuous spiral paths
+        /// built from them, or a round spiral clipped by the shape (see <see cref="ESpiralMode"/>).
+        /// </summary>
         public ESpiralMode SpiralMode
         {
             get
@@ -216,74 +189,134 @@ namespace CADability.Attribute
                 colorDef = value;
             }
         }
-        private BorderTree GenerateTree(Border bdr)
-        {   // erzeugt eine baumartige Struktur, die die einzelnen Borders von außen nach innen darstellt
-            // oft ist dies nur eine einfache Liste, bei Einschnürungen spaltet sich eine Border jedoch in 
-            // zwei oder mehrere unabhängige Borders auf. Löcher werden hierbei ignoriert.
-            BorderTree res = new BorderTree(bdr);
-            BorderTree current = res;
-            Border[] next = bdr.GetParallel(-lineDistance, false, 0.0, 0.0);
-            for (int i = 0; i < next.Length; ++i)
-            {
-                res.next.Add(GenerateTree(next[i]));
-            }
-            return res;
-        }
+        /// <summary>
+        /// Collects the contours of a shape that has already been shrunk by the first distance: the shape itself, the shape
+        /// shrunk by <see cref="LineDistance"/> and so on until nothing is left. Each list of the result is a family of
+        /// contours that <see cref="MakeSpiral(List{Border})"/> connects to a single spiral, the widest contour first: as long as
+        /// shrinking leaves a single shape with the same number of holes, its outline continues the list of the outline
+        /// and each of its holes the list of that hole. When the shape falls apart or the number of holes changes, new
+        /// lists begin for each part. The lists of a part come before those of the parts it falls apart into, and these
+        /// in the order in which <see cref="SimpleShape.Shrink"/> returns them.
+        /// </summary>
+        /// <remarks>
+        /// This was a method that called itself for each contour, so a hatch with some thousand contours overflowed the
+        /// stack. It is a loop with a stack of the parts that are still to do now; the result is the same.
+        /// </remarks>
         private List<List<Border>> GenerateBorderLists(SimpleShape ss)
         {
             List<List<Border>> res = new List<List<Border>>();
-            // 1. das Simple shape schonmal zufügen, die outline und die Löcher sind jeweils der Anfang einer Liste
-            res.Add(new List<Border>());
-            res[0].Add(ss.Outline);
-            for (int i = 0; i < ss.NumHoles; ++i)
+            Stack<SimpleShape> todo = new Stack<SimpleShape>();
+            todo.Push(ss);
+            // GenerateContent has checked that the shape has room for no more than MaxContours contours. Should a shape
+            // ever fail to get smaller when it is shrunk, this count ends the loop (it used to end the process).
+            int steps = 0;
+            while (todo.Count > 0)
             {
-                res.Add(new List<Border>());
-                res[i + 1].Add(ss.Hole(i));
-            }
-            CompoundShape shrunk = ss.Shrink(lineDistance);
-            if (shrunk.SimpleShapes.Length == 1 && shrunk.SimpleShapes[0].NumHoles == ss.NumHoles)
-            {   // gleiche Struktur, d.h. Umrandung und Löcher passen zusammen.
-                List<List<Border>> sub = GenerateBorderLists(shrunk.SimpleShapes[0]);
-                for (int i = 0; i < res.Count; ++i)
-                {   // in der Hoffnung, dass "Shrink" bei unveränderter Topologie (Anzahl der Löcher) die Reihenfolge der Löcher nicht verändert
-                    // werden die so entstandenen Listen drangehängt
-                    // 0 ist immer die outline, >0 sind die Löcher. Die Löcher werden davor eingefügt, damit am Ende das größte am Anfang ist
-                    if (i == 0) res[i].AddRange(sub[i]);
-                    else res[i].InsertRange(0, sub[i]);
-                }
-                for (int i = res.Count; i < sub.Count; ++i)
-                {   // was darüberhinaus entstanden ist wird als neue Liste auf oberster Ebene eingetragen
-                    res.Add(sub[i]);
-                }
-            }
-            else if (shrunk.SimpleShapes.Length >= 1)
-            {   // andere Struktur, wir fangen einfach neue Listen an
-                for (int i = 0; i < shrunk.SimpleShapes.Length; ++i)
+                SimpleShape current = todo.Pop();
+                // the outline and each hole of this part begin a list
+                List<Border> outlines = new List<Border>();
+                List<Border>[] holes = new List<Border>[current.NumHoles];
+                for (int i = 0; i < holes.Length; ++i) holes[i] = new List<Border>();
+                CompoundShape shrunk;
+                while (true)
                 {
-                    List<List<Border>> sub = GenerateBorderLists(shrunk.SimpleShapes[i]);
-                    res.AddRange(sub);
+                    outlines.Add(current.Outline);
+                    for (int i = 0; i < holes.Length; ++i) holes[i].Add(current.Hole(i));
+                    if (++steps > MaxContours) return res;
+                    // The next contour is made from a copy in which the pieces of a line are one line again, see JoinSegments
+                    shrunk = JoinSegments(current).Shrink(lineDistance);
+                    // Same structure: outline and holes belong to those before, in the hope that "Shrink" keeps the order
+                    // of the holes when their number does not change.
+                    if (shrunk.SimpleShapes.Length != 1 || shrunk.SimpleShapes[0].NumHoles != holes.Length) break;
+                    current = shrunk.SimpleShapes[0];
                 }
+                res.Add(outlines);
+                for (int i = 0; i < holes.Length; ++i)
+                {   // the holes grow from step to step: the widest contour, which is the last one, comes first
+                    holes[i].Reverse();
+                    res.Add(holes[i]);
+                }
+                // A different structure: each part begins lists of its own. Pushed in reverse order, so that the first part
+                // and everything it falls apart into is done before the second part.
+                for (int i = shrunk.SimpleShapes.Length - 1; i >= 0; --i) todo.Push(shrunk.SimpleShapes[i]);
             }
             return res;
         }
 
-        List<List<Border>> TreeToLists(BorderTree borderTree)
+        /// <summary>
+        /// Returns the shape with those segments of the outline and of the holes joined that continue each other, or the
+        /// shape itself when there are none. The contours are made from this copy, the shape itself is left as it is.
+        /// </summary>
+        /// <remarks>
+        /// The parallel at a convex corner, which is every corner of a hole that grows, extended the two parallel segments
+        /// by a line each up to the point where they meet, and these lines stayed segments of their own: a hole gained two
+        /// segments at each corner with every contour. <see cref="Border.GetParallel"/> makes the lines longer instead now,
+        /// so the contours do not grow any more. What is left to join here are the pieces that come from elsewhere: a
+        /// parallel that starts in the middle of a side has that side in two pieces, and so has an outline that
+        /// <see cref="SimpleShape.Shrink"/> has put together from the parallels of the outline and of a hole. Without
+        /// joining them, the contours inside such a contour keep these pieces (six lines for a rectangle instead of four).
+        /// <see cref="MakeSpiral(List{Border})"/> joins the segments of every contour with <see cref="Border.Reduce()"/>, which
+        /// comes too late for that. Unlike there the first and the last segment are not joined here: the border keeps
+        /// the point it starts at, and with it each contour starts where it did, which decides where the spiral begins.
+        /// </remarks>
+        private static SimpleShape JoinSegments(SimpleShape shape)
         {
-            List<List<Border>> res = new List<List<Border>>();
-            List<Border> main = new List<Border>();
-            res.Add(main);
-            main.Add(borderTree.border);
-            while (borderTree.next.Count > 0)
+            Border outline = JoinSegments(shape.Outline);
+            bool joined = outline != shape.Outline;
+            Border[] holes = shape.Holes;
+            for (int i = 0; i < holes.Length; ++i)
             {
-                main.Add(borderTree.next[0].border);
-                for (int i = 1; i < borderTree.next.Count; ++i)
-                {
-                    res.AddRange(TreeToLists(borderTree.next[i]));
-                }
-                borderTree = borderTree.next[0];
+                Border hole = JoinSegments(holes[i]);
+                if (hole != holes[i]) joined = true;
+                holes[i] = hole;
             }
-            return res;
+            if (!joined) return shape;
+            return new SimpleShape(outline, holes);
         }
+        private static CompoundShape JoinSegments(CompoundShape shape)
+        {
+            SimpleShape[] shapes = shape.SimpleShapes;
+            bool joined = false;
+            for (int i = 0; i < shapes.Length; ++i)
+            {
+                SimpleShape simple = JoinSegments(shapes[i]);
+                if (simple != shapes[i]) joined = true;
+                shapes[i] = simple;
+            }
+            if (!joined) return shape;
+            return new CompoundShape(shapes);
+        }
+        private static Border JoinSegments(Border border)
+        {
+            ICurve2D[] segments = border.Segments;
+            double prec = (border.Extent.Width + border.Extent.Height) * 1e-8; // as in Border.Reduce()
+            List<ICurve2D> joined = null; // stays null until the first two segments are joined
+            ICurve2D last = segments[0];
+            for (int i = 1; i < segments.Length; ++i)
+            {
+                ICurve2D fused = last.GetFused(segments[i], prec);
+                // the points are checked as in Border.Reduce: a line that runs back on the one before must not be joined with it
+                if (fused != null && (fused.StartPoint | last.StartPoint) < prec && (fused.EndPoint | segments[i].EndPoint) < prec)
+                {
+                    if (joined == null)
+                    {
+                        joined = new List<ICurve2D>(segments.Length);
+                        for (int j = 0; j < i - 1; ++j) joined.Add(segments[j].Clone());
+                    }
+                    fused.UserData.CloneFrom(segments[i].UserData);
+                    last = fused;
+                }
+                else
+                {
+                    if (joined != null) joined.Add(last == segments[i - 1] ? last.Clone() : last);
+                    last = segments[i];
+                }
+            }
+            if (joined == null) return border;
+            joined.Add(last == segments[segments.Length - 1] ? last.Clone() : last);
+            return new Border(joined.ToArray(), false);
+        }
+
         private Path2D MakeSpiral(List<Border> borders)
         {
             // die Ausdehnung von Löchern liefert oft Linien, die aus mehreren Teilstücken
@@ -325,10 +358,6 @@ namespace CADability.Attribute
                     ICurve2D startcurve = last.SubCurves[0]; // das ist der Eintritt in die innere Kurve
                     GeoPoint2D m = startcurve.PointAt(0.5); // Mittelpunkt der inneren für Parallelensuche
                     Path2D next = null; // der nächst äußere mit dem richtigen Anfang
-#if DEBUG
-                    DebuggerContainer dc1 = new DebuggerContainer();
-                    dc1.Add(curves.ToArray());
-#endif
                     next = borders[k].CloneAsPath(0, reverse); // gefunden
                     curves.InsertRange(0, last.SubCurves); // innere Kurve schon mal zufügen (vor alles andere)
 #if DEBUG
@@ -408,20 +437,14 @@ namespace CADability.Attribute
                     }
                     // das ist nicht die echte Länge, denn der parameter läuft mit unterschiedlicher Geschwindigkeit
                     if (k == 0)
-                    {   // die äußerste Kontur soll praktisch geschlossen sein, d.h. das Stückchen
-                        // welches hinten abgeschnitten wird soll wieder vorne drangehängt werden
-                        ICurve2D[] splitted = next.Split(splitAt);
-                        if (next.SubCurves[0].UserData.ContainsData("CADability.Border.Index"))
+                    {   // the outermost contour is to be closed for practical purposes: the piece that is cut off at
+                        // its end is put in front of it
+                        last = StartAt(next, splitAt);
+                        if (last != null)
                         {
-                            //lastIndex = (int)next.SubCurves[0].UserData.GetData("CADability.Border.Index");
-                        }
-                        if (splitted.Length == 2)
-                        {
-                            last = new Path2D(new ICurve2D[] { splitted[1], splitted[0] });
-                            last.Flatten();
                             if (spiralMode != ESpiralMode.ContourSpiralClosed)
                             {
-                                if (last.SubCurves[0].Length < 2 * lineDistance)
+                                if (last.SubCurvesCount > 1 && last.SubCurves[0].Length < 2 * lineDistance)
                                 {
                                     last.RemoveFirstSegment();
                                     //error -= last.SubCurves[0].Length;
@@ -429,7 +452,7 @@ namespace CADability.Attribute
                             }
                         }
                         else
-                        {   // kann nicht splitten, sollte eigentlich nicht vorkommen
+                        {   // nothing is left of the contour, which should not happen
                             ok = false;
                             break;
                         }
@@ -442,27 +465,22 @@ namespace CADability.Attribute
                                 Math.Abs(lastConnection.MinDistance(connection.StartPoint)));
                             error += 5 * md;
                         }
-                        // einfach an dieser Stelle aufsplitten und ggf. das Ende weglassen, wenn kurz genug
-                        // genauer wäre: wenn der vorletzte Punkt in einem Kreis mit Radius lineDistance liegt
-                        // noch besser: alle Segmente die in diesem Kreis liegen
-                        ICurve2D[] splitted = next.Split(splitAt); // die ganze nächste Umrandung
-                        Path2D splpath;
-                        if (splitted.Length == 2)
-                        {
-                            splpath = new Path2D(new ICurve2D[] { splitted[1], splitted[0] });
-                            splpath.Flatten();
+                        // The whole next contour, starting where the connection meets it. Its end is left out when it
+                        // is short enough, see below.
+                        Path2D splpath = StartAt(next, splitAt);
+                        if (splpath == null)
+                        {   // nothing is left of the contour, which should not happen
+                            ok = false;
+                            break;
                         }
-                        else
-                        {
-                            splpath = splitted[0] as Path2D;
-                        }
-                        // alles was sich in einem "Langloch" un die zusätzlich eingefügte Linie
-                        // am Anfang der nächsten Kurve befindet, kann entfernt werden
+                        // Everything at the beginning of the next contour that lies in a slot around the connection can be
+                        // left out. The last segment stays in any case: a contour that lies in the slot as a whole would
+                        // otherwise be a path without segments, which has no point to connect the next contour to.
                         Border lh = Border.MakeLongHole(connection, lineDistance * 1.0001);
                         double[] cc = lh.Clip(splpath.SubCurves[0], false);
-                        while (cc.Length == 0)
+                        while (cc.Length == 0 && splpath.SubCurvesCount > 1)
                         {
-                            error -= splpath.SubCurves[0].Length; // die erparten Kurven werden vom Fehler abgezogen
+                            error -= splpath.SubCurves[0].Length; // the curves that are saved count in favour of this start
 #if DEBUG
                             dcfunk.Add(splpath.SubCurves[0], System.Drawing.Color.Green, i);
 #endif
@@ -502,6 +520,35 @@ namespace CADability.Attribute
             }
         }
 
+        /// <summary>
+        /// Returns the closed path of a contour as a path that starts and ends at the given position: the part behind
+        /// the position followed by the part before it.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="Path2D.Split(double)"/> returns a single path for a position of exactly 0 or 1, but two for a position
+        /// next to it, one of which has no segments when the position is closer than 1e-6 of a segment to the start or to
+        /// the end of the path (<c>Path2D.Trim</c> leaves out such a piece). A path without segments has no start point,
+        /// so combining the two parts threw an <see cref="IndexOutOfRangeException"/>. This happens when the connection to
+        /// the next contour meets it where it starts, for example at the corner of the contour that is closest to the
+        /// start of the inner contour. The contour starts at the position then, and is returned as it is.
+        /// </remarks>
+        /// <returns>The path, or null when nothing is left of it</returns>
+        private static Path2D StartAt(Path2D closed, double position)
+        {
+            ICurve2D[] splitted = closed.Split(position);
+            List<ICurve2D> parts = new List<ICurve2D>(2);
+            for (int i = splitted.Length - 1; i >= 0; --i)
+            {   // the part behind the position first
+                if (splitted[i] is Path2D part && part.SubCurvesCount == 0) continue;
+                if (splitted[i] != null) parts.Add(splitted[i]);
+            }
+            if (parts.Count == 0) return null;
+            if (parts.Count == 1 && parts[0] is Path2D whole) return whole;
+            Path2D res = new Path2D(parts.ToArray());
+            res.Flatten();
+            return res;
+        }
+
         private int FindIndexOfParallelSegment(ICurve2D outerSegment, Border innerBorder)
         {
             int ind = FindSegmentIndex(outerSegment);
@@ -530,70 +577,11 @@ namespace CADability.Attribute
             }
             return -1;
         }
-        private ICurve2D[] MakeSpiral(BorderTree borderTree)
-        {
-            // erzeugt aus dem gegebenen Baum Spiralen
-            List<List<Border>> lists = TreeToLists(borderTree);
-            List<ICurve2D> res = new List<ICurve2D>();
-            for (int i = 0; i < lists.Count; ++i)
-            {
-                Path2D p2d = MakeSpiral(lists[i]);
-                if (p2d != null)
-                {
-                    if (p2d.Length > lineDistance)
-                    {
-                        p2d = p2d.Trim(0.0, p2d.PositionAtLength(p2d.Length - lineDistance)) as Path2D;
-                    }
-                    if (!inbound) p2d.Reverse();
-                    res.Add(p2d);
-                }
-                else
-                {   // das ist die Notlösung, wenns keine Spirale gibt
-                    // oft ist die innerste Spur extrem und deshalb gibts keine Spirale.
-                    // Versuch: innerste Spur rausnehmen und nochmal versuchen
-                    List<Border> sublist = new List<Border>(lists[i]);
-                    sublist.RemoveAt(sublist.Count - 1);
-                    p2d = MakeSpiral(sublist);
-                    if (p2d != null)
-                    {
-                        if (!inbound) res.Add(lists[i][lists[i].Count - 1].CloneAsPath(0, true));
-                        if (p2d.Length > lineDistance)
-                        {
-                            p2d = p2d.Trim(0.0, p2d.PositionAtLength(p2d.Length - lineDistance)) as Path2D;
-                        }
-                        if (!inbound) p2d.Reverse();
-                        res.Add(p2d);
-                        if (inbound) res.Add(lists[i][lists[i].Count - 1].CloneAsPath(0, false));
-                    }
-                    else
-                    {   // geht auch nach Entfernen der innersten Kurve nicht
-                        // Richtung und so noch nicht überprüft
-                        if (inbound)
-                        {
-                            for (int j = 0; j < lists[i].Count; ++j)
-                            {
-                                p2d = lists[i][j].CloneAsPath(0, false);
-                                res.Add(p2d);
-                            }
-                        }
-                        else
-                        {
-                            for (int j = lists[i].Count - 1; j >= 0; --j)
-                            {
-                                p2d = lists[i][j].CloneAsPath(0, true);
-                                res.Add(p2d);
-                            }
-                        }
-                    }
-                }
-            }
-            return res.ToArray();
-        }
         /// <summary>
         /// This method is used by a <see cref="Hatch"/> object to calculate its contents. It generates a
-        /// set of parallel lines according to <see cref="LineDistance"/> and <see cref="LineAngle"/> 
-        /// and clips them with the given shape. The lines are projected into the 3D world
-        /// by the given plane. <seealso cref="CompoundShape.Clip"/>
+        /// set of contours parallel to the border of the shape according to <see cref="LineDistance"/>,
+        /// <see cref="FirstDistance"/>, <see cref="HoleMode"/> and <see cref="SpiralMode"/>. The contours
+        /// are projected into the 3D world by the given plane.
         /// </summary>
         /// <param name="shape">shape of the hatch object</param>
         /// <param name="plane">local plane of the hatch object</param>
@@ -602,24 +590,20 @@ namespace CADability.Attribute
         {
             GeoObjectList res = new GeoObjectList();
             BoundingRect ext = shape.GetExtent();
+            // Without a positive line distance the shape never shrinks to nothing, and with one that is tiny compared
+            // to the shape there is no end in sight: such a hatch is not drawn. The round spiral reaches from the
+            // center to the corners, the contours only to the middle of the narrow side.
+            if (!(lineDistance > 0.0)) return res;
+            double contours = spiralMode == ESpiralMode.RoundSpiral
+                ? Math.Sqrt(ext.Width * ext.Width + ext.Height * ext.Height) / 2.0 / lineDistance
+                : Math.Min(ext.Width, ext.Height) / 2.0 / lineDistance;
+            if (contours > MaxContours) return res;
             if (firstDistance <= 0.0) firstDistance = lineDistance;
             CompoundShape shrunk = shape.Clone();
             shrunk.Approximate(false, Settings.GlobalSettings.GetDoubleValue("Approximate.Precision", 0.01));
             shrunk.IndexSegments();
             if (this.spiralMode == ESpiralMode.ContourSpiral || spiralMode == ESpiralMode.ContourSpiralClosed)
             {
-                //bool hasHoles = false;
-                //List<BorderTree> trees = new List<BorderTree>();
-                //for (int i = 0; i < shrunk.SimpleShapes.Length; ++i)
-                //{
-                //    Border[] bdrs = shrunk.SimpleShapes[i].Outline.GetParallel(-firstDistance, false, 0.0, 0.0);
-                //    if (shrunk.SimpleShapes[i].NumHoles > 0) hasHoles = true;
-                //    for (int j = 0; j < bdrs.Length; ++j)
-                //    {
-                //        trees.Add(GenerateTree(bdrs[j]));
-                //    }
-                //}
-
                 List<List<Border>> borderlists = new List<List<Border>>();
                 if (holeMode != EHoleMode.skip)
                 {   // Löcher umfahren
@@ -747,6 +731,8 @@ namespace CADability.Attribute
                 while (!shrunk.Empty)
                 {
                     ++dbg;
+                    // Each contour is drawn and the next one made with the pieces of a line joined to one line, see JoinSegments
+                    shrunk = JoinSegments(shrunk);
                     // wenn man hier sortieren will (Nürnberger):
                     // zunächst alle Borders sammeln, der Größe nach sortieren, vom größten beginnend
                     // alle herausnehmen, die im nächstgrößeren enthalten sind. Diesen Vorgang fortsetzen, bis die Menge leer ist
@@ -837,10 +823,12 @@ namespace CADability.Attribute
             }
             return res;
         }
-        public override IShowProperty GetShowProperty()
+        /// <inheritdoc/>
+        public override IPropertyEntry GetPropertyEntry()
         {
             return null;
         }
+        /// <inheritdoc/>
         public override HatchStyle Clone()
         {
             HatchStyleContour res = new HatchStyleContour();
@@ -857,10 +845,7 @@ namespace CADability.Attribute
             return res;
         }
         #region IPropertyEntry Members
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -930,6 +915,7 @@ namespace CADability.Attribute
         {
             spiralMode = (ESpiralMode)(sender as MultipleChoiceProperty).CurrentIndex;
         }
+        /// <inheritdoc/>
         public override void Removed(IPropertyPage pp)
         {
             subItems = null;

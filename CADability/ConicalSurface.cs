@@ -3,6 +3,7 @@ using CADability.Shapes;
 using CADability.UserInterface;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.Serialization;
 
 namespace CADability.GeoObject
@@ -31,13 +32,29 @@ namespace CADability.GeoObject
     /// cone. The u parameter always describes a circle or ellipse, the v parameter a Line.
     /// </summary>
     [Serializable()]
-    public class ConicalSurface : ISurfaceImpl, ISerializable, IDeserializationCallback, ISurfaceOfRevolution, IExportStep, ICone
+    public class ConicalSurface : ISurfaceImpl, ISerializable, IDeserializationCallback, ISurfaceOfRevolution, IExportStep, ICone, IJsonSerialize
     {
         // Der Einheitskegel hat als halben Öffnungswinkel 45°, Der Ursprung ist die Kegelspitze, u geht im Kreis
         // v in die ZRichtung
         private ModOp toCone; // diese ModOp modifiziert den Einheitskegel in den konkreten Kegel
         private ModOp toUnit; // die inverse ModOp zum schnelleren Rechnen
         private double voffset; // OCas arbeitet mit anderem v, ggf. nach dem Einlesen die 2d Kuren verschieben und voffset wieder wegmachen
+        /// <summary>
+        /// Creates a conical surface from its apex, its axes and its semi angle. The u parameter is the angle around the axis, starting at
+        /// <paramref name="dirx"/>; the v parameter is the distance from the apex measured along the surface (when the directions are
+        /// normalized), positive in direction of <paramref name="dirz"/>: the point at (u, v) is
+        /// apex + v*sin(semiAngle)*(cos(u)*dirx + sin(u)*diry) + v*cos(semiAngle)*dirz. When <paramref name="dirx"/> and
+        /// <paramref name="diry"/> have different lengths, the cross section is an ellipse.
+        /// </summary>
+        /// <param name="apex">The apex of the cone</param>
+        /// <param name="dirx">The direction in the cross section where u = 0</param>
+        /// <param name="diry">The direction in the cross section where u = π/2</param>
+        /// <param name="dirz">The direction of the axis; the surface is the half cone on this side of the apex</param>
+        /// <param name="semiAngle">Half of the opening angle in radians: the angle between the axis and the generating lines</param>
+        /// <param name="voffset">The radius of the cross section at v = 0: when not 0, the v parameter is shifted so that v = 0 lies not at
+        /// the apex but at the circle with this radius. The STEP import uses it, because there a cone is given by a point on the axis and
+        /// the radius at that point; the shift is removed again by <see cref="MakeCanonicalForm"/> once the 2d curves of the faces have
+        /// been adjusted</param>
         public ConicalSurface(GeoPoint apex, GeoVector dirx, GeoVector diry, GeoVector dirz, double semiAngle, double voffset = 0.0)
         {
             double s = Math.Sin(semiAngle);
@@ -49,6 +66,18 @@ namespace CADability.GeoObject
             toCone = m2 * m1;
             toUnit = toCone.GetInverse();
         }
+        /// <summary>
+        /// Intended to create the cone which touches three planes, each given by a point on the surface and the normal there. The
+        /// implementation is unfinished: it computes the apex and the semi angle but does not set up the surface, so the resulting
+        /// object is not usable. Use <see cref="ConicalSurface(GeoPoint, GeoVector, GeoVector, GeoVector, double, double)"/> or
+        /// <see cref="FromTwoCircles(Ellipse, Ellipse)"/> instead.
+        /// </summary>
+        /// <param name="p1">First point on the surface</param>
+        /// <param name="n1">The normal of the surface at <paramref name="p1"/></param>
+        /// <param name="p2">Second point on the surface</param>
+        /// <param name="n2">The normal of the surface at <paramref name="p2"/></param>
+        /// <param name="p3">Third point on the surface</param>
+        /// <param name="n3">The normal of the surface at <paramref name="p3"/></param>
         public ConicalSurface(GeoPoint p1, GeoVector n1, GeoPoint p2, GeoVector n2, GeoPoint p3, GeoVector n3)
         {   // 3 Punkte mit Normalenvektor spezifizieren eine KegelFläche
             Plane pl1 = new Plane(p1, n1);
@@ -68,7 +97,7 @@ namespace CADability.GeoObject
             double semiAngle = Math.Atan2(r, 1);
             // noch nicht fertig!!!
         }
-        internal ConicalSurface(ModOp toCone, BoundingRect? usedArea = null) : base(usedArea)
+        internal ConicalSurface(ModOp toCone, BoundingRect? domain = null) : base(domain)
         {
             this.toCone = toCone;
             toUnit = toCone.GetInverse();
@@ -98,6 +127,10 @@ namespace CADability.GeoObject
             }
             return null;
         }
+        /// <summary>
+        /// The apex of the cone, where the v parameter is 0 (unless a v offset was specified when importing). Read only; use
+        /// <see cref="ISurface.Modify(ModOp)"/> to move the surface.
+        /// </summary>
         public GeoPoint Location
         {
             get
@@ -105,6 +138,9 @@ namespace CADability.GeoObject
                 return toCone * GeoPoint.Origin;
             }
         }
+        /// <summary>
+        /// The direction of the axis, the same as <see cref="ZAxis"/>: the half cone extends from the apex in this direction.
+        /// </summary>
         public GeoVector Axis
         {
             get
@@ -112,6 +148,10 @@ namespace CADability.GeoObject
                 return toCone * GeoVector.ZAxis;
             }
         }
+        /// <summary>
+        /// The direction in the cross section where u = 0, scaled by the sine of the semi angle: the surface point at (0, v) is
+        /// <see cref="Location"/> + v*XAxis + v*<see cref="ZAxis"/>.
+        /// </summary>
         public GeoVector XAxis
         {
             get
@@ -119,6 +159,10 @@ namespace CADability.GeoObject
                 return toCone * GeoVector.XAxis;
             }
         }
+        /// <summary>
+        /// The direction in the cross section where u = π/2, scaled by the sine of the semi angle: the surface point at (π/2, v) is
+        /// <see cref="Location"/> + v*YAxis + v*<see cref="ZAxis"/>.
+        /// </summary>
         public GeoVector YAxis
         {
             get
@@ -126,6 +170,10 @@ namespace CADability.GeoObject
                 return toCone * GeoVector.YAxis;
             }
         }
+        /// <summary>
+        /// The direction of the axis scaled by the cosine of the semi angle: the surface point at (u, v) is
+        /// <see cref="Location"/> + v*(cos(u)*<see cref="XAxis"/> + sin(u)*<see cref="YAxis"/> + ZAxis).
+        /// </summary>
         public GeoVector ZAxis
         {
             get
@@ -133,6 +181,10 @@ namespace CADability.GeoObject
                 return toCone * GeoVector.ZAxis;
             }
         }
+        /// <summary>
+        /// The full opening angle of the cone: the angle between the two opposite generating lines at u = 0 and u = π, i.e. twice the semi
+        /// angle passed to the constructor.
+        /// </summary>
         public Angle OpeningAngle
         {
             get
@@ -140,58 +192,100 @@ namespace CADability.GeoObject
                 return new Angle(toCone * new GeoVector(1, 0, 1), toCone * new GeoVector(-1, 0, 1));
             }
         }
+        /// <summary>
+        /// Returns the part of the axis which corresponds to the v interval [vmin, vmax] as a <see cref="Line"/>, e.g. for displaying the
+        /// axis of a face on this surface: it starts at the foot point on the axis of the surface points with v = vmin and ends at the
+        /// foot point of those with v = vmax.
+        /// </summary>
+        /// <param name="vmin">The v parameter of the start point</param>
+        /// <param name="vmax">The v parameter of the end point</param>
+        /// <returns>The line segment on the axis</returns>
         public Line AxisLine(double vmin, double vmax)
         {
             return Line.TwoPoints(toCone * new GeoPoint(0, 0, vmin), toCone * new GeoPoint(0, 0, vmax));
         }
         #region ISurfaceImpl Overrides
         // im Folgenden noch mehr überschreiben, das hier ist erst der Anfang:
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetModified (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ISurface GetModified(ModOp m)
         {
-            return new ConicalSurface(m * toCone, usedArea);
+            return new ConicalSurface(m * toCone, domain);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.PointAt (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint PointAt(GeoPoint2D uv)
         {
             uv.y += voffset; // voffset sollte jetzt immer 0 sein. Nein, unmittelbar nach dem Erzeugen aus OCas ist es das nicht und PointAt kommt schon dran
             return toCone * new GeoPoint(uv.y * Math.Cos(uv.x), uv.y * Math.Sin(uv.x), uv.y);
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.PositionOf (GeoPoint)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D PositionOf(GeoPoint p)
         {
-            GeoPoint pu = toUnit * p;
-            if (pu.z < 0.0)
+            if (!Precision.IsNullVector(p - Location) && !Precision.IsPointOnAxis(p, new CADability.Axis(Location, Axis)))
             {
-                double u = Math.Atan2(-pu.y, -pu.x);
-                if (u < 0) u += Math.PI * 2;
-                return new GeoPoint2D(u, pu.z - voffset);
+                try
+                {
+                    Plane pln = new Plane(Location, Axis, p - Location);
+                    if (pln.IsValid())
+                    {
+                        // in this plane the x-axis is the conical axis, the origin is the apex of the cone
+                        Angle dira = OpeningAngle / 2.0;
+                        // this line through origin with angle dira and -dira are the envelope lines of the cone
+                        GeoPoint2D p2d = pln.Project(p);
+                        GeoPoint2D fp1 = Geometry.DropPL(p2d, GeoPoint2D.Origin, new GeoVector2D(dira));
+                        GeoPoint2D fp2 = Geometry.DropPL(p2d, GeoPoint2D.Origin, new GeoVector2D(-dira));
+                        double mindist = double.MaxValue;
+                        GeoPoint2D res = GeoPoint2D.Origin;
+                        foreach (GeoPoint2D fp in new GeoPoint2D[] { fp1, fp2 })
+                        {
+                            GeoPoint2D r;
+                            GeoPoint pu = toUnit * pln.ToGlobal(fp);
+                            if (pu.z < 0.0)
+                            {
+                                double u = Math.Atan2(-pu.y, -pu.x);
+                                if (u < 0) u += Math.PI * 2;
+                                r = new GeoPoint2D(u, pu.z - voffset);
+                            }
+                            else
+                            {
+                                double u = Math.Atan2(pu.y, pu.x);
+                                if (u < 0) u += Math.PI * 2;
+                                r = new GeoPoint2D(u, pu.z - voffset);
+                            }
+                            double d = PointAt(r) | p;
+                            if (d < mindist)
+                            {
+                                mindist = d;
+                                res = r;
+                            }
+                        }
+                        if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, ref res); // must be adjusted to domain
+                        return res;
+                    }
+                }
+                catch (PlaneException) { }
             }
-            else
-            {
-                double u = Math.Atan2(pu.y, pu.x);
-                if (u < 0) u += Math.PI * 2;
-                return new GeoPoint2D(u, pu.z - voffset);
-            }
+            // on the axis (or the apex): any u, v as above
+            GeoPoint2D uv = new GeoPoint2D(0.0, (toUnit * p).z - voffset);
+            if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, ref uv); // must be adjusted to domain
+            return uv;
+
+            // this is the old implementation, which was bad for points outside the surface
+            //GeoPoint pu = toUnit * p;
+            //if (pu.z < 0.0)
+            //{
+            //    double u = Math.Atan2(-pu.y, -pu.x);
+            //    if (u < 0) u += Math.PI * 2;
+            //    return new GeoPoint2D(u, pu.z - voffset);
+            //}
+            //else
+            //{
+            //    double u = Math.Atan2(pu.y, pu.x);
+            //    if (u < 0) u += Math.PI * 2;
+            //    return new GeoPoint2D(u, pu.z - voffset);
+            //}
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.PerpendicularFoot (GeoPoint)"/>
-        /// </summary>
-        /// <param name="fromHere"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D[] PerpendicularFoot(GeoPoint fromHere)
         {
             try
@@ -217,16 +311,7 @@ namespace CADability.GeoObject
                 return new GeoPoint2D[0];
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetZMinMax (Projection, double, double, double, double, ref double, ref double)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <param name="zMin"></param>
-        /// <param name="zMax"></param>
+        /// <inheritdoc/>
         public override void GetZMinMax(Projection p, double umin, double umax, double vmin, double vmax, ref double zMin, ref double zMax)
         {
             // zuerst die Eckpunkte einschließen
@@ -236,44 +321,33 @@ namespace CADability.GeoObject
             CheckZMinMax(p, umax, vmax, ref zMin, ref zMax);
             // Maxima und Minima liegen in der Richtung dir
             GeoVector dir = toUnit * p.Direction;
-            for (double a = Math.Atan2(dir.y, dir.x); a < umax; a += Math.PI)
+            // a u-range without end (±double.MaxValue for a surface without domain) is taken as one period
+            double uFrom = umin, uTo = umax;
+            Periodic.LimitInterval(ref uFrom, ref uTo, Math.PI * 2.0, 0.0);
+            for (double a = Periodic.Near(Math.Atan2(dir.y, dir.x), uFrom, Math.PI); a < uTo; a += Math.PI)
             {
-                if (a > umin)
+                if (a > uFrom)
                 {
                     CheckZMinMax(p, a, vmin, ref zMin, ref zMax);
                     CheckZMinMax(p, a, vmax, ref zMin, ref zMax);
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ISurface Clone()
         {
             ConicalSurface res = new ConicalSurface(toCone);
-            res.usedArea = usedArea;
+            res.domain = domain;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Modify (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
+        /// <inheritdoc/>
         public override void Modify(ModOp m)
         {
-            boxedSurfaceEx = null;
+            parallelepipedHull = null;
             toCone = m * toCone;
             toUnit = toCone.GetInverse();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetTangentCurves (GeoVector, double, double, double, double)"/>
-        /// </summary>
-        /// <param name="direction"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D[] GetTangentCurves(GeoVector direction, double umin, double umax, double vmin, double vmax)
         {
 
@@ -310,28 +384,21 @@ namespace CADability.GeoObject
 
             return res.ToArray();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.UDirection (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector UDirection(GeoPoint2D uv)
         {
             uv.y += voffset; // voffset is not guaranteed to be 0, step import creates such surfaces
             return toCone * new GeoVector(-uv.y * Math.Sin(uv.x), uv.y * Math.Cos(uv.x), 0.0);
         }
         static double Sqrt2 = Math.Sqrt(2.0);
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.VDirection (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector VDirection(GeoPoint2D uv)
         {
             uv.y += voffset; // v-offset is not guaranteed to be 0, step import creates such surfaces
             return toCone * new GeoVector(Math.Cos(uv.x), Math.Sin(uv.x), 1.0);
         }
-        public override void Derivation2At(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv)
+        /// <inheritdoc/>
+        public override void Derivative2At(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv)
         {
             location = PointAt(uv); // GeoPoint(uv.y * Math.Cos(uv.x), uv.y * Math.Sin(uv.x), uv.y);
             uv.y += voffset; // v-offset is not guaranteed to be 0, step import creates such surfaces
@@ -341,31 +408,20 @@ namespace CADability.GeoObject
             dvv = toCone * new GeoVector(0.0, 0.0, 0.0);
             duv = toCone * new GeoVector(-Math.Sin(uv.x), Math.Cos(uv.x), 0.0);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetNormal (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector GetNormal(GeoPoint2D uv)
         {
             if (uv.y == 0.0) uv.y = 1.0;
             return UDirection(uv) ^ VDirection(uv);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.MakeCanonicalForm ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ModOp2D MakeCanonicalForm()
         {
             ModOp2D res = ModOp2D.Translate(0.0, voffset);
             voffset = 0.0;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Make3dCurve (ICurve2D)"/>
-        /// </summary>
-        /// <param name="curve2d"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve Make3dCurve(ICurve2D curve2d)
         {
             if (curve2d is Curve2DAspect)
@@ -373,17 +429,7 @@ namespace CADability.GeoObject
                 ICurve res = (curve2d as Curve2DAspect).Get3DCurve(this);
                 if (res != null) return res;
             }
-            if (curve2d is ProjectedCurve pc)
-            {
-                if (pc.Surface is ConicalSurface)
-                {
-                    BoundingRect otherBounds = new BoundingRect(PositionOf(pc.Surface.PointAt(pc.StartPoint)), PositionOf(pc.Surface.PointAt(pc.EndPoint)));
-                    if (pc.Surface.SameGeometry(pc.GetExtent(), this, otherBounds, Precision.eps, out ModOp2D notneeded))
-                    {
-                        return pc.Curve3DFromParams; // if trimmed or reversed still returns the correct 3d curve (but trimmed and/or reversed)
-                    }
-                }
-            }
+            if (Curve3dOfProjected<ConicalSurface>(curve2d) is ICurve onThisSurface) return onThisSurface;
             Line2D l2d = curve2d as Line2D;
             if (l2d != null)
             {
@@ -428,6 +474,7 @@ namespace CADability.GeoObject
             }
             return base.Make3dCurve(curve2d);
         }
+        /// <inheritdoc/>
         public override bool IsUPeriodic
         {
             get
@@ -435,6 +482,7 @@ namespace CADability.GeoObject
                 return true;
             }
         }
+        /// <inheritdoc/>
         public override bool IsVPeriodic
         {
             get
@@ -442,6 +490,7 @@ namespace CADability.GeoObject
                 return false;
             }
         }
+        /// <inheritdoc/>
         public override double UPeriod
         {
             get
@@ -449,6 +498,7 @@ namespace CADability.GeoObject
                 return Math.PI * 2.0;
             }
         }
+        /// <inheritdoc/>
         public override double VPeriod
         {
             get
@@ -456,18 +506,17 @@ namespace CADability.GeoObject
                 return 0.0;
             }
         }
+        /// <inheritdoc/>
         public override double[] GetUSingularities()
         {
             return new double[0];
         }
-        /// <summary>
-        /// Implements <see cref="CADability.GeoObject.ISurface.GetVSingularities ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double[] GetVSingularities()
         {
             return new double[] { 0.0 };
         }
+        /// <inheritdoc/>
         public override bool IsRotated(Axis rotationAxis)
         {
             return Precision.SameDirection(Axis, rotationAxis.Direction, false);
@@ -532,12 +581,7 @@ namespace CADability.GeoObject
 
             return result;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetLineIntersection (GeoPoint, GeoVector)"/>
-        /// </summary>
-        /// <param name="startPoint"></param>
-        /// <param name="direction"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D[] GetLineIntersection(GeoPoint startPoint, GeoVector direction)
         {
 
@@ -623,6 +667,7 @@ namespace CADability.GeoObject
             //}
             //return new GeoPoint2D[0];
         }
+        /// <inheritdoc/>
         public override void GetNaturalBounds(out double umin, out double umax, out double vmin, out double vmax)
         {
             base.GetNaturalBounds(out umin, out umax, out vmin, out vmax);
@@ -631,721 +676,278 @@ namespace CADability.GeoObject
         }
         /// <summary>
         /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetPlaneIntersection (PlaneSurface, double, double, double, double, double)"/>
+        /// The intersection curves are clipped to the provided bounds, which may split a single intersection curve into
+        /// several parts (a hyperbola for example may enter and leave the vmin/vmax bounds several times).
         /// </summary>
-        /// <param name="pl"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <param name="pl">the plane to intersect with</param>
+        /// <param name="umin">left bound of the relevant part of this surface</param>
+        /// <param name="umax">right bound of the relevant part of this surface</param>
+        /// <param name="vmin">lower bound of the relevant part of this surface</param>
+        /// <param name="vmax">upper bound of the relevant part of this surface</param>
+        /// <param name="precision">precision for approximated curves, 0.0: use <see cref="Precision.eps"/></param>
+        /// <returns>the intersection curves, may be empty</returns>
         public override IDualSurfaceCurve[] GetPlaneIntersection(PlaneSurface pl, double umin, double umax, double vmin, double vmax, double precision)
         {
-            /*
-             * http://mathworld.wolfram.com/ConicSection.html
-             * Die möglisch Lösungen sind Kreis oder Ellipse, Parabel oder Hyperbels 
-             */
+            // A u-range without end (±double.MaxValue for a surface without domain) is taken as one period: the curves
+            // are built from umin to umax, and the positions inside the range are listed one by one.
+            Periodic.LimitInterval(ref umin, ref umax, 2 * Math.PI, 0.0);
+            // The intersection of a plane and a cone is a conic section (see http://mathworld.wolfram.com/ConicSection.html).
+            // Everything is calculated in the unit system of this cone, where the surface is
+            //      P(u, z) = (z*cos(u), z*sin(u), z)
+            // (z is the surface parameter v shifted by voffset) and the plane is the set of all points p with normal*p == dist.
+            // Substituting P(u, z) into the plane equation yields
+            //      z * (normal.x*cos(u) + normal.y*sin(u) + normal.z) == dist
+            // The bracket only depends on u, we call it g(u) and write it as
+            //      g(u) = radius*cos(u-phase) + normal.z,   radius = |(normal.x, normal.y)|, phase = atan2(normal.y, normal.x)
+            // so the intersection curve, expressed in the parameter space of this cone, simply is
+            //      z(u) = dist / g(u)
+            // defined for all u where g(u) != 0. This single formula covers all cases and also yields the classification:
+            //      dist == 0:            the plane contains the apex, the intersection are the (at most two) lines at the zeros of g
+            //      radius == 0:          g is constant, the intersection is a circle (an ellipse in the real world)
+            //      radius <  |normal.z|: g has no zeros, the intersection is a (closed) ellipse
+            //      radius == |normal.z|: g has one zero, the intersection is a parabola
+            //      radius >  |normal.z|: g has two zeros, the intersection is a hyperbola
+            // Ellipses are returned as <see cref="Ellipse"/>, parabolas and hyperbolas as rational quadratic BSplines,
+            // which describe these curves exactly.
             Plane pln = new Plane(toUnit * pl.Location, toUnit * pl.DirectionX, toUnit * pl.DirectionY);
-            Angle a = new Angle(pln.Normal, GeoVector.ZAxis);
-            Angle teta = new Angle(-pln.Normal, GeoVector.ZAxis);
-            double angToz = Math.Abs(a) > Math.Abs(teta) ? Math.Abs(teta) : Math.Abs(a);
-            if (Precision.IsPointOnPlane(GeoPoint.Origin, pln))
-            {   // Ebene geht durch den Scheitel, d.h. zwei (Mantel-)Linien (oder nichts) als Ergebnis
-                // gesucht: die Schnittlinie mit der X/Y-Ebene durch (0,0,1)
-                List<IDualSurfaceCurve> res = new List<IDualSurfaceCurve>();
-                GeoVector dir = pln.Normal ^ GeoVector.ZAxis;
-                if (!Precision.IsNullVector(dir))
-                {
-                    GeoVector vz = pln.ToGlobal(pln.Project(GeoVector.ZAxis));
-                    Plane plz = new Plane(Plane.StandardPlane.XYPlane, 1.0);
-                    GeoPoint pint = plz.Intersect(GeoPoint.Origin, vz);
-                    GeoPoint2D lorg = plz.Project(pint);
-                    GeoVector2D ldir = plz.Project(dir);
-                    // Schnitt der Linie mit dem Kreis (0,0), r=1 auf der X/Y-Ebene durch (0,0,1)
-                    GeoPoint2D[] ips = Geometry.IntersectLC(lorg, ldir, GeoPoint2D.Origin, 1.0);
-                    for (int i = 0; i < ips.Length; ++i)
-                    {   // der Schnittpunkt mit dem Kreis bestimmt den u Parameter, v ist durch vmin, vmax gegeben
-                        double u = Math.Atan2(ips[i].y, ips[i].x);
-                        if (u < 0.0) u += 2.0 * Math.PI;
-                        GeoPoint p1 = this.PointAt(new GeoPoint2D(u, vmin));
-                        GeoPoint p2 = this.PointAt(new GeoPoint2D(u, vmax));
-                        Line l3d = Line.Construct();
-                        l3d.SetTwoPoints(p1, p2);
-                        Line2D lc = new Line2D(new GeoPoint2D(u, vmin), new GeoPoint2D(u, vmax));
-                        Line2D lp = new Line2D(pl.PositionOf(p1), pl.PositionOf(p2));
-                        DualSurfaceCurve dsc = new DualSurfaceCurve(l3d, this, lc, pl, lp);
-                        res.Add(dsc);
-                    }
-                    return res.ToArray();
-                }
-            }
+            GeoVector normal = pln.Normal; // normalized
+            double dist = -pln.Distance(GeoPoint.Origin); // Distance(p) is normal*(p-location), so this is normal*location
+            double radius = Math.Sqrt(normal.x * normal.x + normal.y * normal.y);
+            double phase = Math.Atan2(normal.y, normal.x);
+            // the surface parameter v and the z coordinate of the unit system differ by voffset (which usually is 0.0)
+            double zmin = Math.Min(vmin, vmax) + voffset;
+            double zmax = Math.Max(vmin, vmax) + voffset;
+            // The domain for a ProjectedCurve is the u interval of the curve itself, not the u bounds of the surface:
+            // a curve which crosses the periodic seam would otherwise jump by a full period in the middle.
+            BoundingRect ArcDomain(double ua, double ub) => new BoundingRect(ua, Math.Min(vmin, vmax), ub, Math.Max(vmin, vmax));
+            if (precision <= 0.0) precision = Precision.eps;
 
-            if (Math.Abs(angToz - Math.PI / 4) <= Precision.epsa)
-            #region Parabola
+            double G(double u) => radius * Math.Cos(u - phase) + normal.z;
+            GeoPoint UnitPoint(double u, double z) => new GeoPoint(z * Math.Cos(u), z * Math.Sin(u), z);
+            GeoPoint PointAtU(double u) => toCone * UnitPoint(u, dist / G(u));
+            GeoVector DirectionAtU(double u)
+            {   // the derivative of (z(u)*cos(u), z(u)*sin(u), z(u)) with z(u) == dist/g(u) and g'(u) == -radius*sin(u-phase)
+                double g = G(u);
+                double z = dist / g;
+                double dz = dist * radius * Math.Sin(u - phase) / (g * g);
+                return toCone * new GeoVector(dz * Math.Cos(u) - z * Math.Sin(u), dz * Math.Sin(u) + z * Math.Cos(u), dz);
+            }
+            GeoVector2D OnPlane(GeoVector dir) => (pl.ToXYPlane * dir).To2D(); // a direction in the 2d system of the plane
+            // all values congruent to u modulo 2*pi which are inside the u bounds. When the bounds cover exactly one
+            // period, only the first value is returned, because umin and umax describe the same surface line.
+            IEnumerable<double> InUBounds(double u)
             {
-                //Hier können eine Gerade, eine Prabola, ein Punkt oder nichts raus kommen
-                // System.Diagnostics.Trace.WriteLine("Hier können eine Gerade, eine Prabola, ein Punkt oder nichts raus kommen");
-                bool ok1 = false;
-                bool ok2 = false;
-
-                Angle b = new Angle(pln.Normal.x, pln.Normal.y);
-                ModOp m = ModOp.Rotate(GeoVector.ZAxis, -b);
-                ModOp m1 = m.GetInverse();
-                GeoVector normal = m * pln.Normal;
-                GeoVector2D dirline = new GeoVector2D(normal.z, -normal.x);
-
-                GeoPoint l = pln.Intersect(GeoPoint.Origin, GeoVector.ZAxis);
-                if (vmax > Precision.eps && Math.Abs(l.z - 2 * vmax) <= Precision.eps)
-                {   //Hier kommt nur ein Punkt raus                    
-                    return new IDualSurfaceCurve[0];
-                }
-                if (vmin < -Precision.eps && Math.Abs(l.z - 2 * vmin) <= Precision.eps)
-                {   //Hier kommt nur ein Punkt raus                    
-                    return new IDualSurfaceCurve[0];
-                }
-                if (Precision.IsEqual(l, GeoPoint.Origin))
-                {   //Hier kommt nur eine Gerade raus                    
-                    GeoPoint gp1 = new GeoPoint();
-                    GeoPoint gp2 = new GeoPoint();
-                    Angle beta = new Angle(dirline.x, dirline.y);
-                    if (Math.Abs(beta.Radian - Math.PI / 4) <= Precision.epsa || Math.Abs(beta.Radian - 5 * Math.PI / 4) <= Precision.epsa)
-                    {
-                        gp1 = new GeoPoint(vmin, 0, vmin);
-                        gp2 = new GeoPoint(vmax, 0, vmax);
-                    }
-                    if (Math.Abs(beta.Radian - 3 * Math.PI / 4) <= Precision.epsa || Math.Abs(beta.Radian - 7 * Math.PI / 4) <= Precision.epsa)
-                    {
-                        gp1 = new GeoPoint(-vmin, 0, vmin);
-                        gp2 = new GeoPoint(-vmax, 0, vmax);
-                    }
-                    //Gerade im Weltsystem
-                    Line glw = Line.Construct();
-                    glw.StartPoint = toCone * (m1 * gp1);
-                    glw.EndPoint = toCone * (m1 * gp2);
-                    //Gerade in der pl Ebene
-                    Line2D glpl = new Line2D(pl.PositionOf(m1 * gp1), pl.PositionOf(m1 * gp2));
-                    //Gerade im (u,v) System
-                    beta = new Angle(pln.Normal.x, pln.Normal.y);
-                    Line2D gluv = new Line2D(new GeoPoint2D(beta.Radian + Math.PI / 2, vmin),
-                        new GeoPoint2D(beta.Radian + Math.PI / 2, vmax));
-                    DualSurfaceCurve gdsc = new DualSurfaceCurve(glw, this, gluv, pl, glpl);
-
-                    return new IDualSurfaceCurve[] { gdsc };
-                }
-                GeoPoint2D l2D = new GeoPoint2D(0, l.z);
-                GeoPoint2D pm2D;
-                if (vmax > Precision.eps && l.z > Precision.eps)
-                    pm2D = new GeoPoint2D(0, vmax);
-                else if (vmin < -Precision.eps && l.z < -Precision.eps)
-                    pm2D = new GeoPoint2D(0, vmin);
-                else
-                    return new IDualSurfaceCurve[0];
-
-                GeoPoint2D p12D;
-                ok1 = Geometry.IntersectLL(l2D, dirline, pm2D, GeoVector2D.XAxis, out p12D);
-                GeoPoint2D cn2D;
-                ok2 = Geometry.IntersectLL(l2D, dirline, GeoPoint2D.Origin, new GeoVector2D(normal.x, normal.z), out cn2D);
-                GeoPoint cn = m1 * new GeoPoint(cn2D.x, 0, cn2D.y);
-                GeoPoint ptmp = m1 * new GeoPoint(p12D.x, 0, p12D.y);
-                GeoPoint p1 = toCone * cn;
-                GeoPoint pptmp = toCone * ptmp;
-                GeoVector dir = new GeoVector(dirline.x, 0, dirline.y);
-                GeoVector wn = normal ^ dir;
-                GeoVector won = toCone * (m1 * wn);
-                GeoPoint2D[] pp;
-                pp = GetLineIntersection(pptmp, won);
-                if (pp.Length < 2)
-                {
-                    //Die Ebene trifft nicht den Kegel im Weltsystem
-                    // oder nur in einen Punkt
-                    return new IDualSurfaceCurve[0];
-                }
-
-                GeoPoint p0 = PointAt(pp[0]);
-                GeoPoint p2 = PointAt(pp[1]);
-                //Herstellung des Parable 
-                // im Weltsystem
-                GeoPoint[] arrp = new GeoPoint[3];
-                arrp[0] = p0;
-                arrp[1] = p1;
-                arrp[2] = p2;
-                BSpline bsp = BSpline.Construct();
-                bsp.ThroughPoints(arrp, 2, false);
-                // im der Ebene
-                GeoPoint2D[] arrp2D = new GeoPoint2D[3];
-                arrp2D[0] = pl.PositionOf(p0);
-                arrp2D[1] = pl.PositionOf(p1);
-                arrp2D[2] = pl.PositionOf(p2);
-                BSpline2D bsp2D = new BSpline2D(arrp2D, 2, false);
-                //in der (u,v) System
-                GeoPoint2D[] pnts = new GeoPoint2D[50];
-                for (int i = 0; i < pnts.Length; i++)
-                {
-                    GeoPoint bp = (bsp as ICurve).PointAt(i * 1.0 / (pnts.Length - 1));
-                    GeoPoint2D zp = this.PositionOf(bp);
-                    //Der Winkel zurückgeliefert bei PointAt() liegt zwischen -Pi und Pi
-                    //aber im (u,v) System variert u zwischen null und 2Pi
-                    pnts[i].x = 2 * Math.PI + zp.x;
-                    pnts[i].y = zp.y;
-                    //pnts[i] = zp;
-                }
-                BSpline2D.AdjustPeriodic(pnts, 2 * Math.PI, 0);
-                BSpline2D c2d = new BSpline2D(pnts, 2, false);
-                DualSurfaceCurve dsc = new DualSurfaceCurve(bsp, this, c2d, pl, bsp2D);
-                return new IDualSurfaceCurve[] { dsc };
-                // return base.GetPlaneIntersection(pl, umin, umax, vmin, vmax);
+                double res = u + Math.Ceiling((umin - u) / (2 * Math.PI)) * 2 * Math.PI; // the first value >= umin
+                if (res > umax) yield break;
+                yield return res;
+                for (res += 2 * Math.PI; res <= umax && umax - umin > 2 * Math.PI + 1e-10; res += 2 * Math.PI) yield return res;
             }
-            #endregion
-            if (angToz > Math.PI / 4 && angToz <= Math.PI / 2)
-            #region Hyperbola
-            {   //Hier kommt ein Hyperbel, ein Punkt oder nichts raus
-                // System.Diagnostics.Trace.WriteLine("Hyperbel");
 
-                ICurve topCircle;
-                if (vmax < 0) topCircle = FixedV(vmin, 0, Math.PI * 2); // vmin and vmax must have the same sign!
-                else topCircle = FixedV(vmax, 0, Math.PI * 2);
-                // Find the two intersectionspoints of the top circle of the cone (at vmax) with the plane (called endpoints).
-                // The intersection curve will be a hyperbola. 
-                // In the uv system of the plane find the intersection point of the two tangents at the endpoints.
-                // find the point on the hyperbola where it is intersected by the line from the midpoint between the endpoints and the tangent intersection points
-                // with these four points we can make a bspline, which is exactely a hyperbola
-                double[] pi = topCircle.GetPlaneIntersection(pl.Plane);
-                if (pi.Length == 2)
+            List<IDualSurfaceCurve> result = new List<IDualSurfaceCurve>();
+            if (Math.Abs(pl.Plane.Distance(Location)) < Precision.eps)
+            {   // the plane contains the apex: the intersection consists of the lines at the zeros of g,
+                // i.e. cos(u-phase) == -normal.z/radius. If g has no zeros, the apex is the only common point.
+                if (radius > 0.0 && Math.Abs(normal.z) <= radius)
                 {
-                    GeoPoint p3d1 = topCircle.PointAt(pi[0]);
-                    GeoPoint p3d2 = topCircle.PointAt(pi[1]);
-                    GeoPoint2D cuv1 = PositionOf(p3d1);
-                    GeoPoint2D cuv2 = PositionOf(p3d2);
-                    BoundingRect domain = new BoundingRect(umin, vmin, umax, vmax);
-                    SurfaceHelper.AdjustPeriodic(this, domain, ref cuv1);
-                    SurfaceHelper.AdjustPeriodic(this, domain, ref cuv2);
-                    GeoPoint2D puv1 = pl.PositionOf(p3d1);
-                    GeoPoint2D puv2 = pl.PositionOf(p3d2);
-                    GeoVector dir1 = GetNormal(cuv1) ^ pl.GetNormal(puv1);
-                    GeoVector dir2 = GetNormal(cuv2) ^ pl.GetNormal(puv2);
-                    GeoVector2D pdir1 = (pl.ToXYPlane * dir1).To2D();
-                    GeoVector2D pdir2 = (pl.ToXYPlane * dir2).To2D();
-                    GeoPoint2D midPoint = new GeoPoint2D(puv1, puv2);
-                    Geometry.IntersectLL(puv1, pdir1, puv2, pdir2, out GeoPoint2D tangentIntersectionPoint);
-                    GeoPoint tip3d = pl.FromXYPlane * tangentIntersectionPoint;
-                    GeoPoint mp3d = pl.FromXYPlane * midPoint;
-                    GeoPoint2D[] hypMidPoint = GetLineIntersection(mp3d, tip3d - mp3d);
-                    // there should be one hypMidPoint with v<vmax
-                    for (int i = 0; i < hypMidPoint.Length; i++)
+                    double delta = Math.Acos(Math.Max(-1.0, Math.Min(1.0, -normal.z / radius)));
+                    List<double> us = new List<double>(InUBounds(phase - delta));
+                    // if the two solutions describe the same line, the plane touches the cone and there is only one line
+                    double vfar = Math.Abs(vmin) > Math.Abs(vmax) ? vmin : vmax;
+                    if ((PointAt(new GeoPoint2D(phase - delta, vfar)) | PointAt(new GeoPoint2D(phase + delta, vfar))) > precision) us.AddRange(InUBounds(phase + delta));
+                    foreach (double u in us)
                     {
-                        bool ok;
-                        if (vmax < 0) ok = hypMidPoint[i].y > vmin && hypMidPoint[i].y < 0;
-                        else ok = hypMidPoint[i].y < vmax && hypMidPoint[i].y > 0;
-                        if (ok)
-                        {
-                            GeoPoint2D pHypMidPoint = pl.PositionOf(PointAt(hypMidPoint[i]));
-                            BSpline2D crvOnPlane = BSpline2D.MakeHyperbola(puv1, puv2, pHypMidPoint, tangentIntersectionPoint);
-                            BSpline crv3d = pl.Make3dCurve(crvOnPlane) as BSpline;
-                            ICurve2D onCone = new ProjectedCurve(crv3d, this, true, domain);
-#if DEBUG
-                            // The following yields exactely the same curve as "onCone"
-                            // We would need a 2d curve "SecantCurve2D" analoguous to SineCurve2D, which has the "f" as property (besides a ModOp2D to enable modifications)
-                            // This would probably be faster than the ProjectedCurve
-                            // Maybe we could make some general curve, which takes a formula (u,v)->(x,y) and the derivations, but how could you serialize that?
-                            // some direction and periodic adjustement cases would have to be discriminated
-                            double u1 = cuv1.x;
-                            double u2 = cuv2.x;
-                            SurfaceHelper.AdjustPeriodic(this, domain, ref hypMidPoint[i]);
-                            double um = hypMidPoint[i].x;
-                            double du = Math.PI / 2 - um;
-                            double y1 = 1.0 / Math.Sin(u1 + du);
-                            double y2 = 1.0 / Math.Sin(u2 + du);
-                            double ym = 1.0 / Math.Sin(um + du);
-                            double f = (hypMidPoint[i].y - cuv1.y) / (ym - y1);
-                            GeoPoint2D[] pnts = new GeoPoint2D[100];
-                            for (int j = 0; j < pnts.Length; j++)
-                            {
-                                double u = u2 + du + j / 99.0 * (u1 - u2);
-                                pnts[j] = new GeoPoint2D(u - du, f / Math.Sin(u));
-                            }
-                            Polyline2D pl2d = new Polyline2D(pnts);
-#endif
-                            DualSurfaceCurve dsc = new DualSurfaceCurve(crv3d, this, onCone, pl, crvOnPlane);
-                            return new IDualSurfaceCurve[] { dsc };
-                        }
+                        GeoPoint sp = PointAt(new GeoPoint2D(u, vmin));
+                        GeoPoint ep = PointAt(new GeoPoint2D(u, vmax));
+                        if (Precision.IsEqual(sp, ep)) continue;
+                        Line line = Line.TwoPoints(sp, ep);
+                        Line2D onCone = new Line2D(new GeoPoint2D(u, vmin), new GeoPoint2D(u, vmax));
+                        Line2D onPlane = new Line2D(pl.PositionOf(sp), pl.PositionOf(ep));
+                        result.Add(new DualSurfaceCurve(line, this, onCone, pl, onPlane));
                     }
                 }
-                GeoPoint loc;
-                GeoVector dir;
-                // Eduards Code für Hyperbeln eingeklammert
-                // Der Kegel soll kein Doppelkegel sein, also gibt es nur eine Hyperbel.
-                // vmin und vmax geben den Ausschlag
-                // pln ist die Ebene im Unitsystem
-                // finde die beiden Schnittpunkte der Ebene mit dem Krei bei vmin bzw vmax
-                Plane vminPln = new Plane(new GeoPoint(0, 0, vmin), GeoVector.XAxis, GeoVector.YAxis);
-                List<InterpolatedDualSurfaceCurve.SurfacePoint> sp = new List<InterpolatedDualSurfaceCurve.SurfacePoint>();
-                if (vminPln.Intersect(pln, out loc, out dir))
-                {
-                    GeoPoint2D[] ips = Geometry.IntersectLC(vminPln.Project(loc), vminPln.Project(dir), GeoPoint2D.Origin, Math.Abs(vmin));
-                    if (ips.Length == 2)
-                    {
-                        GeoPoint p3d = toCone * vminPln.ToGlobal(ips[0]);
-                        GeoPoint2D uv = PositionOf(p3d);
-                        SurfaceHelper.AdjustPeriodic(this, new BoundingRect(umin, vmin, umax, vmax), ref uv);
-                        sp.Add(new InterpolatedDualSurfaceCurve.SurfacePoint(p3d, uv, pl.PositionOf(p3d)));
-                        p3d = toCone * vminPln.ToGlobal(ips[1]);
-                        uv = PositionOf(p3d);
-                        SurfaceHelper.AdjustPeriodic(this, new BoundingRect(umin, vmin, umax, vmax), ref uv);
-                        sp.Add(new InterpolatedDualSurfaceCurve.SurfacePoint(p3d, uv, pl.PositionOf(p3d)));
-                    }
-                }
-                Plane vmaxPln = new Plane(new GeoPoint(0, 0, vmax), GeoVector.XAxis, GeoVector.YAxis);
-                if (vmaxPln.Intersect(pln, out loc, out dir))
-                {
-                    GeoPoint2D[] ips = Geometry.IntersectLC(vmaxPln.Project(loc), vmaxPln.Project(dir), GeoPoint2D.Origin, Math.Abs(vmax));
-                    if (ips.Length == 2)
-                    {
-                        GeoPoint p3d = toCone * vmaxPln.ToGlobal(ips[0]);
-                        GeoPoint2D uv = PositionOf(p3d);
-                        SurfaceHelper.AdjustPeriodic(this, new BoundingRect(umin, vmin, umax, vmax), ref uv);
-                        sp.Add(new InterpolatedDualSurfaceCurve.SurfacePoint(p3d, uv, pl.PositionOf(p3d)));
-                        p3d = toCone * vmaxPln.ToGlobal(ips[1]);
-                        uv = PositionOf(p3d);
-                        SurfaceHelper.AdjustPeriodic(this, new BoundingRect(umin, vmin, umax, vmax), ref uv);
-                        sp.Add(new InterpolatedDualSurfaceCurve.SurfacePoint(p3d, uv, pl.PositionOf(p3d)));
-                    }
-                }
-                if (sp.Count == 2)
-                {
-                    InterpolatedDualSurfaceCurve dsc = new InterpolatedDualSurfaceCurve(this, pl, sp.ToArray());
-                    return new IDualSurfaceCurve[] { dsc.ToDualSurfaceCurve() };
-                }
-                else if (sp.Count == 4)
-                {
-                    if ((sp[0].p3d | sp[2].p3d) < (sp[0].p3d | sp[3].p3d))
-                    {
-                        InterpolatedDualSurfaceCurve dsc1 = new InterpolatedDualSurfaceCurve(this, pl, new InterpolatedDualSurfaceCurve.SurfacePoint[] { sp[0], sp[2] });
-                        InterpolatedDualSurfaceCurve dsc2 = new InterpolatedDualSurfaceCurve(this, pl, new InterpolatedDualSurfaceCurve.SurfacePoint[] { sp[1], sp[3] });
-                        return new IDualSurfaceCurve[] { dsc1.ToDualSurfaceCurve(), dsc2.ToDualSurfaceCurve() };
-                    }
-                    else
-                    {
-                        InterpolatedDualSurfaceCurve dsc1 = new InterpolatedDualSurfaceCurve(this, pl, new InterpolatedDualSurfaceCurve.SurfacePoint[] { sp[0], sp[3] });
-                        InterpolatedDualSurfaceCurve dsc2 = new InterpolatedDualSurfaceCurve(this, pl, new InterpolatedDualSurfaceCurve.SurfacePoint[] { sp[1], sp[2] });
-                        return new IDualSurfaceCurve[] { dsc1.ToDualSurfaceCurve(), dsc2.ToDualSurfaceCurve() };
-                    }
-                }
-                else
-                {
-                    return new IDualSurfaceCurve[] { };
-                }
-
-                //Angle ha = new Angle(pln.Normal.x, pln.Normal.y);
-                //ModOp hm = ModOp.Rotate(GeoVector.ZAxis, -ha);
-                //ModOp hm1 = hm.GetInverse();
-                //Plane hp = pln;
-                //hp.Modify(hm);
-                //GeoVector hnormal = hm * pln.Normal;
-                //GeoVector2D dirline = new GeoVector2D(hnormal.z, -hnormal.x);
-                //GeoPoint onX;
-                //onX = hp.Intersect(GeoPoint.Origin, GeoVector.XAxis);
-                //GeoPoint2D hcnt1, hcm1;
-                //GeoPoint2D hcnt2 = new GeoPoint2D();
-                //GeoPoint2D hcm2 = new GeoPoint2D();
-                //bool zweiteilig = false;
-
-                //if (vmin * vmax >= 0)
-                //{ //Es giebt nur ein Seitetige Hyperbel
-                //    if (Math.Abs(vmax) > Math.Abs(vmin))
-                //    { //Die Positive Teil
-                //        Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, new GeoPoint2D(0,vmax), GeoVector2D.XAxis, out hcm1);
-                //        if (onX.x >0)
-                //            Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, GeoPoint2D.Origin, new GeoVector2D(1, 1), out hcnt1);
-                //        else
-                //            Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, GeoPoint2D.Origin, new GeoVector2D(-1, 1), out hcnt1);
-
-                //        if (Math.Abs(hcnt1.x) >= Math.Abs(vmax)) //Kein Hyperbel
-                //            return new IDualSurfaceCurve[0];
-                //    }
-                //    else
-                //    {//Die Negative Teil
-                //        Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, new GeoPoint2D(0, vmin), GeoVector2D.XAxis, out hcm1);
-                //        if (onX.x > 0)
-                //            Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, GeoPoint2D.Origin, new GeoVector2D(-1, 1), out hcnt1);
-                //        else
-                //            Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, GeoPoint2D.Origin, new GeoVector2D(1, 1), out hcnt1);
-
-                //        if (Math.Abs(hcnt1.x) >= Math.Abs(vmin)) //Kein Hyperbel
-                //            return new IDualSurfaceCurve[0];
-                //    }
-                //}
-                //else // sollte nicht vorkommen
-                //{ // Möglicherweise zweiseitige Heperbel
-                //    Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, new GeoPoint2D(0, vmax), GeoVector2D.XAxis, out hcm1);
-                //    Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, new GeoPoint2D(0, vmin), GeoVector2D.XAxis, out hcm2);
-                //    if (onX.x > 0)
-                //    {
-                //        Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, GeoPoint2D.Origin, new GeoVector2D(1, 1), out hcnt1);
-                //        Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, GeoPoint2D.Origin, new GeoVector2D(-1, 1), out hcnt2);
-                //    }
-                //    else
-                //    {
-                //        Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, GeoPoint2D.Origin, new GeoVector2D(-1, 1), out hcnt1);
-                //        Geometry.IntersectLL(new GeoPoint2D(onX.x, 0), dirline, GeoPoint2D.Origin, new GeoVector2D(1, 1), out hcnt2);
-                //    }
-                //    zweiteilig = true;
-                //    if (Math.Abs(hcm1.x) >= Math.Abs(vmax))
-                //    {//Positive Teil der Hyperbel giebt es nicht
-                //        zweiteilig = false;
-                //        if (Math.Abs(hcm2.x) >= Math.Abs(vmin))
-                //        {//Negative Teil der Hyperbel giebt es nicht
-                //            return new IDualSurfaceCurve[0];
-                //        }
-                //        else
-                //        {
-                //            hcnt1 = hcnt2;
-                //            hcm1 = hcm2;
-                //        }
-                //    }
-                //    else
-                //    {
-                //        if (Math.Abs(hcm2.x) >= Math.Abs(vmin))
-                //        {//Negative Teil der Hyperbel giebt es nicht
-                //            zweiteilig = false;
-                //        }
-                //    }
-                //}
-
-                ////Prüfen ob es zwei Geraden sind
-                //if (Math.Abs(hcm1.x) <= Precision.eps)
-                //{// Zwei Geraden
-                //    GeoPoint hgp1 = new GeoPoint(0, vmin, vmin);
-                //    GeoPoint hgp2 = new GeoPoint(0, vmax, vmax);
-                //    //Gerade im Weltsystem
-                //    Line hglw = Line.Construct();
-                //    hglw.StartPoint = toCone * (hm1 * hgp1);
-                //    hglw.EndPoint = toCone * (hm1 * hgp2);
-                //    //Gerade in der pl Ebene
-                //    Line2D hglpl = new Line2D(pl.PositionOf(hm1 * hgp1), pl.PositionOf(hm1 * hgp2));
-                //    //Gerade im (u,v) System
-                //    Angle hbeta = new Angle(pln.Normal.x, pln.Normal.y);
-                //    Line2D hgluv = new Line2D(new GeoPoint2D(hbeta.Radian + Math.PI / 2, vmin),
-                //        new GeoPoint2D(hbeta.Radian + Math.PI / 2, vmax));
-                //    DualSurfaceCurve hgdsc1 = new DualSurfaceCurve(hglw, this, hgluv, pl, hglpl);
-                //    //Gerade im Weltsystem
-                //    Line hglw2 = Line.Construct();
-                //    hgp1 = new GeoPoint(0, -vmin, vmin);
-                //    hgp2 = new GeoPoint(0, -vmax, vmax);
-                //    hglw2.StartPoint = toCone * (hm1 * hgp1);
-                //    hglw2.EndPoint = toCone * (hm1 * hgp2);
-                //    //Gerade in der pl Ebene
-                //    hglpl = new Line2D(pl.PositionOf(hm1 * hgp1), pl.PositionOf(hm1 * hgp2));
-                //    //Gerade im (u,v) System
-                //    hgluv = new Line2D(new GeoPoint2D(hbeta.Radian + 3 * Math.PI / 2, vmin),
-                //        new GeoPoint2D(hbeta.Radian + 3 * Math.PI / 2, vmax));
-
-                //    DualSurfaceCurve hgdsc2 = new DualSurfaceCurve(hglw2, this, hgluv, pl, hglpl);
-                //    return new IDualSurfaceCurve[] { hgdsc1, hgdsc2 };
-                //}
-
-                //int npnts = 5; //(2 * npnts +1) Punkten werden benutzt um die Hyperbel
-                ////als Bspline zu bezeichnet
-                //GeoPoint2D[] ht = new GeoPoint2D[npnts];
-                //ht[0] = hcm1;
-                //double na, nb, nd;
-                //nd = Geometry.Dist(hcm1, hcnt1);
-                //na = 0;
-                //nb = nd / 2;
-                //dirline = new GeoVector2D(hcnt1.x - hcm1.x, hcnt1.y - hcm1.y);
-                //dirline.Norm();
-                //for (int i = 1; i < ht.Length; i++)
-                //{
-                //    nb = (nd - na) / 2;
-                //    na = na + nb;
-                //    ht[i] = hcm1 + na * dirline;
-                //    //ht[i] = new GeoPoint2D(ht[i - 1], hcnt); //Die Abstände zwischen den Punkten    
-                ////werden immer kleiner
-                //}
-                //GeoPoint[] hw = new GeoPoint[npnts];
-                //for (int i = 0; i < ht.Length; i++)
-                //    hw[i] = toCone * (hm1 * new GeoPoint(ht[i].x, 0, ht[i].y));
-
-                //GeoPoint hc = toCone * (hm1 * new GeoPoint(hcnt1.x, 0, hcnt1.y));
-                //GeoVector hwdir = toCone * ((hm1 * new GeoVector(dirline.x, 0, dirline.y)) ^ pln.Normal);
-
-                //GeoPoint2D[][] hwi = new GeoPoint2D[npnts][];
-                //for (int i = 0; i < hw.Length; i++)
-                //{
-                //    hwi[i] = GetLineIntersection(hw[i], hwdir);
-                //}
-
-                //GeoPoint hcu = toUnit * hc;
-                //GeoPoint[] harrp = new GeoPoint[2 * npnts + 1];
-                //GeoPoint2D[] harrp2D = new GeoPoint2D[2 * npnts + 1];
-
-                //for (int i = 0; i < hwi.Length; i++)
-                //{
-                //    GeoPoint xx = toUnit * PointAt(hwi[i][0]);
-                //    if (xx.y > hcu.y)
-                //    {
-                //        harrp[i] = PointAt(hwi[i][0]);
-                //        harrp2D[i] = pl.PositionOf(harrp[i]);
-                //        harrp[2 * npnts - i] = PointAt(hwi[i][1]);
-                //        harrp2D[2 * npnts - i] = pl.PositionOf(harrp[2 * npnts - i]);
-                //    }
-                //    else
-                //    {
-                //        harrp[i] = PointAt(hwi[i][1]);
-                //        harrp2D[i] = pl.PositionOf(harrp[i]);
-                //        harrp[2 * npnts - i] = PointAt(hwi[i][0]);
-                //        harrp2D[2 * npnts - i] = pl.PositionOf(harrp[2 * npnts - i]);
-                //    }
-                //}
-                //harrp[npnts] = hc;
-                //harrp2D[npnts] = pl.PositionOf(hc);
-
-                ////Herstellung des Hyperbel 
-                //// im Weltsystem
-                //BSpline hbsp = Refine(harrp, 3, false, pl, precision);
-                //// im der Ebene
-                //BSpline2D hbsp2D = new BSpline2D(harrp2D, 3, false);
-                ////in der (u,v) System
-                //GeoPoint2D[] hpnts = new GeoPoint2D[hbsp.ThroughPointCount];
-                //for (int i = 0; i < hpnts.Length; i++)
-                //{
-                //    GeoPoint hbp = (hbsp as ICurve).PointAt(i * 1.0 / (hpnts.Length - 1));
-                //    GeoPoint2D hzp = this.PositionOf(hbp);
-                //    //Der Winkel zurückgeliefert bei PointAt() liegt zwischen -Pi und Pi
-                //    //aber im (u,v) System variert u zwischen null und 2Pi
-                //    hpnts[i].x = Math.PI + hzp.x;
-                //    hpnts[i].y = hzp.y;
-                //}
-                //BSpline2D.AdjustPeriodic(hpnts, 2 * Math.PI, 0);
-                //BSpline2D hc2d = new BSpline2D(hpnts, 3, false);
-                //DualSurfaceCurve hdsc = new DualSurfaceCurve(hbsp, this, hc2d, pl, hbsp2D);
-                //if (!zweiteilig)
-                //{
-                //    return new IDualSurfaceCurve[] { hdsc };
-                //}
-
-                //ht[0] = hcm2;
-                //nd = Geometry.Dist(hcm2, hcnt2);
-                //na = 0;
-                //nb = nd / 2;
-                //dirline = new GeoVector2D(hcnt2.x - hcm2.x, hcnt2.y - hcm2.y);
-                //dirline.Norm();
-                //for (int i = 1; i < ht.Length; i++)
-                //{
-                //    nb = (nd - na) / 2;
-                //    na = na + nb;
-                //    ht[i] = hcm2 + na * dirline;
-                //}
-
-                //for (int i = 0; i < ht.Length; i++)
-                //    hw[i] = toCone * (hm1 * new GeoPoint(ht[i].x, 0, ht[i].y));
-
-                //hc = toCone * (hm1 * new GeoPoint(hcnt2.x, 0, hcnt2.y));
-                //for (int i = 0; i < hw.Length; i++)
-                //    hwi[i] = GetLineIntersection(hw[i], hwdir);
-
-                //hcu = toUnit * hc;
-                //for (int i = 0; i < hwi.Length; i++)
-                //{
-                //    GeoPoint xx = toUnit * PointAt(hwi[i][0]);
-                //    if (xx.y > hcu.y)
-                //    {
-                //        harrp[i] = PointAt(hwi[i][0]);
-                //        harrp2D[i] = pl.PositionOf(harrp[i]);
-                //        harrp[2 * npnts - i] = PointAt(hwi[i][1]);
-                //        harrp2D[2 * npnts - i] = pl.PositionOf(harrp[2 * npnts - i]);
-                //    }
-                //    else
-                //    {
-                //        harrp[i] = PointAt(hwi[i][1]);
-                //        harrp2D[i] = pl.PositionOf(harrp[i]);
-                //        harrp[2 * npnts - i] = PointAt(hwi[i][0]);
-                //        harrp2D[2 * npnts - i] = pl.PositionOf(harrp[2 * npnts - i]);
-                //    }
-                //}
-                //harrp[npnts] = hc;
-                //harrp2D[npnts] = pl.PositionOf(hc);
-
-                ////Herstellung des Hyperbel 
-                //// im Weltsystem
-                //BSpline hbspo = Refine(harrp, 2, false, pl, precision);
-                //// im der Ebene
-                //BSpline2D hbsp2Do = new BSpline2D(harrp2D, 3, false);
-                ////in der (u,v) System
-                //hpnts = new GeoPoint2D[hbspo.ThroughPointCount];
-                //for (int i = 0; i < hpnts.Length; i++)
-                //{
-                //    GeoPoint hbp = (hbspo as ICurve).PointAt(i * 1.0 / (hpnts.Length - 1));
-                //    GeoPoint2D hzp = this.PositionOf(hbp);
-                //    hpnts[i].x = Math.PI + hzp.x;
-                //    hpnts[i].y = hzp.y;
-                //}
-                //BSpline2D.AdjustPeriodic(hpnts, 2 * Math.PI, 0);
-                //BSpline2D hc2do = new BSpline2D(hpnts, 3, false);
-                //DualSurfaceCurve hdsco = new DualSurfaceCurve(hbspo, this, hc2do, pl, hbsp2Do);
-                //return new IDualSurfaceCurve[] { hdsc, hdsco };
-                // return base.GetPlaneIntersection(pl, umin, umax, vmin, vmax);
+                return result.ToArray();
             }
-            #endregion
-            if (Math.Abs(a.Radian - Math.PI / 4) > Precision.epsa || Math.Abs(a.Radian - 3 * Math.PI / 4) > Precision.epsa)
-            #region Kreis, Ellipse oder zwei Linien
+
+            // Find the u values which separate the parts of the curve inside the bounds from those outside: these are the
+            // poles of z(u) (where g(u) == 0) and the parameters where z(u) == zmin or z(u) == zmax. Between two such values
+            // the curve is either completely inside or completely outside the bounds.
+            List<double> breaks = new List<double> { umin, umax };
+            void AddUWhereGIs(double value)
+            {   // add all u inside the u bounds with g(u) == value
+                if (radius == 0.0) return; // g is constant, there is nothing to solve
+                double cosDelta = (value - normal.z) / radius;
+                if (cosDelta < -1.0 || cosDelta > 1.0) return; // g never has this value
+                double delta = Math.Acos(cosDelta);
+                breaks.AddRange(InUBounds(phase - delta));
+                breaks.AddRange(InUBounds(phase + delta));
+            }
+            AddUWhereGIs(0.0); // the poles, where z(u) is infinite
+            if (zmin != 0.0) AddUWhereGIs(dist / zmin);
+            if (zmax != 0.0) AddUWhereGIs(dist / zmax);
+            breaks.Sort();
+            // A curve which lies on a v bound (e.g. a plane through the circular edge of a face, issue #606) must not get lost
+            // because of rounding errors, so the bounds are checked with the precision converted to the z of the unit system.
+            // z is the distance along the surface lines, scaled by the length of a surface line in the unit system.
+            double lineLength = Math.Min(Math.Min((toCone * new GeoVector(1, 0, 1)).Length, (toCone * new GeoVector(0, 1, 1)).Length),
+                Math.Min((toCone * new GeoVector(-1, 0, 1)).Length, (toCone * new GeoVector(0, -1, 1)).Length));
+            double zTolerance = lineLength > 0.0 ? precision / lineLength : 0.0;
+            List<(double from, double to)> inside = new List<(double, double)>();
+            for (int i = 0; i < breaks.Count - 1; i++)
             {
-                double d = pln.Location.z;
-                GeoVector majax, minax;
-                GeoPoint cnt = pln.Intersect(GeoPoint.Origin, GeoVector.ZAxis);
+                double ua = breaks[i], ub = breaks[i + 1];
+                if (ub - ua < 1e-10) continue; // an empty interval
+                double g = G((ua + ub) / 2.0);
+                if (g == 0.0) continue;
+                double z = dist / g;
+                if (z < zmin - zTolerance || z > zmax + zTolerance) continue; // this part of the curve is outside the bounds
+                if (inside.Count > 0 && inside[inside.Count - 1].to == ua) inside[inside.Count - 1] = (inside[inside.Count - 1].from, ub);
+                else inside.Add((ua, ub)); // the curve only touches the bounds here, no need to split it
+            }
+            if (inside.Count > 1 && umax - umin >= 2 * Math.PI - 1e-8 && inside[0].from == umin && inside[inside.Count - 1].to == umax)
+            {   // the u bounds cover a full period and the curve crosses the periodic seam: join the two parts
+                (double from, double to) first = inside[0], last = inside[inside.Count - 1];
+                inside.RemoveAt(inside.Count - 1);
+                inside.RemoveAt(0);
+                inside.Insert(0, (last.from, first.to + 2 * Math.PI));
+            }
 
-                if (Precision.IsEqual(cnt, GeoPoint.Origin))
-                #region Zwei Linien
-                {
-                    Angle ang = new Angle(pln.Normal.x, pln.Normal.y);
-                    ModOp mo = ModOp.Rotate(GeoVector.ZAxis, -ang);
-                    ModOp mo1 = mo.GetInverse();
-                    GeoVector n2g = mo * pln.Normal;
-                    GeoVector2D ldir2D = new GeoVector2D(n2g.z, -n2g.x);
-                    GeoPoint2D pm1, pm2;
-                    Geometry.IntersectLL(new GeoPoint2D(0, vmin), GeoVector2D.XAxis, GeoPoint2D.Origin, ldir2D, out pm1);
-                    Geometry.IntersectLL(new GeoPoint2D(0, vmax), GeoVector2D.XAxis, GeoPoint2D.Origin, ldir2D, out pm2);
-                    GeoPoint pm13D = toCone * (mo1 * new GeoPoint(pm1.x, 0, pm1.y));
-                    GeoPoint pm23D = toCone * (mo1 * new GeoPoint(pm2.x, 0, pm2.y));
-                    GeoVector wdir = toCone * (mo1 * (n2g ^ new GeoVector(ldir2D.x, 0, ldir2D.y)));
-                    GeoPoint2D[] p2D1 = new GeoPoint2D[2];
-                    GeoPoint2D[] p2D2 = new GeoPoint2D[2];
-                    p2D1 = GetLineIntersection(pm13D, wdir);
-                    p2D2 = GetLineIntersection(pm23D, wdir);
-                    GeoPoint start1, start2, ende1, ende2;
-                    int i = 0;
-                    if (Geometry.Dist(p2D1[0], p2D2[0]) < Geometry.Dist(p2D1[0], p2D2[1]))
-                    {
-                        i = 1;
-                    }
-                    start1 = PointAt(p2D1[0]);
-                    ende1 = PointAt(p2D2[1 - i]);
-                    start2 = PointAt(p2D1[1]);
-                    ende2 = PointAt(p2D2[i]);
-                    //Linien im Weltsystem
-                    Line lw1 = Line.Construct();
-                    lw1.StartPoint = start1;
-                    lw1.EndPoint = ende1;
-                    Line lw2 = Line.Construct();
-                    lw2.EndPoint = ende2;
-                    lw2.StartPoint = start2;
-                    //Linen auf der Ebene
-                    Line2D lpl1 = new Line2D(pl.PositionOf(start1), pl.PositionOf(ende1));
-                    Line2D lpl2 = new Line2D(pl.PositionOf(start2), pl.PositionOf(ende2));
-                    //Linien im (u,v) System
-                    Line2D luv1 = new Line2D(p2D1[0], p2D2[1 - i]);
-                    Line2D luv2 = new Line2D(p2D1[1], p2D2[i]);
-                    DualSurfaceCurve dsc1 = new DualSurfaceCurve(lw1, this, luv1, pl, lpl1);
-                    DualSurfaceCurve dsc2 = new DualSurfaceCurve(lw2, this, luv2, pl, lpl2);
-                    return new IDualSurfaceCurve[] { dsc1, dsc2 };
-                }
-                #endregion
-                if (Precision.SameDirection(pln.Normal, GeoVector.ZAxis, false))
-                #region Kreis
-                {
-                    // es kommt ein Kreis oder nichts
-                    // System.Diagnostics.Trace.WriteLine("es kommt ein Kreis oder nichts");
-                    majax = GeoVector.XAxis;
-                    minax = GeoVector.YAxis;
-                    majax = d * majax;
-                    minax = d * minax;
-                }
-                #endregion
+            // The intersection curve is an ellipse when g has no zeros. When it is extremely elongated (i.e. almost a parabola)
+            // an arc of it is better described by a rational BSpline, which is exact in all these cases.
+            bool isEllipse = radius < Math.Abs(normal.z);
+            bool useEllipse = radius < Math.Abs(normal.z) * (1.0 - 1e-6);
+            foreach ((double ua, double ub) in inside)
+            {
+                bool closed = isEllipse && ub - ua >= 2 * Math.PI - 1e-8;
+                if (!closed && (PointAtU(ua) | PointAtU(ub)) < precision && ub - ua < Math.PI) continue; // a negligible sliver
+                IDualSurfaceCurve dsc = (closed || useEllipse) ? EllipseIntersection(ua, ub, closed) : ConicIntersection(ua, ub);
+                if (dsc != null) result.Add(dsc);
+            }
+            return result.ToArray();
+
+            // Creates the intersection curve for the case of a circle or an ellipse, clipped to ua...ub.
+            IDualSurfaceCurve EllipseIntersection(double ua, double ub, bool closed)
+            {
+                // The vertices of the major axis are the extreme values of z(u), which are at u == phase and u == phase+pi.
+                GeoPoint p1 = UnitPoint(phase, dist / (normal.z + radius));
+                GeoPoint p2 = UnitPoint(phase + Math.PI, dist / (normal.z - radius));
+                GeoPoint center = new GeoPoint(p1, p2);
+                GeoVector majorAxis = p1 - center;
+                GeoVector minorAxis;
+                if (radius == 0.0) minorAxis = new GeoVector(0.0, center.z, 0.0); // a circle around the axis of the cone
                 else
-                #region Eclipse
-                {
-                    Angle alph = new Angle(pln.Normal.x, pln.Normal.y);
-                    ModOp m = ModOp.Rotate(GeoVector.ZAxis, -alph);
-                    GeoVector normal = m * pln.Normal;
-                    ModOp m1 = m.GetInverse();
-
-                    GeoPoint l = pln.Intersect(GeoPoint.Origin, GeoVector.ZAxis);
-                    GeoPoint2D l2d = new GeoPoint2D(l.x, l.z);
-                    GeoVector2D dirline = new GeoVector2D(normal.z, -normal.x);
-                    GeoPoint2D ip1;
-                    Geometry.IntersectLL(l2d, dirline, GeoPoint2D.Origin, new GeoVector2D(1, 1), out ip1);
-                    GeoPoint2D ip2;
-                    Geometry.IntersectLL(l2d, dirline, GeoPoint2D.Origin, new GeoVector2D(-1, 1), out ip2);
-                    // es kommt ein Ellipse oder nichts
-                    // System.Diagnostics.Trace.WriteLine("es kommt ein Ellipse oder nichts");
-
-                    GeoPoint p1 = m1 * new GeoPoint(ip1.x, 0, ip1.y);
-                    GeoPoint p2 = m1 * new GeoPoint(ip2.x, 0, ip2.y);
-                    cnt.x = (p1.x + p2.x) / 2;
-                    cnt.y = (p1.y + p2.y) / 2;
-                    cnt.z = (p1.z + p2.z) / 2;
-
-                    majax = new GeoVector(cnt, p1);
-                    GeoVector dirOrto = toCone * (majax ^ pln.Normal);
-                    GeoPoint mp = toCone * cnt;
-                    GeoPoint2D[] tp;
-                    tp = GetLineIntersection(mp, dirOrto);
-                    /////
-                    if (tp.Length < 2)
-                    {
-                        //Die Ebene trifft nicht den Kegel im Weltsystem
-                        // oder nur in einen Punkt
-                        return new IDualSurfaceCurve[0];
-                    }
-                    GeoPoint ep1 = PointAt(tp[0]);
-                    GeoPoint ep2 = PointAt(tp[1]);
-                    minax = new GeoVector(cnt, toUnit * ep1);
+                {   // the endpoints of the minor axis are the two points where z(u) equals the z of the center. There
+                    // z(u) == dist/(normal.z*normal.z-radius*radius)*normal.z holds, which yields cos(u-phase) == -radius/normal.z
+                    minorAxis = UnitPoint(phase + Math.Acos(-radius / normal.z), center.z) - center;
                 }
-                #endregion
-                GeoPoint center = toCone * cnt;
-                GeoVector majaxis = toCone * majax;
-                GeoVector minaxis = toCone * minax;
                 Ellipse elli = Ellipse.Construct();
-                elli.SweepParameter = Math.PI * 2.0; // das folgende setzt sweepparameter nicht, deshalb hier
-                elli.SetEllipseCenterAxis(center, majaxis, minaxis);
-                // split the ellipse and use only the part between umin and umax
-                GeoPoint pp0 = PointAt(new GeoPoint2D(umin, vmin));
-                GeoPoint pp1 = PointAt(new GeoPoint2D(umin, vmax));
-                GeoPoint e0 = pl.Plane.Intersect(pp0, pp1 - pp0);
-                pp0 = PointAt(new GeoPoint2D(umax, vmin));
-                pp1 = PointAt(new GeoPoint2D(umax, vmax));
-                GeoPoint e1 = pl.Plane.Intersect(pp0, pp1 - pp0);
-                double par0 = elli.PositionOf(e0);
-                double par1 = elli.PositionOf(e1);
-                // par0 and par1 are the two Parameters where the full Ellipse intersects with the u-bounds of this surface
-                Ellipse elli1 = elli.Clone() as Ellipse;
-                elli1.Trim(par0, par1);
-                GeoPoint2D po = this.PositionOf(elli1.PointAt(0.5));
-                BoundingRect ubounds = new BoundingRect(umin, vmin, umax, vmax);
-                SurfaceHelper.AdjustPeriodic(this, ubounds, ref po);
-                if (po.x < umin || po.x > umax)
-                {
-                    elli.Trim(par1, par0);
+                elli.SetEllipseCenterAxis(center, majorAxis, minorAxis); // in the unit system the axes are perpendicular
+                elli.Modify(toCone); // toCone may distort, Modify determines the principal axes of the resulting ellipse
+                double startParameter = elli.ParameterOf(PointAtU(ua));
+                double sweep = closed ? 2 * Math.PI : PositiveAngle(elli.ParameterOf(PointAtU(ub)) - startParameter);
+                // the ellipse must run in the direction of increasing u
+                GeoVector startDirection = elli.Plane.ToGlobal(new GeoVector2D(-elli.MajorRadius * Math.Sin(startParameter), elli.MinorRadius * Math.Cos(startParameter)));
+                if (startDirection * DirectionAtU(ua) < 0.0) sweep = closed ? -2 * Math.PI : sweep - 2 * Math.PI;
+                elli.StartParameter = startParameter;
+                elli.SweepParameter = sweep;
+                ICurve2D onCone;
+                if (radius == 0.0) onCone = new Line2D(new GeoPoint2D(ua, center.z - voffset), new GeoPoint2D(ub, center.z - voffset));
+                else if (closed)
+                {   // a closed curve cannot be described by a ProjectedCurve, so approximate the (analytically known)
+                    // curve in the parameter space. The precision is the same a ProjectedCurve uses internally.
+                    double uvPrecision = Math.Max(elli.Length * 1e-5, Precision.eps);
+                    onCone = BSpline2D.Approximate(t => new GeoPoint2D(ua + t * (ub - ua), dist / G(ua + t * (ub - ua)) - voffset), uvPrecision);
                 }
-                else
-                {
-                    elli = elli1;
-                }
-
-                //GeoPoint2D centerOnPl = pl.PositionOf(center);
-                //GeoPoint2D p1OnPl = pl.PositionOf(center + majaxis);
-                //GeoPoint2D p2OnPl = pl.PositionOf(center - minaxis);
-                //Ellipse2D elli2d = Geometry.Ellipse2P2T(p1OnPl, p2OnPl, p2OnPl - centerOnPl, p1OnPl - centerOnPl);
-                //ICurve2D c2dpl = elli2d.Trim(0.0, 1.0);
-                ICurve2D c2dpl = pl.GetProjectedCurve(elli, 0.0);
-                GeoPoint2D[] pnts = new GeoPoint2D[50];
-                for (int i = 0; i < pnts.Length; i++)
-                {
-                    GeoPoint b = elli.PointAt(i * 1.0 / (pnts.Length - 1));
-                    GeoPoint2D z = this.PositionOf(b);
-                    SurfaceHelper.AdjustPeriodic(this, ubounds, ref z);
-                    pnts[i] = z;
-                }
-                BSpline2D c2d = new BSpline2D(pnts, 2, false); // actually this is a Sin-curve, we would only need the amplitude and offset (phase)
-                DualSurfaceCurve dsc = new DualSurfaceCurve(elli, this, c2d, pl, c2dpl);
-                return new IDualSurfaceCurve[] { dsc };
-                //return base.GetPlaneIntersection(pl, umin, umax, vmin, vmax);
+                else onCone = new ProjectedCurve(elli.Clone() as ICurve, this, true, ArcDomain(ua, ub)); // a ProjectedCurve cannot describe a closed curve; its own copy, see ConicIntersection
+                return new DualSurfaceCurve(elli, this, onCone, pl, pl.GetProjectedCurve(elli, 0.0));
             }
-            #endregion
-            //Schwerig zu sagen
-            // System.Diagnostics.Trace.WriteLine("Schwerig zu sagen");
-            return base.GetPlaneIntersection(pl, umin, umax, vmin, vmax, precision);
+
+            // Creates the intersection curve for the case of a parabola or a hyperbola (or a very elongated ellipse),
+            // clipped to ua...ub. The curve is built in the 2d system of the plane as a rational quadratic BSpline, which
+            // describes a conic section exactly. Each of its segments spans less than 90 degrees of the tangent direction.
+            IDualSurfaceCurve ConicIntersection(double ua, double ub)
+            {
+                double turn = 0.0; // the total change of the tangent direction, sampled, because it may exceed 180 degrees
+                GeoVector2D lastDirection = OnPlane(DirectionAtU(ua));
+                for (int i = 1; i <= 8; i++)
+                {
+                    GeoVector2D dir = OnPlane(DirectionAtU(ua + i * (ub - ua) / 8.0));
+                    turn += Math.Abs(new SweepAngle(lastDirection, dir));
+                    lastDirection = dir;
+                }
+                int numSegments = Math.Max(1, (int)Math.Ceiling(turn / (Math.PI / 2.0)));
+                GeoPoint2D[] poles = new GeoPoint2D[2 * numSegments + 1];
+                double[] weights = new double[2 * numSegments + 1];
+                double[] knots = new double[numSegments + 1];
+                int[] multiplicities = new int[numSegments + 1];
+                poles[0] = pl.PositionOf(PointAtU(ua));
+                weights[0] = 1.0;
+                knots[0] = 0.0;
+                multiplicities[0] = 3;
+                for (int i = 0; i < numSegments; i++)
+                {
+                    double su = ua + i * (ub - ua) / numSegments;
+                    double eu = ua + (i + 1) * (ub - ua) / numSegments;
+                    GeoPoint2D startPoint = poles[2 * i];
+                    GeoPoint2D endPoint = pl.PositionOf(PointAtU(eu));
+                    // the middle pole of a conic segment is the intersection of the tangents at its endpoints
+                    if (!Geometry.IntersectLL(startPoint, OnPlane(DirectionAtU(su)), endPoint, OnPlane(DirectionAtU(eu)), out GeoPoint2D middlePole)) return ApproximatedIntersection(ua, ub);
+                    double weight = ConicWeight(startPoint, middlePole, endPoint, pl.PositionOf(PointAtU((su + eu) / 2.0)));
+                    if (!(weight > 0.0)) return ApproximatedIntersection(ua, ub);
+                    poles[2 * i + 1] = middlePole;
+                    weights[2 * i + 1] = weight;
+                    poles[2 * i + 2] = endPoint;
+                    weights[2 * i + 2] = 1.0;
+                    knots[i + 1] = (i + 1.0) / numSegments;
+                    multiplicities[i + 1] = 2;
+                }
+                multiplicities[numSegments] = 3;
+                BSpline2D onPlane = new BSpline2D(poles, weights, knots, multiplicities, 2, false, 0.0, 1.0);
+                ICurve curve3d = pl.Make3dCurve(onPlane);
+                // the ProjectedCurve does not clone its 3d curve, but the DualSurfaceCurve reverses and trims its own one
+                // in place (e.g. Edge.ComputeCurves): sharing it would reverse the curve on the cone twice
+                return new DualSurfaceCurve(curve3d, this, new ProjectedCurve(curve3d.Clone(), this, true, ArcDomain(ua, ub)), pl, onPlane);
+            }
+
+            // Fallback for ConicIntersection: an approximation of the intersection curve in the 2d system of the plane.
+            IDualSurfaceCurve ApproximatedIntersection(double ua, double ub)
+            {
+                BSpline2D onPlane = BSpline2D.Approximate(t => pl.PositionOf(PointAtU(ua + t * (ub - ua))), precision);
+                if (onPlane == null) return null;
+                ICurve curve3d = pl.Make3dCurve(onPlane);
+                // the ProjectedCurve does not clone its 3d curve, but the DualSurfaceCurve reverses and trims its own one
+                // in place (e.g. Edge.ComputeCurves): sharing it would reverse the curve on the cone twice
+                return new DualSurfaceCurve(curve3d, this, new ProjectedCurve(curve3d.Clone(), this, true, ArcDomain(ua, ub)), pl, onPlane);
+            }
         }
-        public override void Intersect(ICurve curve, BoundingRect uvExtent, out GeoPoint[] ips, out GeoPoint2D[] uvOnFaces, out double[] uOnCurve3Ds)
+        /// <summary>
+        /// Returns the angle in the range 0...2*pi
+        /// </summary>
+        private static double PositiveAngle(double a)
+        {
+            a = a % (2 * Math.PI);
+            if (a < 0.0) a += 2 * Math.PI;
+            return a;
+        }
+        /// <summary>
+        /// Returns the weight of the middle pole of the rational quadratic Bezier curve which is defined by the three poles
+        /// (with the weights 1, w, 1) and passes through <paramref name="onCurve"/>. Returns 0.0 if there is no such curve.
+        /// </summary>
+        private static double ConicWeight(GeoPoint2D pole0, GeoPoint2D pole1, GeoPoint2D pole2, GeoPoint2D onCurve)
+        {
+            // The barycentric coordinates of a point of the curve with respect to the triangle of the poles are proportional
+            // to ((1-t)^2, 2*w*t*(1-t), t^2). So with the barycentric coordinates (alpha, beta, gamma) of onCurve
+            // beta/(2*sqrt(alpha*gamma)) == w holds, independent of the (unknown) parameter t.
+            double Cross(GeoPoint2D a, GeoPoint2D b, GeoPoint2D c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            double total = Cross(pole0, pole1, pole2);
+            if (total == 0.0) return 0.0; // the poles are collinear
+            double alpha = Cross(onCurve, pole1, pole2) / total;
+            double beta = Cross(pole0, onCurve, pole2) / total;
+            double gamma = Cross(pole0, pole1, onCurve) / total;
+            if (alpha <= 0.0 || beta <= 0.0 || gamma <= 0.0) return 0.0; // onCurve is not inside the triangle of the poles
+            return beta / (2.0 * Math.Sqrt(alpha * gamma));
+        }
+        /// <inheritdoc/>
+        protected override void GetCurveIntersectionCandidates(ICurve curve, BoundingRect uvExtent, out GeoPoint[] ips, out GeoPoint2D[] uvOnFaces, out double[] uOnCurve3Ds)
         {
             if (curve is Line line)
             {
@@ -1359,17 +961,43 @@ namespace CADability.GeoObject
                     uvOnFaces[i] = ip2d[i];
                     uOnCurve3Ds[i] = curve.PositionOf(ips[i]);
                 }
+                return;
             }
-            else
-            {
-                base.Intersect(curve, uvExtent, out ips, out uvOnFaces, out uOnCurve3Ds);
+            else if (curve.GetPlanarState() == PlanarState.Planar)
+            {   // planar intersections of the cone are simple. If the other curve is also planar, we can do it in 2D
+                Plane pl = curve.GetPlane();
+                IDualSurfaceCurve[] dsc = GetPlaneIntersection(new PlaneSurface(pl), uvExtent.Left, uvExtent.Right, uvExtent.Bottom, uvExtent.Top, Precision.eps);
+
+                if (dsc != null && dsc.Length > 0) // normally an ellipse or parabola, but also two lines
+                {
+                    List<GeoPoint> lips = [];
+                    List<GeoPoint2D> luvOnFaces = [];
+                    List<double> luOnCurve3Ds = [];
+                    for (int j = 0; j < dsc.Length; j++)
+                    {
+                        ICurve2D c2dcone = dsc[j].Curve3D.GetProjectedCurve(pl);
+                        ICurve2D c2d = curve.GetProjectedCurve(pl);
+                        GeoPoint2DWithParameter[] ips2d = c2d.Intersect(c2dcone);
+                        if (ips2d != null)
+                        {
+                            for (int i = 0; i < ips2d.Length; i++)
+                            {
+                                lips.Add(pl.ToGlobal(ips2d[i].p));
+                                luvOnFaces.Add(this.PositionOf(lips.Last()));
+                                luOnCurve3Ds.Add(curve.PositionOf(lips.Last()));
+                            }
+                        }
+                    }
+                    ips = lips.ToArray();
+                    uvOnFaces = luvOnFaces.ToArray();
+                    uOnCurve3Ds = luOnCurve3Ds.ToArray();
+                    return;
+                }
             }
+            base.GetCurveIntersectionCandidates(curve, uvExtent, out ips, out uvOnFaces, out uOnCurve3Ds);
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.CopyData (ISurface)"/>
-        /// </summary>
-        /// <param name="CopyFrom"></param>
+        /// <inheritdoc/>
         public override void CopyData(ISurface CopyFrom)
         {
             ConicalSurface cc = CopyFrom as ConicalSurface;
@@ -1380,6 +1008,7 @@ namespace CADability.GeoObject
                 this.voffset = 0.0;
             }
         }
+        /// <inheritdoc/>
         public override bool Oriented
         {
             get
@@ -1387,79 +1016,114 @@ namespace CADability.GeoObject
                 return true;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Orientation (GeoPoint)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double Orientation(GeoPoint p)
         {
             GeoPoint q = toUnit * p;
             return q.x * q.x + q.y * q.y - q.z * q.z;
         }
         /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.HitTest (BoundingCube, out GeoPoint2D)"/>
+        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.HitTest (BoundingBox, out GeoPoint2D)"/>: true, when the (double)
+        /// cone passes through <paramref name="bc"/>. <paramref name="uv"/> is then the position of a point of the cone inside the box.
+        /// <para>
+        /// In the system of the unit cone the box is a parallelepiped K and the cone is x^2 + y^2 == z^2. K is connected, so the cone
+        /// passes through K exactly when K has a point inside (x^2 + y^2 &lt;= z^2) and a point outside. A point inside exists, when a
+        /// corner is inside, when an edge dips into the cone, or when the axis passes through the box: a part of the cone which is
+        /// only inside a face of K is an ellipse, which surrounds the point where the axis passes through this face. A point outside
+        /// exists, when a corner is outside, or when there are corners in both halves of the cone: the segment between them passes
+        /// z == 0. The hit point is on the segment between such two points. The former implementation took a point of the cone which
+        /// is not always inside the box, when the axis passes through it.
+        /// </para>
         /// </summary>
-        /// <param name="bc"></param>
-        /// <param name="uv"></param>
-        /// <returns></returns>
-        public override bool HitTest(BoundingCube bc, out GeoPoint2D uv)
+        public override bool HitTest(BoundingBox bc, out GeoPoint2D uv)
         {
-            // any vertex of the cube on the cone?
             uv = GeoPoint2D.Origin;
-            if (bc.Contains(this.Location))
-            {
-                // the center of the cube is inside the box. (0.0) is a valid point
-                return true;
-            }
-            GeoPoint[] cube = bc.Points;
-            bool[] pos = new bool[8];
+            UnitBox box = new UnitBox(toUnit, bc);
+            double tol = box.Tolerance;
+            const double sqrt2 = 1.4142135623730951;
+            // 0. a sphere around the box which doesn't reach the surface: (rho - |z|) / sqrt(2) is the signed distance from the cone
+            double rc = Math.Sqrt(box.Center.x * box.Center.x + box.Center.y * box.Center.y);
+            if (Math.Abs(rc - Math.Abs(box.Center.z)) / sqrt2 > box.Radius + tol) return false;
+            // 1. the corners: inside, outside, and the halves of the cone of the inside corners
+            int inside = -1, outside = -1, upper = -1, lower = -1;
             for (int i = 0; i < 8; ++i)
             {
-                GeoPoint p = cube[i];
-                GeoPoint q = toUnit * p;
-                if (Math.Abs(q.x * q.x + q.y * q.y - q.z * q.z) < Precision.eps)
+                GeoPoint p = box.Corner(i);
+                double sd = (Math.Sqrt(p.x * p.x + p.y * p.y) - Math.Abs(p.z)) / sqrt2;
+                if (sd <= tol)
                 {
-                    uv = PositionOf(p);
-                    return true;
+                    if (inside < 0) inside = i;
+                    if (p.z > 0) upper = i;
+                    else lower = i;
                 }
-                pos[i] = Orientation(p) < 0;
+                if (sd >= -tol && outside < 0) outside = i;
             }
-
-            // any line of the cube interfering the cone?
-            int[,] l = bc.LineNumbers;
-            for (int k = 0; k < 12; ++k)
+            // 2. a point inside
+            GeoPoint a = GeoPoint.Origin;
+            bool found = false;
+            if (inside >= 0)
             {
-                int i = l[k, 0];
-                int j = l[k, 1];
-                GeoPoint2D[] erg = GetLineIntersection(cube[i], cube[j] - cube[i]);
-                for (int m = 0; m < erg.Length; ++m)
+                a = box.Corner(inside);
+                found = true;
+            }
+            else
+            {   // an edge which dips into the cone: along the edge x^2 + y^2 - z^2 is A*t^2 + 2*B*t + C, with a minimum inside the edge
+                for (int i = 0; i < 8 && !found; ++i)
                 {
-                    GeoPoint gp = PointAt(erg[m]);
-                    if (bc.Contains(gp) || bc.IsOnBounds(gp, bc.Size * 1e-8))
+                    for (int bit = 1; bit < 8; bit <<= 1)
                     {
-                        uv = erg[m];
-                        return true;
+                        if ((i & bit) != 0) continue;
+                        GeoPoint p = box.Corner(i);
+                        GeoVector e = box.Edge(bit);
+                        double A = e.x * e.x + e.y * e.y - e.z * e.z;
+                        if (A <= 0.0) continue; // the minimum is at an end of the edge, the corners are outside
+                        double B = p.x * e.x + p.y * e.y - p.z * e.z;
+                        double t = -B / A;
+                        if (t <= 0.0 || t >= 1.0) continue;
+                        if (p.x * p.x + p.y * p.y - p.z * p.z - B * B / A <= 0.0)
+                        {
+                            a = p + t * e;
+                            found = true;
+                            break;
+                        }
                     }
                 }
-                //if (pos[i] != pos[j])
-                //    throw new ApplicationException("internal error: ConicalSurface.HitTest");
+                if (!found && UnitBox.LinePassesThrough(toCone * GeoPoint.Origin, toCone * GeoVector.ZAxis, bc, Precision.eps, out double s))
+                {
+                    a = new GeoPoint(0.0, 0.0, s); // the axis is inside the cone
+                    found = true;
+                }
             }
-
-            // cube´s vertices within the surface?
-            if (pos[0] && pos[1] && pos[2] && pos[3] && pos[4] && pos[5] && pos[6] && pos[7])
-                return false;   //convexity of the inner points in both single cones
-            //if the cube´s vertices within both cones, there would be a lineintersection 
-
-            // complete cone is outside of the cube?
-            if (!bc.Interferes(Location, Axis, 0, false))
-                return false;   //all vertices of the cube are out of the cone
-
-            // now every mantleline goes through the complete cube
-            double d = (toUnit * bc.GetCenter()).z;
-            uv = PositionOf(toCone * (new GeoPoint(d, 0, d)));
+            if (!found) return false; // the whole box outside of the cone
+            // 3. a point outside
+            GeoPoint b;
+            if (outside >= 0) b = box.Corner(outside);
+            else if (upper >= 0 && lower >= 0)
+            {   // all corners inside, in both halves: the segment between them passes z == 0, where x^2 + y^2 >= z^2
+                GeoPoint pu = box.Corner(upper), pl = box.Corner(lower);
+                b = pu + (pu.z / (pu.z - pl.z)) * (pl - pu);
+            }
+            else return false; // the whole box inside one half of the cone
+            // 4. a hit: the segment from a to b crosses the cone
+            GeoVector d = b - a;
+            double tHit = UnitBox.Crossing(d.x * d.x + d.y * d.y - d.z * d.z, a.x * d.x + a.y * d.y - a.z * d.z, a.x * a.x + a.y * a.y - a.z * a.z);
+            uv = PositionOf(toCone * (a + tHit * d));
             return true;
         }
+        public override bool MayIntersectSegment(GeoPoint a, GeoPoint b)
+        {
+            GeoPoint ua = toUnit * a; // to unit cone system
+            GeoPoint ub = toUnit * b;
+            bool ia = ua.x * ua.x + ua.y * ua.y - ua.z * ua.z < 0; // a is inside the cone
+            bool ib = ub.x * ub.x + ub.y * ub.y - ub.z * ub.z < 0; // b is inside the cone
+            if (ia != ib) return true; // one point is inside, the other outside
+            if (ia && ib) return false; // both points are inside
+            double d = Geometry.DistLL(ua, ub - ua, GeoPoint.Origin, GeoVector.ZAxis, out double par1, out double par2);
+            // both points are outside, check the distance of the line to the cone axis, it must be less than
+            // z coordinate at the closest point in order to intersect the (unit) cone
+            return par1 >= 0 && par1 <= 1 && d < Math.Abs(par2); // the segment intersects the cone
+        }
+
         /// <summary>
         /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetExtrema ()"/>
         /// </summary>
@@ -1468,10 +1132,7 @@ namespace CADability.GeoObject
         {
             return new GeoPoint2D[0];
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetPolynomialParameters ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double[] GetPolynomialParameters()
         {
             double[,] m = toCone.Matrix;
@@ -1489,37 +1150,22 @@ namespace CADability.GeoObject
             res[9] -= m[2, 3] * m[2, 3];
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.ReverseOrientation ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ModOp2D ReverseOrientation()
         {
-            boxedSurfaceEx = null;
+            parallelepipedHull = null;
             toCone = toCone * new ModOp(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0); // umkehrung von x
             toUnit = toCone.GetInverse();
             return new ModOp2D(-1, 0, 2.0 * Math.PI, 0, 1, 0);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.FixedU (double, double, double)"/>
-        /// </summary>
-        /// <param name="u"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve FixedU(double u, double vmin, double vmax)
         {
             Line l = Line.Construct();
             l.SetTwoPoints(PointAt(new GeoPoint2D(u, vmin)), PointAt(new GeoPoint2D(u, vmax)));
             return l;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.FixedV (double, double, double)"/>
-        /// </summary>
-        /// <param name="v"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve FixedV(double v, double umin, double umax)
         {
             Ellipse e = Ellipse.Construct();
@@ -1529,41 +1175,22 @@ namespace CADability.GeoObject
             e.Modify(toCone);
             return e;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.SameGeometry (BoundingRect, ISurface, BoundingRect, double, out ModOp2D)"/>
-        /// </summary>
-        /// <param name="thisBounds"></param>
-        /// <param name="other"></param>
-        /// <param name="otherBounds"></param>
-        /// <param name="precision"></param>
-        /// <param name="firstToSecond"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool SameGeometry(BoundingRect thisBounds, ISurface other, BoundingRect otherBounds, double precision, out ModOp2D firstToSecond)
         {
-            if (other is ConicalSurface)
+            if (other is ConicalSurface cother)
             {
-                ConicalSurface cother = other as ConicalSurface;
-                // ist die folgende Bedingung nicht zu streng?
                 if (Precision.SameDirection(ZAxis, cother.ZAxis, false) &&
-                    (Geometry.DistPL(cother.Location, Location, ZAxis.Normalized) < precision) &&
+                    (Location | cother.Location) < precision &&
                     Precision.IsEqual(OpeningAngle, cother.OpeningAngle))
-                {   // es kann sich hier nur um eine Verschiebung von u handeln, in v kann nicht verschoben werden
-                    GeoPoint2D pu = cother.PositionOf(PointAt(new GeoPoint2D(0.0, 1.0)));
-                    // pu.y muss 1.0 sein, oder?
-                    if (Math.Abs(pu.y - 1.0) < 1e-7)
-                    {
-                        firstToSecond = ModOp2D.Translate(pu.x, 0.0);
-                        return true;
-                    }
-                    else
-                    {
-                        firstToSecond = ModOp2D.Null;
-                        return false;
-                    }
+                {   // common apex, common axis and same opening angle: the double cones are identical, the transformation is
+                    // u' = +-u + b and v' = d*v + e (d differs from 1 when the axes have different lengths)
+                    return ParameterMappingTo(cother, thisBounds, precision, out firstToSecond);
                 }
                 else
                 {   // if it failed, check the four cornerpoints on the other surface
                     // (if they are different, the first check will fail in most cases
+                    // the following did not reflct inversion of the cone
                     firstToSecond = ModOp2D.Null;
                     GeoPoint pt = PointAt(thisBounds.GetLowerLeft());
                     GeoPoint po = cother.PointAt(cother.PositionOf(pt));
@@ -1592,13 +1219,65 @@ namespace CADability.GeoObject
                     if ((pt | po) > precision) return false;
 
                     // all points fit on the other surface within precision
-                    GeoPoint2D pu = cother.PositionOf(PointAt(new GeoPoint2D(0.0, 1.0)));
-                    firstToSecond = ModOp2D.Translate(pu.x, 0.0);
-                    return true;
+                    return ParameterMappingTo(cother, thisBounds, precision, out firstToSecond);
                 }
             }
             return base.SameGeometry(thisBounds, other, otherBounds, precision, out firstToSecond);
         }
+        /// <summary>
+        /// Computes the linear mapping u' = a*u + b, v' = d*v + e from the parameter space of this cone to the parameter
+        /// space of <paramref name="cother"/> and verifies it with 3d points: the mapped points must coincide with the
+        /// original points. Checking the v-parameter of the projection alone is not enough: when the generators of this
+        /// cone are normals of the other cone (two cones with a common axis whose surfaces are perpendicular), every point
+        /// of this cone is projected onto the same circle of the other cone.
+        /// </summary>
+        private bool ParameterMappingTo(ConicalSurface cother, BoundingRect thisBounds, double precision, out ModOp2D firstToSecond)
+        {
+            firstToSecond = ModOp2D.Null;
+            // two different, non zero v values on the same nappe, preferably inside the bounds
+            double v1 = 1.0;
+            double u0 = 0.0;
+            if (!thisBounds.IsEmpty() && !thisBounds.IsInfinite)
+            {
+                double vb = Math.Abs(thisBounds.Top) > Math.Abs(thisBounds.Bottom) ? thisBounds.Top : thisBounds.Bottom;
+                if (Math.Abs(vb) > Precision.eps) v1 = vb;
+                u0 = thisBounds.Left;
+            }
+            double v2 = v1 / 2.0;
+            GeoPoint2D p0 = cother.PositionOf(PointAt(new GeoPoint2D(u0, v1)));
+            GeoPoint2D p1 = cother.PositionOf(PointAt(new GeoPoint2D(u0 + Math.PI / 2, v1)));
+            GeoPoint2D p2 = cother.PositionOf(PointAt(new GeoPoint2D(u0, v2)));
+            double du = p1.x - p0.x;
+            while (du > Math.PI) du -= 2 * Math.PI;
+            while (du < -Math.PI) du += 2 * Math.PI;
+            double a = du / (Math.PI / 2);
+            if (Math.Abs(Math.Abs(a) - 1) > 1e-7) return false;
+            double b = p0.x - a * u0;
+            double d = (p0.y - p2.y) / (v1 - v2);
+            double e = p0.y - d * v1;
+            if (Math.Abs(d) < 1e-12) return false;
+            ModOp2D m = new ModOp2D(a, 0.0, b, 0.0, d, e);
+            // verify with 3d points
+            List<GeoPoint2D> toCheck = new List<GeoPoint2D>
+            {
+                new GeoPoint2D(u0, v1), new GeoPoint2D(u0 + Math.PI / 2, v1), new GeoPoint2D(u0 + Math.PI, v2), new GeoPoint2D(u0 + 3 * Math.PI / 2, -v1)
+            };
+            if (!thisBounds.IsEmpty() && !thisBounds.IsInfinite)
+            {
+                toCheck.Add(thisBounds.GetLowerLeft());
+                toCheck.Add(thisBounds.GetLowerRight());
+                toCheck.Add(thisBounds.GetUpperLeft());
+                toCheck.Add(thisBounds.GetUpperRight());
+                toCheck.Add(thisBounds.GetCenter());
+            }
+            foreach (GeoPoint2D uv in toCheck)
+            {
+                if ((PointAt(uv) | cother.PointAt(m * uv)) > precision) return false;
+            }
+            firstToSecond = m;
+            return true;
+        }
+        /// <inheritdoc/>
         public override RuledSurfaceMode IsRuled
         {
             get
@@ -1606,50 +1285,50 @@ namespace CADability.GeoObject
                 return RuledSurfaceMode.ruledInV;
             }
         }
+        /// <inheritdoc/>
         public override double MaxDist(GeoPoint2D sp, GeoPoint2D ep, out GeoPoint2D mp)
         {
             mp = new GeoPoint2D(sp, ep);
-            // ACHTUNG: zyklisch wird hier nicht berücksichtigt, wird aber vom aufrufenden Kontext (Triangulierung) berücksichtigt
-            // ansonsten wäre ja auch nicht klar, welche 2d-Linie gemeint ist
             return Geometry.DistPL(PointAt(mp), PointAt(sp), PointAt(ep));
         }
 
+        /// <summary>
+        /// Which of the two nappes of the cone this surface is used on. The parameter v is the signed distance
+        /// from the apex along a surface line, and it never changes its sign within a face: the used area lies
+        /// either completely on one side of the apex or completely on the other. Both nappes are oriented
+        /// outward, so the same offset has to move the apex in opposite directions on them.
+        /// <see cref="ISurfaceImpl.Domain"/> is the only place that carries this information; when it is empty
+        /// - a surface that is not bound to a face - the positive nappe is assumed.
+        /// </summary>
+        private bool OnPositiveNappe => domain.IsEmpty() || domain.IsInfinite || domain.GetCenter().y + voffset >= 0.0;
+        /// <inheritdoc/>
         public override ISurface GetOffsetSurface(double offset)
         {
             return GetOffsetSurface(offset, out ModOp2D dumy);
         }
+        /// <inheritdoc/>
         public override ISurface GetOffsetSurface(double offset, out ModOp2D mod)
         {
-            // nur zum Überprüfen:
-            //GeoPoint2D uv00 = GeoPoint2D.Origin; 
-            //GeoPoint2D uv01 = new GeoPoint2D(Math.PI, 0);
-            //GeoPoint2D uv10 = new GeoPoint2D(0, 1);
-            //GeoPoint2D uv11 = new GeoPoint2D(Math.PI, 1);
-            //GeoPoint p00 = PointAt(uv00) + offset * GetNormal(uv00).Normalized;
-            //GeoPoint p01 = PointAt(uv01) + offset * GetNormal(uv01).Normalized;
-            //GeoPoint p10 = PointAt(uv10) + offset * GetNormal(uv10).Normalized;
-            //GeoPoint p11 = PointAt(uv11) + offset * GetNormal(uv11).Normalized;
-            //double par1, par2;
-            //double dd = Geometry.DistLL(p00, p10 - p00, p01, p11 - p01, out par1, out par2);
-            //GeoPoint apex = p00 + par1 * (p10 - p00);
+            // The offset surface of a cone is the same cone with its apex moved along the axis: moving the
+            // surface outward by "offset" perpendicular to itself grows the radius at a fixed axial position by
+            // offset/cos(semiAngle), which is exactly what shifting the apex by offset/sin(semiAngle) does. On
+            // the negative nappe "outward" points the other way round the axis, hence the sign.
             double oa2 = OpeningAngle / 2.0;
-            // sin(oa2) = offset/l
-            double l = offset / Math.Sin(oa2);
+            double signedOffset = OnPositiveNappe ? offset : -offset;
+            // a left-handed system turns the normal around (like in CylindricalSurface.GetOffsetSurface): the
+            // surface then points towards the axis, and "outward" means moving the apex the other way
+            if (toUnit.Determinant < 0) signedOffset = -signedOffset;
+            // sin(oa2) = signedOffset/l
+            double l = signedOffset / Math.Sin(oa2);
             GeoPoint apex = Location - l * ZAxis.Normalized;
             ConicalSurface res = new ConicalSurface(apex, XAxis.Normalized, YAxis.Normalized, ZAxis.Normalized, oa2, 0);
-            GeoPoint p0 = PointAt(GeoPoint2D.Origin) + offset * GetNormal(GeoPoint2D.Origin).Normalized;
-            GeoPoint2D uv0 = res.PositionOf(p0);
-            GeoPoint p1 = PointAt(new GeoPoint2D(0, 1)) + offset * GetNormal(new GeoPoint2D(0, 1)).Normalized;
-            GeoPoint2D uv1 = res.PositionOf(p1);
-            mod = ModOp2D.Translate(0, uv0.y) * ModOp2D.Scale(1.0, (uv1.y - uv0.y));
-#if DEBUG
-            SimpleShape ss = new SimpleShape(Border.MakeRectangle(0, Math.PI, 0, 100));
-            Face dbg1 = Face.MakeFace(this, ss);
-            Face dbg2 = Face.MakeFace(res, ss.GetModified(mod));
-            GeoObjectList dbgl = new GeoObject.GeoObjectList(dbg1, dbg2);
-#endif
+            // The offset surface uses the same u and a shifted v: a point at the distance (v+voffset) from the
+            // apex ends up at the distance (v+voffset) + signedOffset/tan(semiAngle) from the new apex, and the
+            // result has no voffset of its own, so that shift is part of the mapping as well.
+            mod = ModOp2D.Translate(0.0, voffset + signedOffset / Math.Tan(oa2));
             return res;
         }
+        /// <inheritdoc/>
         public override ICurve[] Intersect(BoundingRect thisBounds, ISurface other, BoundingRect otherBounds)
         {   // should better use Surfaces.Intersect
             if (other is PlaneSurface ps)
@@ -1677,6 +1356,7 @@ namespace CADability.GeoObject
             }
             return base.Intersect(thisBounds, other, otherBounds);
         }
+        /// <inheritdoc/>
         public override ISurface GetNonPeriodicSurface(ICurve[] orientedCurves)
         {
             ConicalSurfaceNP res = new ConicalSurfaceNP(Location, XAxis, YAxis, ZAxis);
@@ -1691,17 +1371,52 @@ namespace CADability.GeoObject
             if (normalOriginal * normalNp < 0) res.ReverseOrientation(); // make the same orientation as this conical surface
             return res;
         }
+        /// <inheritdoc/>
         public override IDualSurfaceCurve[] GetDualSurfaceCurves(BoundingRect thisBounds, ISurface other, BoundingRect otherBounds, List<GeoPoint> seeds, List<Tuple<double, double, double, double>> extremePositions)
         {
+            // Two surfaces which are rotationally symmetric about the same axis intersect in circles, and those
+            // are found in one meridian section. This covers cylinder, cone, torus, surfaces of revolution and a
+            // sphere centered on the axis in one place; it returns null when there is no common axis.
+            if (other is SphericalSurface commonAxisSphere && commonAxisSphere.IsRealSphere && Surfaces.GetCommonAxis(this, other, out Axis _))
+            {   // a sphere whose center is on the axis: the sphere splits the circles at its seam, its bounds and the seeds
+                // (SphericalSurface.CircleIntersection). The full circles of IntersectOnCommonAxis were split later at the
+                // seeds only, and a part crossing the seam got the 2d curve of the other part (master).
+                IDualSurfaceCurve[] fromSphere = other.GetDualSurfaceCurves(otherBounds, this, thisBounds, seeds, null);
+                for (int i = 0; i < fromSphere.Length; i++) fromSphere[i].SwapSurfaces();
+                return fromSphere;
+            }
+            IDualSurfaceCurve[] onCommonAxis = Surfaces.IntersectOnCommonAxis(this, thisBounds, other, otherBounds);
+            if (onCommonAxis != null) return onCommonAxis;
             if (other is PlaneSurface)
             {
-                return GetPlaneIntersection(other as PlaneSurface, thisBounds.Left, thisBounds.Right, thisBounds.Bottom, thisBounds.Top, Precision.eps);
-
+                IDualSurfaceCurve[] res = GetPlaneIntersection(other as PlaneSurface, thisBounds.Left, thisBounds.Right, thisBounds.Bottom, thisBounds.Top, Precision.eps);
+                return res;
+            }
+            if (other is ISurfaceOfRevolution sr)
+            {
+                if (Precision.SameAxis(sr.Axis, (this as ISurfaceOfRevolution).Axis))
+                {   // two surfaces of revolution with the same axis
+                    List<IDualSurfaceCurve> res = new List<IDualSurfaceCurve>();
+                    BoundingRect fullBounds = new BoundingRect(0.0, thisBounds.Bottom, 2.0 * Math.PI, thisBounds.Top);
+                    // we must use the full bounds, because the curve of the other surface might be outside of the bounds of this surface, but still intersect it
+                    Intersect(sr.Curve, fullBounds, out GeoPoint[] ips, out GeoPoint2D[] uvOnFace, out double[] uOnCurve3D);
+                    for (int i = 0; i < uvOnFace.Length; i++)
+                    {
+                        ICurve cv = FixedV(uvOnFace[i].y, thisBounds.Left, thisBounds.Right);
+                        ICurve2D cv2dOnThis = new Line2D(new GeoPoint2D(thisBounds.Left, uvOnFace[i].y), new GeoPoint2D(thisBounds.Right, uvOnFace[i].y));
+                        ICurve2D cv2dOnOther = other.GetProjectedCurve(cv, Precision.eps);
+                        DualSurfaceCurve dsc = new DualSurfaceCurve(cv, this, cv2dOnThis, other, cv2dOnOther);
+                        res.Add(dsc);
+                    }
+                    return res.ToArray();
+                }
             }
             return base.GetDualSurfaceCurves(thisBounds, other, otherBounds, seeds, extremePositions);
         }
+        /// <inheritdoc/>
         public override ICurve2D GetProjectedCurve(ICurve curve, double precision)
         {
+            ICurve2D res = null;
             if (curve is Ellipse elli)
             {   // we need the projected curve where the curve itself might have some distance to the cone. The projection must be perpendicular
                 if (Geometry.DistPL(elli.Center, Location, Axis) < Precision.eps)
@@ -1752,21 +1467,38 @@ namespace CADability.GeoObject
                                 ep = mp;
                             }
                         }
-                        return new Line2D(sp, ep);
+                        res = new Line2D(sp, ep);
+                        if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, res); // must be adjusted to domain
+                        return res;
                     }
                 }
             }
             ICurve crvunit = curve.CloneModified(toUnit);
-            if (crvunit is Line)
+            if (crvunit is Line l)
             {
-                Line l = crvunit as Line;
                 if (Geometry.DistPL(GeoPoint.Origin, l.StartPoint, l.EndPoint) < Precision.eps)
                 {   // not yet tested
                     GeoPoint mp = l.PointAt(0.5);
                     double u = Math.Atan2(mp.y, mp.x);
                     if (l.StartPoint.z + l.EndPoint.z < 0) u += Math.PI; // start- or endpoint could be 0, crossing z=0 is not allowed
                     if (u < 0.0) u += 2.0 * Math.PI;
-                    return new Line2D(new GeoPoint2D(u, l.StartPoint.z - voffset), new GeoPoint2D(u, l.EndPoint.z - voffset));
+                    res = new Line2D(new GeoPoint2D(u, l.StartPoint.z - voffset), new GeoPoint2D(u, l.EndPoint.z - voffset));
+                    if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, res); // must be adjusted to domain
+                    return res;
+                }
+                else
+                {
+                    GeoVector v2 = l.StartPoint - GeoPoint.Origin;
+                    GeoVector v3 = l.EndPoint - GeoPoint.Origin;
+                    if (Math.Abs((v3 ^ v2).z) < Precision.eps)
+                    {   // line and axis are in a common plane
+                        GeoPoint2D p1 = PositionOf(curve.StartPoint);
+                        GeoPoint2D p2 = PositionOf(curve.EndPoint);
+                        SurfaceHelper.AdjustPeriodicStartPoint(this, p1, ref p2);
+                        res = new Line2D(p1, p2);
+                        if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, res); // must be adjusted to domain
+                        return res;
+                    }
                 }
             }
             else if (crvunit is Ellipse)
@@ -1807,7 +1539,9 @@ namespace CADability.GeoObject
                         {
                             ep.x += 2 * Math.PI; // noch nicht getestet
                         }
-                        return new Line2D(sp, ep);
+                        res = new Line2D(sp, ep);
+                        if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, res); // must be adjusted to domain
+                        return res;
 
                         //Unreachable code
                         /*
@@ -1824,7 +1558,9 @@ namespace CADability.GeoObject
                     }
                     // Grenzfälle: ustart oder uend liegen auf 0.0 oder 2*pi
                     // dann weiß man nicht ob der Punkt zyklisch richtig ist
-                    return new Line2D(new GeoPoint2D(ustart, e.Center.z), new GeoPoint2D(uend, e.Center.z));
+                    res = new Line2D(new GeoPoint2D(ustart, e.Center.z), new GeoPoint2D(uend, e.Center.z));
+                    if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, res); // must be adjusted to domain
+                    return res;
                 }
                 else
                 {
@@ -1866,7 +1602,6 @@ namespace CADability.GeoObject
                         double u1 = -Math.Acos(ac / Math.Sqrt(s));
                         double u3 = -Math.Acos(-ac / Math.Sqrt(s));
                         double minDist = double.MaxValue;
-                        SineCurve2D res = null;
                         foreach (double u in new double[] { u1, -u1, u3, -u3 })
                         {   // find the correct solution of the 4 possible solutions
                             double fy = (pee.y - pse.y) / (Math.Sin(u + b) - Math.Sin(u));
@@ -1881,13 +1616,18 @@ namespace CADability.GeoObject
                                 res = s2cx;
                             }
                         }
-                        if (minDist < Precision.eps) return res;
+                        if (minDist < Precision.eps && res != null)
+                        {
+                            if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, res); // must be adjusted to domain
+                            return res;
+                        }
                     }
 
                 }
             }
             return base.GetProjectedCurve(curve, precision);
         }
+        /// <inheritdoc/>
         public override int GetExtremePositions(BoundingRect thisBounds, ISurface other, BoundingRect otherBounds, out List<Tuple<double, double, double, double>> extremePositions)
         {
             switch (other)
@@ -1939,6 +1679,7 @@ namespace CADability.GeoObject
                                     a2 = Math.Cos(-Math.PI / 2.0 + cs.OpeningAngle / 2.0);
                                     break;
                             }
+                            // TODO: the following might throw an ArgumentException, better check!
                             GaussNewtonMinimizer.LineConnection(p1, nzaxis1, p2, nzaxis2, a1, a2, out s1, out s2);
                             Line intsLine = Line.TwoPoints(p1 + s1 * nzaxis1, p2 + s2 * nzaxis2);
                             GeoPoint2D[] ips = this.GetLineIntersection(intsLine.StartPoint, intsLine.StartDirection); // two points, one is perpendicular
@@ -1964,12 +1705,26 @@ namespace CADability.GeoObject
                     }
                 case SphericalSurface ss:
                     {
-                        GeoPoint2D[] fp = PerpendicularFoot(ss.Location);
                         extremePositions = new List<Tuple<double, double, double, double>>();
-                        for (int i = 0; i < fp.Length; i++)
+                        double lp = Geometry.LinePar(this.Location, this.Axis, ss.Location);
+                        GeoPoint onAxis = Location + lp * Axis;
+                        GeoVector dir = ss.Location - onAxis;
+                        if (Precision.IsNullVector(dir)) return 0; // sphere and cone have the same axis, as in CylindricalSurface
+                        GeoPoint2D[] ips = this.GetLineIntersection(onAxis, dir); // two points, one is perpendicular
+                        if (ips.Length == 2)
                         {
-                            SurfaceHelper.AdjustPeriodic(this, thisBounds, ref fp[i]);
-                            if (otherBounds.Contains(fp[i])) extremePositions.Add(new Tuple<double, double, double, double>(fp[i].x, fp[i].y, double.NaN, double.NaN));
+                            SurfaceHelper.AdjustPeriodic(this, thisBounds, ref ips[0]);
+                            if (thisBounds.Contains(ips[0])) extremePositions.Add(new Tuple<double, double, double, double>(ips[0].x, ips[0].y, double.NaN, double.NaN));
+                            SurfaceHelper.AdjustPeriodic(this, thisBounds, ref ips[1]);
+                            if (thisBounds.Contains(ips[1])) extremePositions.Add(new Tuple<double, double, double, double>(ips[1].x, ips[1].y, double.NaN, double.NaN));
+                        }
+                        ips = ss.GetLineIntersection(onAxis, dir);
+                        if (ips.Length == 2)
+                        {
+                            SurfaceHelper.AdjustPeriodic(other, otherBounds, ref ips[0]);
+                            if (otherBounds.Contains(ips[0])) extremePositions.Add(new Tuple<double, double, double, double>(double.NaN, double.NaN, ips[0].x, ips[0].y));
+                            SurfaceHelper.AdjustPeriodic(other, otherBounds, ref ips[1]);
+                            if (otherBounds.Contains(ips[1])) extremePositions.Add(new Tuple<double, double, double, double>(double.NaN, double.NaN, ips[1].x, ips[1].y));
                         }
                         return extremePositions.Count;
                     }
@@ -1978,15 +1733,21 @@ namespace CADability.GeoObject
         }
         #endregion
         #region ISerializable Members
+        /// <summary>
+        /// Constructor for the legacy binary deserialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// </summary>
+        /// <param name="info">The serialized data</param>
+        /// <param name="context">The source of the deserialization</param>
         protected ConicalSurface(SerializationInfo info, StreamingContext context)
         {
             toCone = (ModOp)info.GetValue("ToCone", typeof(ModOp));
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         void ISerializable.GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("ToCone", toCone, typeof(ModOp));
@@ -2000,6 +1761,34 @@ namespace CADability.GeoObject
             voffset = 0.0;
         }
         #endregion
+        #region IJsonSerialize
+        /// <summary>
+        /// Empty constructor for the JSON deserialization (<see cref="IJsonSerialize"/>); the data is set by <see cref="SetObjectData(IJsonReadData)"/>.
+        /// </summary>
+        protected ConicalSurface() // for IJsonSerialize
+        {
+            voffset = 0.0;
+        }
+        /// <summary>
+        /// Writes the data of this surface for the JSON serialization (<see cref="IJsonSerialize"/>).
+        /// </summary>
+        /// <param name="data">Receives the data</param>
+        public void GetObjectData(IJsonWriteData data)
+        {
+            data.AddProperty("ToUnit", toUnit);
+        }
+
+        /// <summary>
+        /// Restores this surface from the JSON data written by <see cref="GetObjectData(IJsonWriteData)"/> (<see cref="IJsonSerialize"/>).
+        /// </summary>
+        /// <param name="data">The data to read</param>
+        public void SetObjectData(IJsonReadData data)
+        {
+            toUnit = data.GetProperty<ModOp>("ToUnit");
+            toCone = toUnit.GetInverse();
+        }
+        #endregion
+        /// <inheritdoc/>
         public override IPropertyEntry GetPropertyEntry(IFrame frame)
         {
             List<IPropertyEntry> se = new List<IPropertyEntry>();
@@ -2023,16 +1812,6 @@ namespace CADability.GeoObject
             se.Add(openingAngle);
             return new GroupProperty("ConicalSurface", se.ToArray());
         }
-#if DEBUG
-        new Face DebugAsFace
-        {
-            get
-            {
-                Face res = Face.MakeFace(this, new SimpleShape(Border.MakeRectangle(0.0, 2 * Math.PI, 0.0, 10.0)));
-                return res;
-            }
-        }
-#endif
         #region ISurfaceOfRevolution Members
         Axis ISurfaceOfRevolution.Axis
         {

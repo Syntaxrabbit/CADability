@@ -1,59 +1,16 @@
 ﻿using CADability.GeoObject;
 using System;
 using System.Collections.Generic;
-using System.Threading.Tasks;
-using Wintellect.PowerCollections;
 
 namespace CADability
 {
-#if DEBUG
-    internal class PerfTimer : IDisposable
-    {
-        static Dictionary<string, int> Timers = new Dictionary<string, int>();
-        string name;
-        int starttime;
-        public PerfTimer(string name)
-        {
-            this.name = name;
-            starttime = Environment.TickCount;
-        }
-    #region IDisposable Members
-
-        void IDisposable.Dispose()
-        {
-            int dt = Environment.TickCount - starttime;
-            int current;
-            if (Timers.ContainsKey(name))
-            {
-                current = Timers[name];
-            }
-            else
-            {
-                current = 0;
-            }
-            current += dt;
-            Timers[name] = current;
-        }
-
-        public static void doubleTest()
-        {
-            double d = 1.0;
-            for (int i = 0; i < 100; i++)
-            {
-                d = d / 2;
-            }
-            for (int i = -32; i < 32; i++)
-            {
-                if (i < 0) d = 1.0 / (((Int64)1) << (-i));
-                else d = ((Int64)1) << (i);
-
-                System.Diagnostics.Trace.WriteLine(d.ToString(), BitConverter.DoubleToInt64Bits(d).ToString("X"));
-            }
-        }
-    #endregion
-    }
-#endif
-
+    /// <summary>
+    /// Implemented by objects which can be stored in an <see cref="OctTree{T}"/>: the tree asks the object for its extent and
+    /// whether it is hit by a cube when it sorts the object into its nodes, and whether it is hit by a projected rectangle or a
+    /// line when the tree is searched by a pick rectangle or a ray. All GeoObjects implement it
+    /// (<see cref="CADability.GeoObject.IGeoObject"/> extends it), as do <see cref="CADability.GeoObject.Face"/>, <see cref="Edge"/>,
+    /// <see cref="Vertex"/> and various internal helper objects.
+    /// </summary>
     public interface IOctTreeInsertable
     {
         /// <summary>
@@ -61,14 +18,14 @@ namespace CADability
         /// </summary>
         /// <param name="precision">Precision of the test</param>
         /// <returns>The minmax cube</returns>
-        BoundingCube GetExtent(double precision);
+        BoundingBox GetExtent(double precision);
         /// <summary>
         /// Tests whether an object is touched by the provided cube
         /// </summary>
         /// <param name="cube">To test with</param>
         /// <param name="precision">Required precision</param>
         /// <returns>true if the object strikes the cube</returns>
-        bool HitTest(ref BoundingCube cube, double precision);
+        bool HitTest(ref BoundingBox cube, double precision);
         /// <summary>
         /// Tests whether an object is inside or touched by the rectangle when projected with the 
         /// provided projection
@@ -82,7 +39,6 @@ namespace CADability
         /// <summary>
         /// Tests whether an object is inside or touched by the provided area
         /// </summary>
-        /// <param name="projection">The projection for the test</param>
         /// <param name="area">The area to check for</param>
         /// <param name="onlyInside">true: the object must be totaly inside the area, false: 
         /// the object must be totaly or partially inside the area</param>
@@ -152,7 +108,7 @@ namespace CADability
             /// <summary>
             /// Cube defining this node
             /// </summary>
-            public BoundingCube cube;
+            public BoundingBox cube;
             /// <summary>
             /// Derived OctTrees may use this for whatever they need it
             /// </summary>
@@ -165,7 +121,7 @@ namespace CADability
                 this.size = size;
                 this.list = null; // keine Liste im Gegensatz zu siehe unten
                 this.deepth = 0;
-                this.cube = new BoundingCube(center, size);
+                this.cube = new BoundingBox(center, size);
             }
             public Node(OctTree<TT> root, Node<TT> parent, GeoPoint center, double halfSize)
             {
@@ -175,10 +131,10 @@ namespace CADability
                 this.size = halfSize;
                 this.list = new HashSet<TT>(); // beginnt als blatt mit leerer liste, im gegensatz zum root, der ganz leer beginnt
                 this.deepth = parent.deepth + 1;
-                // this.cube = new BoundingCube(center, size);
+                // this.cube = new BoundingBox(center, size);
                 // the cubes of the octtree may not have gaps inbetween. Because of precisiion loss when adding this might occur
                 // so we "round up" the maximum values
-                this.cube = new BoundingCube(center.x - halfSize, Geometry.NextDouble(center.x + halfSize), center.y - halfSize, Geometry.NextDouble(center.y + halfSize), center.z - halfSize, Geometry.NextDouble(center.z + halfSize));
+                this.cube = new BoundingBox(center.x - halfSize, Geometry.NextDouble(center.x + halfSize), center.y - halfSize, Geometry.NextDouble(center.y + halfSize), center.z - halfSize, Geometry.NextDouble(center.z + halfSize));
 
             }
             internal Node<TT> extend(bool toleft, bool tofront, bool tobottom)
@@ -242,7 +198,7 @@ namespace CADability
             {
                 if (parent == null && ppp == null)
                 {	// this is the root and it must be initialized
-                    BoundingCube ext = objectToAdd.GetExtent(root.precision);
+                    BoundingBox ext = objectToAdd.GetExtent(root.precision);
                     if (ext.IsEmpty) return;
                     lock (this)
                     {   // there may be only a single thread, which creates the empty list
@@ -276,13 +232,13 @@ namespace CADability
                                     center = new GeoPoint(center.x + size * 0.0001, center.y + size * 0.0001, center.z + size * 0.0001);
                                 }
                             }
-                            cube = new BoundingCube(center, size);
+                            cube = new BoundingBox(center, size);
                         }
                     }
                 }
                 bool insert;
                 lock (objectToAdd) // HitTest and GetExtent are maybe not reentrant, because they may modify the approximation of the object
-                    insert = !BoundingCube.Disjoint(objectToAdd.GetExtent(root.precision), cube) && objectToAdd.HitTest(ref cube, root.precision);
+                    insert = !BoundingBox.Disjoint(objectToAdd.GetExtent(root.precision), cube) && objectToAdd.HitTest(ref cube, root.precision);
                 if (insert)
                 {
                     HashSet<TT> toInsert = null;
@@ -321,7 +277,6 @@ namespace CADability
                     // the overhead of doing this parallel may be greater than what we would gain (still to test)
                     if (toInsert != null)
                     {
-                        //Parallel.For(0, toInsert.Count, i =>
                         foreach (TT item in toInsert)
                         {
                             ppp.AddObjectAsync(item);
@@ -333,7 +288,6 @@ namespace CADability
                             pmm.AddObjectAsync(item);
                             mmm.AddObjectAsync(item);
                         }
-                        // );
                     }
                     ppp.AddObjectAsync(objectToAdd);
                     mpp.AddObjectAsync(objectToAdd);
@@ -352,7 +306,7 @@ namespace CADability
                 {	// der Baum ist noch unreif, da er nur aus einer Liste besteht
                     // das von der Wurzel überdeckte Quadrat kann also noch beliebig manipuliert
                     // werden. Es soll 10% größer sein als alle Objekte in der Wurzel
-                    BoundingCube ext = objectToAdd.GetExtent(root.precision);
+                    BoundingBox ext = objectToAdd.GetExtent(root.precision);
                     if (ext.IsEmpty) return;
                     if (list == null)
                     {	// das allererste Objekt wird im root eingefügt
@@ -382,11 +336,11 @@ namespace CADability
                             center = new GeoPoint(center.x + size * 0.0001, center.y + size * 0.0001, center.z + size * 0.0001);
                         }
                     }
-                    cube = new BoundingCube(center, size);
+                    cube = new BoundingBox(center, size);
                 }
                 // der Test auf Disjoint ist wahrscheinlich schneller und greift meistens
                 //if (root.FilterHitTest(objectToAdd, this as CADability.OctTree<TT>.Node<TT>) || // evtl schneller mit diesem Filter
-                if ((!BoundingCube.Disjoint(objectToAdd.GetExtent(root.precision), cube) && objectToAdd.HitTest(ref cube, root.precision)))
+                if ((!BoundingBox.Disjoint(objectToAdd.GetExtent(root.precision), cube) && objectToAdd.HitTest(ref cube, root.precision)))
                 {
                     if (ppp == null)
                     {	// es ist ein Blatt und kein Knoten
@@ -456,7 +410,7 @@ namespace CADability
             {
                 if (ppp == null)
                 {
-                    list.Remove(objectToRemove);
+                    list?.Remove(objectToRemove);
                 }
                 else
                 {
@@ -473,13 +427,13 @@ namespace CADability
                     }
                 }
             }
-            internal void GetObjectsFromLine(GeoPoint start, GeoVector dir, double maxdist, Set<TT> addToList)
+            internal void GetObjectsFromLine(GeoPoint start, GeoVector dir, double maxdist, HashSet<TT> addToList)
             {
                 if (cube.Interferes(start, dir, maxdist, false))
                 {
                     if (list != null)
                     {
-                        addToList.AddMany(list);
+                        addToList.UnionWith(list);
                     }
                     else if (ppp != null)
                     {
@@ -494,7 +448,7 @@ namespace CADability
                     }
                 }
             }
-            internal void GetObjectsFromRect(Projection projection, BoundingRect rect, bool onlyInside, Set<TT> addToList)
+            internal void GetObjectsFromRect(Projection projection, BoundingRect rect, bool onlyInside, HashSet<TT> addToList, HashSet<TT> alreadyTested)
             {
                 if (cube.Interferes(projection, rect))
                 {
@@ -502,7 +456,7 @@ namespace CADability
                     {
                         foreach (TT item in list)
                         {
-                            if (!addToList.Contains(item) && item.HitTest(projection, rect, onlyInside))
+                            if (alreadyTested.Add(item) && item.HitTest(projection, rect, onlyInside))
                             {
                                 addToList.Add(item);
                             }
@@ -510,18 +464,18 @@ namespace CADability
                     }
                     else if (ppp != null)
                     {
-                        ppp.GetObjectsFromRect(projection, rect, onlyInside, addToList);
-                        mpp.GetObjectsFromRect(projection, rect, onlyInside, addToList);
-                        pmp.GetObjectsFromRect(projection, rect, onlyInside, addToList);
-                        mmp.GetObjectsFromRect(projection, rect, onlyInside, addToList);
-                        ppm.GetObjectsFromRect(projection, rect, onlyInside, addToList);
-                        mpm.GetObjectsFromRect(projection, rect, onlyInside, addToList);
-                        pmm.GetObjectsFromRect(projection, rect, onlyInside, addToList);
-                        mmm.GetObjectsFromRect(projection, rect, onlyInside, addToList);
+                        ppp.GetObjectsFromRect(projection, rect, onlyInside, addToList, alreadyTested);
+                        mpp.GetObjectsFromRect(projection, rect, onlyInside, addToList, alreadyTested);
+                        pmp.GetObjectsFromRect(projection, rect, onlyInside, addToList, alreadyTested);
+                        mmp.GetObjectsFromRect(projection, rect, onlyInside, addToList, alreadyTested);
+                        ppm.GetObjectsFromRect(projection, rect, onlyInside, addToList, alreadyTested);
+                        mpm.GetObjectsFromRect(projection, rect, onlyInside, addToList, alreadyTested);
+                        pmm.GetObjectsFromRect(projection, rect, onlyInside, addToList, alreadyTested);
+                        mmm.GetObjectsFromRect(projection, rect, onlyInside, addToList, alreadyTested);
                     }
                 }
             }
-            internal void GetObjectsFromRect(Projection.PickArea area, bool onlyInside, Set<TT> addToList)
+            internal void GetObjectsFromRect(Projection.PickArea area, bool onlyInside, HashSet<TT> addToList, HashSet<TT> alreadyTested)
             {
                 if (area == null) return;
                 if (cube.Interferes(area))
@@ -530,7 +484,7 @@ namespace CADability
                     {
                         foreach (TT item in list)
                         {
-                            if (!addToList.Contains(item) && item.HitTest(area, onlyInside))
+                            if (alreadyTested.Add(item) && item.HitTest(area, onlyInside))
                             {
                                 addToList.Add(item);
                             }
@@ -538,42 +492,31 @@ namespace CADability
                     }
                     else if (ppp != null)
                     {
-                        ppp.GetObjectsFromRect(area, onlyInside, addToList);
-                        mpp.GetObjectsFromRect(area, onlyInside, addToList);
-                        pmp.GetObjectsFromRect(area, onlyInside, addToList);
-                        mmp.GetObjectsFromRect(area, onlyInside, addToList);
-                        ppm.GetObjectsFromRect(area, onlyInside, addToList);
-                        mpm.GetObjectsFromRect(area, onlyInside, addToList);
-                        pmm.GetObjectsFromRect(area, onlyInside, addToList);
-                        mmm.GetObjectsFromRect(area, onlyInside, addToList);
+                        ppp.GetObjectsFromRect(area, onlyInside, addToList, alreadyTested);
+                        mpp.GetObjectsFromRect(area, onlyInside, addToList, alreadyTested);
+                        pmp.GetObjectsFromRect(area, onlyInside, addToList, alreadyTested);
+                        mmp.GetObjectsFromRect(area, onlyInside, addToList, alreadyTested);
+                        ppm.GetObjectsFromRect(area, onlyInside, addToList, alreadyTested);
+                        mpm.GetObjectsFromRect(area, onlyInside, addToList, alreadyTested);
+                        pmm.GetObjectsFromRect(area, onlyInside, addToList, alreadyTested);
+                        mmm.GetObjectsFromRect(area, onlyInside, addToList, alreadyTested);
                     }
                 }
             }
-            internal void GetObjectsCloseTo(IOctTreeInsertable closeToThis, Set<TT> addToList)
+            internal void GetObjectsCloseTo(IOctTreeInsertable closeToThis, HashSet<TT> addToList)
             {
-                BoundingCube clone = cube;
+                BoundingBox clone = cube;
                 if (closeToThis.HitTest(ref clone, root.precision))
                 {
                     if (list != null)
                     {
                         lock (addToList)
                         {
-                            addToList.AddMany(list);
+                            addToList.UnionWith(list);
                         }
                     }
                     else
                     {
-#if PARALLEL
-                        Parallel.Invoke(
-                        () => ppp.GetObjectsCloseTo(closeToThis, addToList),
-                        () => mpp.GetObjectsCloseTo(closeToThis, addToList),
-                        () => pmp.GetObjectsCloseTo(closeToThis, addToList),
-                        () => mmp.GetObjectsCloseTo(closeToThis, addToList),
-                        () => ppm.GetObjectsCloseTo(closeToThis, addToList),
-                        () => mpm.GetObjectsCloseTo(closeToThis, addToList),
-                        () => pmm.GetObjectsCloseTo(closeToThis, addToList),
-                        () => mmm.GetObjectsCloseTo(closeToThis, addToList));
-#else
                         ppp.GetObjectsCloseTo(closeToThis, addToList);
                         mpp.GetObjectsCloseTo(closeToThis, addToList);
                         pmp.GetObjectsCloseTo(closeToThis, addToList);
@@ -582,14 +525,13 @@ namespace CADability
                         mpm.GetObjectsCloseTo(closeToThis, addToList);
                         pmm.GetObjectsCloseTo(closeToThis, addToList);
                         mmm.GetObjectsCloseTo(closeToThis, addToList);
-#endif
                     }
                 }
             }
             internal IEnumerable<Node<T>> GetNodesCloseTo(IOctTreeInsertable closeToThis)
             {
                 List<Node<T>> res = new List<Node<T>>();
-                BoundingCube clone = cube;
+                BoundingBox clone = cube;
                 if (closeToThis.HitTest(ref clone, root.precision))
                 {
                     if (list != null)
@@ -646,9 +588,9 @@ namespace CADability
                     }
                 }
             }
-            internal void GetObjectsFromBox(BoundingCube box, Set<TT> addToList, Filter filter)
+            internal void GetObjectsFromBox(BoundingBox box, HashSet<TT> addToList, Filter filter)
             {
-                if (!BoundingCube.Disjoint(cube, box))
+                if (!BoundingBox.Disjoint(cube, box))
                 {
                     if (list != null)
                     {
@@ -671,9 +613,9 @@ namespace CADability
                     }
                 }
             }
-            internal void GetNodesFromBox(BoundingCube box, List<Node<TT>> addToList, FilterNode filter)
+            internal void GetNodesFromBox(BoundingBox box, List<Node<TT>> addToList, FilterNode filter)
             {
-                if (!BoundingCube.Disjoint(cube, box))
+                if (!BoundingBox.Disjoint(cube, box))
                 {
                     if (list != null)
                     {
@@ -692,13 +634,13 @@ namespace CADability
                     }
                 }
             }
-            internal void GetObjectsFromPoint(GeoPoint p, Set<TT> addToList)
+            internal void GetObjectsFromPoint(GeoPoint p, HashSet<TT> addToList)
             {
                 if (cube.Contains(p))
                 {
                     if (list != null)
                     {
-                        addToList.AddMany(list);
+                        addToList.UnionWith(list);
                     }
                     else if (ppp != null)
                     {
@@ -713,7 +655,7 @@ namespace CADability
                     }
                 }
             }
-            internal void GetObjectsFromPlane(Plane plane, Set<T> addToList)
+            internal void GetObjectsFromPlane(Plane plane, HashSet<T> addToList)
             {
                 if (cube.Interferes(plane))
                 {
@@ -868,7 +810,7 @@ namespace CADability
                 }
             }
 #endif
-            internal Node<T> FindExactNode(BoundingCube bc)
+            internal Node<T> FindExactNode(BoundingBox bc)
             {
                 if (bc.Equals(cube)) return this as Node<T>;
                 if (cube.Contains(bc))
@@ -998,7 +940,7 @@ namespace CADability
 
 #endregion
 
-            internal void GetAllObjects(Set<T> addToList)
+            internal void GetAllObjects(HashSet<T> addToList)
             {
                 if (list != null)
                 {
@@ -1077,7 +1019,7 @@ namespace CADability
         public OctTree()
         {
         }
-        public void Initialize(BoundingCube ext, double precision)
+        public void Initialize(BoundingBox ext, double precision)
         {
             this.precision = precision;
             double size = ext.MaxSide / 2.0;
@@ -1091,7 +1033,7 @@ namespace CADability
             }
             node = new Node<T>(this, center, size * 1.01); // 1% größer
         }
-        public void InitializePrecise(BoundingCube ext, double precision)
+        public void InitializePrecise(BoundingBox ext, double precision)
         {
             this.precision = precision;
             double size = ext.MaxSide / 2.0;
@@ -1099,12 +1041,20 @@ namespace CADability
             node = new Node<T>(this, center, size);
         }
         /// <summary>
+        /// Delegate definition of a criterion whether a node should be split when an object is added to it.
+        /// When provided to the constructor it replaces the default criterion of <see cref="SplitNode(Node{T}, T)"/>.
+        /// </summary>
+        /// <param name="node">The node beeing checked</param>
+        /// <param name="objectToAdd">The object beeing added</param>
+        /// <returns>true, if the node should be splitted, false otherwise</returns>
+        public delegate bool SplitTestFunction(Node<T> node, T objectToAdd);
+        /// <summary>
         /// Constructs an octtree providing an initial size and a precision
         /// </summary>
         /// <param name="ext">Initial size of the tree. Objects beeng added later may exceed this cube</param>
         /// <param name="precision">Precision, used internally</param>
-        public delegate bool SplitTestFunction(Node<T> node, T objectToAdd);
-        public OctTree(BoundingCube ext, double precision, SplitTestFunction splitTest = null)
+        /// <param name="splitTest">Criterion whether to split a node when an object is added to it, null: use the default criterion of <see cref="SplitNode(Node{T}, T)"/></param>
+        public OctTree(BoundingBox ext, double precision, SplitTestFunction splitTest = null)
         {
             this.precision = precision;
             double size = ext.MaxSide / 2.0;
@@ -1126,15 +1076,17 @@ namespace CADability
         public void AddObject(T objectToAdd)
         {   // an dieser Stelle könnte man ein neues Objekt machen, welches objectToAdd enthält und einen Stempel
             // fürs Iterieren. Node müsste dann entsprechend geändert werden
-            BoundingCube ext = objectToAdd.GetExtent(precision);
-#if DEBUG
+            BoundingBox ext = objectToAdd.GetExtent(precision);
+            // An invalid extent (NaN) is never contained in any cube: extending the tree towards it would never end.
+            // This used to be checked in DEBUG builds only, a Release build ended in a stack overflow instead.
             if (!ext.IsValid || !node.cube.GetCenter().IsValid)
             {
-
+                return;
             }
-#endif
-            if (node.cube.Contains(ext))
-            {
+            if (node.cube.Contains(ext) || (node.parent == null && node.ppp == null))
+            {   // the root is still a single list: Node.AddObject adapts its cube to the object, so it need not be extended.
+                // Extending would not even work for a root of size 0, e.g. a ParallelepipedHull of a surface which is
+                // degenerated to a single point (seen with issue347.cdb.json): doubling 0 never reaches the object.
                 node.AddObject(objectToAdd);
             }
             else
@@ -1150,7 +1102,8 @@ namespace CADability
         public void AddObjectAsync(T objectToAdd)
         {   // an dieser Stelle könnte man ein neues Objekt machen, welches objectToAdd enthält und einen Stempel
             // fürs Iterieren. Node müsste dann entsprechend geändert werden
-            BoundingCube ext = objectToAdd.GetExtent(precision);
+            BoundingBox ext = objectToAdd.GetExtent(precision);
+            if (!ext.IsValid || !node.cube.GetCenter().IsValid) return; // see AddObject
             if (node.cube.Contains(ext))
             {
                 node.AddObjectAsync(objectToAdd);
@@ -1189,7 +1142,7 @@ namespace CADability
         /// <returns>Array of all objects which match the criterion</returns>
         public T[] GetObjectsFromLine(GeoPoint start, GeoVector dir, double maxdist)
         {
-            Set<T> addToList = new Set<T>();
+            HashSet<T> addToList = new HashSet<T>();
             node.GetObjectsFromLine(start, dir, maxdist, addToList);
             return addToList.ToArray();
         }
@@ -1203,9 +1156,9 @@ namespace CADability
         /// <returns>Array of all objects which match the criterion</returns>
         public T[] GetObjectsFromRect(Projection projection, BoundingRect rect, bool onlyInside)
         {
-            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingCube bc) { return bc.Interferes(projection, rect); });
-            Set<T> addToList = new Set<T>();
-            node.GetObjectsFromRect(projection, rect, onlyInside, addToList);
+            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingBox bc) { return bc.Interferes(projection, rect); });
+            HashSet<T> addToList = new HashSet<T>();
+            node.GetObjectsFromRect(projection, rect, onlyInside, addToList, new HashSet<T>());
             return addToList.ToArray();
         }
         /// <summary>
@@ -1218,9 +1171,9 @@ namespace CADability
         /// <returns>Array of all objects which match the criterion</returns>
         public T[] GetObjectsFromRect(Projection.PickArea area, bool onlyInside)
         {
-            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingCube bc) { return bc.Interferes(projection, rect); });
-            Set<T> addToList = new Set<T>();
-            node.GetObjectsFromRect(area, onlyInside, addToList);
+            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingBox bc) { return bc.Interferes(projection, rect); });
+            HashSet<T> addToList = new HashSet<T>();
+            node.GetObjectsFromRect(area, onlyInside, addToList, new HashSet<T>());
             return addToList.ToArray();
         }
         /// <summary>
@@ -1228,10 +1181,10 @@ namespace CADability
         /// </summary>
         /// <param name="box">Box for the selection</param>
         /// <returns>Array of all objects which match the criterion</returns>
-        public T[] GetObjectsFromBox(BoundingCube box)
+        public T[] GetObjectsFromBox(BoundingBox box)
         {
-            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingCube bc) { return bc.Interferes(projection, rect); });
-            Set<T> addToList = new Set<T>();
+            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingBox bc) { return bc.Interferes(projection, rect); });
+            HashSet<T> addToList = new HashSet<T>();
             node.GetObjectsFromBox(box, addToList, null);
             return addToList.ToArray();
         }
@@ -1241,10 +1194,10 @@ namespace CADability
         /// <param name="box">Box specifying the selection</param>
         /// <param name="filter">Filter restriction the result</param>
         /// <returns>Array of all objects which match the criterion</returns>
-        public T[] GetObjectsFromBox(BoundingCube box, Filter filter)
+        public T[] GetObjectsFromBox(BoundingBox box, Filter filter)
         {
-            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingCube bc) { return bc.Interferes(projection, rect); });
-            Set<T> addToList = new Set<T>();
+            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingBox bc) { return bc.Interferes(projection, rect); });
+            HashSet<T> addToList = new HashSet<T>();
             node.GetObjectsFromBox(box, addToList, filter);
             return addToList.ToArray();
         }
@@ -1254,9 +1207,9 @@ namespace CADability
         /// <param name="box">Restricting box</param>
         /// <param name="filter">Additional filter (may be null)</param>
         /// <returns>All nodes which match the criterion</returns>
-        public Node<T>[] GetNodesFromBox(BoundingCube box, FilterNode filter)
+        public Node<T>[] GetNodesFromBox(BoundingBox box, FilterNode filter)
         {
-            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingCube bc) { return bc.Interferes(projection, rect); });
+            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingBox bc) { return bc.Interferes(projection, rect); });
             List<Node<T>> addToList = new List<Node<T>>();
             node.GetNodesFromBox(box, addToList, filter);
             return addToList.ToArray();
@@ -1268,8 +1221,8 @@ namespace CADability
         /// <returns>Array of all objects which match the criterion</returns>
         public T[] GetObjectsFromPoint(GeoPoint p)
         {
-            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingCube bc) { return bc.Interferes(projection, rect); });
-            Set<T> addToList = new Set<T>();
+            //GeoObjectList dbg = DebugCheck(delegate(IOctTreeInsertable[] theList, BoundingBox bc) { return bc.Interferes(projection, rect); });
+            HashSet<T> addToList = new HashSet<T>();
             if (node != null) node.GetObjectsFromPoint(p, addToList);
             return addToList.ToArray();
         }
@@ -1280,7 +1233,7 @@ namespace CADability
         /// <returns>All objects close to the plane</returns>
         public T[] GetObjectsFromPlane(Plane plane)
         {
-            Set<T> addToList = new Set<T>();
+            HashSet<T> addToList = new HashSet<T>();
             node.GetObjectsFromPlane(plane, addToList);
             return addToList.ToArray();
         }
@@ -1291,14 +1244,15 @@ namespace CADability
         /// <returns>All objects close to <paramref name="closeToThis"/></returns>
         public T[] GetObjectsCloseTo(IOctTreeInsertable closeToThis)
         {
-            Set<T> addToList = new Set<T>();
+            if (node.list == null && node.mmm == null) return new T[0];
+            HashSet<T> addToList = new HashSet<T>();
             if (node != null) node.GetObjectsCloseTo(closeToThis, addToList);
             return addToList.ToArray();
         }
         /// <summary>
         /// returns the extend of the root node.
         /// </summary>
-        public BoundingCube Extend
+        public BoundingBox Extend
         {
             get
             {
@@ -1336,11 +1290,11 @@ namespace CADability
             return node.FindNode(center);
         }
         /// <summary>
-        /// Find the node which corresponds exactely to the provided boundingcube
+        /// Find the node which corresponds exactely to the provided bounding box
         /// </summary>
         /// <param name="bc"></param>
         /// <returns></returns>
-        public Node<T> FindExactNode(BoundingCube bc)
+        public Node<T> FindExactNode(BoundingBox bc)
         {
             return node.FindExactNode(bc);
         }
@@ -1355,7 +1309,7 @@ namespace CADability
         /// <returns>true if accepted, false if rejected</returns>
         public delegate bool Filter(T toCheck);
         /// <summary>
-        /// Delegate definition of a filtering method restricting <see cref="Node<typeparamref name="T"/>"/>s.
+        /// Delegate definition of a filtering method restricting <see cref="Node{T}"/>s.
         /// </summary>
         /// <param name="toCheck">The node beeing checked</param>
         /// <returns>true if accepted, false if rejected</returns>
@@ -1367,32 +1321,32 @@ namespace CADability
         /// <param name="node">The node which neighbours are requested</param>
         /// <param name="filter">A optinal filter or null if unfiltered</param>
         /// <returns>The neighbours</returns>
-        protected T[][] GetNeighbours(Node<T> node, Filter filter)
+        protected T[][] GetNeighbors(Node<T> node, Filter filter)
         {
-            BoundingCube bc = node.cube;
+            BoundingBox bc = node.cube;
             T[][] res = new T[6][]; // alle Seiten
             res[(int)Side.left] = GetObjectsFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin - precision, bc.Ymin + precision, bc.Zmin + precision),
                     new GeoPoint(bc.Xmin - precision, bc.Ymax - precision, bc.Zmax - precision)), filter);
             res[(int)Side.right] = GetObjectsFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmax + precision, bc.Ymin + precision, bc.Zmin + precision),
                     new GeoPoint(bc.Xmax + precision, bc.Ymax - precision, bc.Zmax - precision)));
             res[(int)Side.front] = GetObjectsFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin + precision, bc.Ymin - precision, bc.Zmin + precision),
                     new GeoPoint(bc.Xmax - precision, bc.Ymin - precision, bc.Zmax - precision)));
             res[(int)Side.back] = GetObjectsFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin + precision, bc.Ymax + precision, bc.Zmin + precision),
                     new GeoPoint(bc.Xmax - precision, bc.Ymax + precision, bc.Zmax - precision)));
             res[(int)Side.bottom] = GetObjectsFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin + precision, bc.Ymin + precision, bc.Zmin - precision),
                     new GeoPoint(bc.Xmax - precision, bc.Ymax - precision, bc.Zmin - precision)));
             res[(int)Side.top] = GetObjectsFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin + precision, bc.Ymin + precision, bc.Zmax + precision),
                     new GeoPoint(bc.Xmax - precision, bc.Ymax - precision, bc.Zmax + precision)));
             return res;
@@ -1404,32 +1358,32 @@ namespace CADability
         /// <param name="node">The node which neighbours are requested</param>
         /// <param name="filter">A optinal filter or null if unfiltered</param>
         /// <returns>The neighbour nodes</returns>
-        protected Node<T>[][] GetNeighbourNodes(Node<T> node, FilterNode filter)
+        protected Node<T>[][] GetNeighborNodes(Node<T> node, FilterNode filter)
         {
-            BoundingCube bc = node.cube;
+            BoundingBox bc = node.cube;
             Node<T>[][] res = new Node<T>[6][]; // alle Seiten
             res[(int)Side.left] = GetNodesFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin - precision, bc.Ymin + precision, bc.Zmin + precision),
                     new GeoPoint(bc.Xmin - precision, bc.Ymax - precision, bc.Zmax - precision)), filter);
             res[(int)Side.right] = GetNodesFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmax + precision, bc.Ymin + precision, bc.Zmin + precision),
                     new GeoPoint(bc.Xmax + precision, bc.Ymax - precision, bc.Zmax - precision)), filter);
             res[(int)Side.front] = GetNodesFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin + precision, bc.Ymin - precision, bc.Zmin + precision),
                     new GeoPoint(bc.Xmax - precision, bc.Ymin - precision, bc.Zmax - precision)), filter);
             res[(int)Side.back] = GetNodesFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin + precision, bc.Ymax + precision, bc.Zmin + precision),
                     new GeoPoint(bc.Xmax - precision, bc.Ymax + precision, bc.Zmax - precision)), filter);
             res[(int)Side.bottom] = GetNodesFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin + precision, bc.Ymin + precision, bc.Zmin - precision),
                     new GeoPoint(bc.Xmax - precision, bc.Ymax - precision, bc.Zmin - precision)), filter);
             res[(int)Side.top] = GetNodesFromBox(
-                new BoundingCube(
+                new BoundingBox(
                     new GeoPoint(bc.Xmin + precision, bc.Ymin + precision, bc.Zmax + precision),
                     new GeoPoint(bc.Xmax - precision, bc.Ymax - precision, bc.Zmax + precision)), filter);
             return res;
@@ -1474,7 +1428,7 @@ namespace CADability
                 return res;
             }
         }
-        internal delegate bool CheckThis(IOctTreeInsertable[] theList, BoundingCube bc);
+        internal delegate bool CheckThis(IOctTreeInsertable[] theList, BoundingBox bc);
         internal GeoObjectList DebugCheck(CheckThis checkThis)
         {
             GeoObjectList res = new GeoObjectList();
@@ -1526,14 +1480,14 @@ namespace CADability
             }
             return res;
         }
-        public GeoObjectList DebugCubesByObject(Set<T> objs)
+        public GeoObjectList DebugCubesByObject(HashSet<T> objs)
         {
             GeoObjectList res = new GeoObjectList();
             foreach (Node<T> node in Leaves)
             {
                 if (node.list != null)
                 {
-                    if (objs.Intersection(new Set<T>(node.list)).Count > 0)
+                    if (objs.Overlaps(node.list))
                     {
                         res.Add(node.cube.AsBox);
                     }
@@ -1574,7 +1528,7 @@ namespace CADability
 
         public T[] GetAllObjects()
         {
-            Set<T> res = new Set<T>();
+            HashSet<T> res = new HashSet<T>();
             if (!IsEmpty) node.GetAllObjects(res);
             return res.ToArray();
         }

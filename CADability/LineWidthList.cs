@@ -9,10 +9,13 @@ using System.Runtime.Serialization;
 namespace CADability.Attribute
 {
     /// <summary>
-    /// 
+    /// The list of the <see cref="LineWidth"/> attributes available in a <see cref="Project"/> or in the global
+    /// <see cref="Settings"/>. Line widths are addressed by their unique name; the list keeps track of the current
+    /// (default) line width, can be edited interactively in the property grid and raises the <see cref="DidModifyEvent"/>
+    /// when it changes.
     /// </summary>
     [Serializable()]
-    public class LineWidthList : IShowPropertyImpl, IAttributeList, ISerializable, ICommandHandler, IDeserializationCallback
+    public class LineWidthList : PropertyEntryImpl, IAttributeList, ISerializable, ICommandHandler, IDeserializationCallback
     {
         private ArrayList entries; // alphabetisch oder nicht, das ist noch nicht geklärt
         private LineWidth current; // die aktuelle
@@ -73,10 +76,10 @@ namespace CADability.Attribute
                 else
                     current = null;
             }
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {   // d.h. es wird gerade angezeigt
                 subEntries = null;
-                propertyTreeView.Refresh(this);
+                propertyPage.Refresh(this);
             }
             if (DidModifyEvent != null) DidModifyEvent(this, null); // ist das ok? der Modelview brauchts
         }
@@ -84,7 +87,7 @@ namespace CADability.Attribute
         {
             entries.Clear();
             subEntries = null;
-            if (propertyTreeView != null) propertyTreeView.OpenSubEntries(this, false); // zuklappen
+            if (propertyPage != null) propertyPage.OpenSubEntries(this, false); // zuklappen
             if (DidModifyEvent != null) DidModifyEvent(this, null); // ist das ok? der Modelview brauchts
         }
         /// <summary>
@@ -104,9 +107,9 @@ namespace CADability.Attribute
             set
             {
                 current = value;
-                if (propertyTreeView != null)
+                if (propertyPage != null)
                 {   // d.h. es wird gerade angezeigt
-                    propertyTreeView.Refresh(this);
+                    propertyPage.Refresh(this);
                 }
             }
         }
@@ -138,6 +141,15 @@ namespace CADability.Attribute
             res.Name = scale.ToString() + width.ToString();
             return res;
         }
+        /// <summary>
+        /// Returns the line width with the given name; when there is none, a new <see cref="LineWidth"/> with that name and
+        /// width is created (see <see cref="LineWidth.LineWidth(string, double)"/>; its scaling is
+        /// <see cref="LineWidth.Scaling.Device"/>), added to the list and returned. The width of an existing entry is left as
+        /// it is, see <see cref="CreateOrModify(string, double)"/>.
+        /// </summary>
+        /// <param name="Name">the name of the line width</param>
+        /// <param name="width">the width for a newly created entry</param>
+        /// <returns>the existing or newly created LineWidth</returns>
         public LineWidth CreateOrFind(string Name, double width)
         {
             LineWidth res = Find(Name);
@@ -146,6 +158,14 @@ namespace CADability.Attribute
             Add(res);
             return res;
         }
+        /// <summary>
+        /// Returns the line width with the given name, setting its <see cref="LineWidth.Width"/> to <paramref name="width"/>;
+        /// when there is none, a new <see cref="LineWidth"/> with that name and width (see
+        /// <see cref="LineWidth.LineWidth(string, double)"/>) is added to the list and returned.
+        /// </summary>
+        /// <param name="Name">the name of the line width</param>
+        /// <param name="width">the width</param>
+        /// <returns>the existing (modified) or newly created LineWidth</returns>
         public LineWidth CreateOrModify(string Name, double width)
         {
             LineWidth res = Find(Name);
@@ -159,11 +179,11 @@ namespace CADability.Attribute
             return res;
         }
         /// <summary>
-		/// Returns the index of the given linewidth in this list
-		/// </summary>
-		/// <param name="lw">linewidth for which the index is requested</param>
-		/// <returns>the index found or -1 if this list does not contain lw</returns>
-		public int FindIndex(LineWidth lw)
+        /// Returns the index of the given linewidth in this list
+        /// </summary>
+        /// <param name="lw">linewidth for which the index is requested</param>
+        /// <returns>the index found or -1 if this list does not contain lw</returns>
+        public int FindIndex(LineWidth lw)
         {
             for (int i = 0; i < entries.Count; ++i)
             {
@@ -245,58 +265,50 @@ namespace CADability.Attribute
             }
             return res;
         }
+        /// <summary>
+        /// Raised when a line width is added to or removed from the list. Changes of the properties of a line width are
+        /// forwarded to the owner of the list (the project) instead.
+        /// </summary>
         public event CADability.DidModifyDelegate DidModifyEvent;
-        #region IShowProperty Members (IShowPropertyImpl)
-        private IShowProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
+        #region IPropertyEntry Members
+        private IPropertyEntry[] subEntries;
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyEntryType.GroupTitle;
+                PropertyEntryType flags = PropertyEntryType.ContextMenu | PropertyEntryType.Selectable;
+                flags |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
         /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
+        /// Overrides <see cref="PropertyEntryImpl.Added(IPropertyPage)"/>
         /// </summary>
-        public override ShowPropertyLabelFlags LabelType
-        {
-            get
-            {
-                return ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.Selectable;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.Added"/>
-        /// </summary>
-        /// <param name="propertyTreeView"></param>
+        /// <param name="pp">the <see cref="IPropertyPage"/> to which it was added</param>
         public override void Added(IPropertyPage pp)
         {
             base.resourceIdInternal = "LineWidthList";
             base.Added(pp);
         }
+        /// <inheritdoc/>
         public override void Removed(IPropertyPage pp)
         {
             base.Removed(pp);
             subEntries = null;
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {
-                    subEntries = new IShowProperty[entries.Count];
+                    subEntries = new IPropertyEntry[entries.Count];
                     for (int i = 0; i < entries.Count; ++i)
                     {
-                        subEntries[i] = entries[i] as IShowProperty;
+                        subEntries[i] = entries[i] as IPropertyEntry;
                     }
                     if (showSorted)
                         Array.Sort(subEntries, new NamedAttributeComparer());
@@ -304,17 +316,7 @@ namespace CADability.Attribute
                 return subEntries;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -448,6 +450,15 @@ namespace CADability.Attribute
         }
 #endregion
 #region ISerializable Members
+        /// <summary>
+        /// Reads the LineWidthList stored under the given name from the legacy binary serialization data
+        /// (<see cref="System.Runtime.Serialization.ISerializable"/>); missing or incompatible entries yield null instead of
+        /// an exception, so that older files can be read.
+        /// </summary>
+        /// <param name="name">the name the list was stored under</param>
+        /// <param name="info">the serialization data</param>
+        /// <param name="context">the source of the serialization</param>
+        /// <returns>the list, or null when there is no entry with that name or it is not a LineWidthList</returns>
         public static LineWidthList Read(string name, SerializationInfo info, StreamingContext context)
         {
             try
@@ -474,10 +485,11 @@ namespace CADability.Attribute
             current = (LineWidth)(info.GetValue("Current", typeof(LineWidth)));
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("Entries", entries);
@@ -527,7 +539,7 @@ namespace CADability.Attribute
                 }
             }
             subEntries = null;
-            if (propertyTreeView != null) propertyTreeView.Refresh(this);
+            if (propertyPage != null) propertyPage.Refresh(this);
         }
         private void OnMakeGlobal()
         {
@@ -556,7 +568,7 @@ namespace CADability.Attribute
                 }
             }
             subEntries = null;
-            if (propertyTreeView != null) propertyTreeView.Refresh(this);
+            if (propertyPage != null) propertyPage.Refresh(this);
         }
         private void OnRemoveUnused()
         {
@@ -610,9 +622,9 @@ namespace CADability.Attribute
                         lw.Name = GetNewName();
                         Add(lw);
                         subEntries = null;
-                        propertyTreeView.Refresh(this);
-                        propertyTreeView.OpenSubEntries(this, true);
-                        propertyTreeView.StartEditLabel(SubEntries[entries.Count - 1] as IPropertyEntry); // der letzte
+                        propertyPage.Refresh(this);
+                        propertyPage.OpenSubEntries(this, true);
+                        propertyPage.StartEditLabel(SubItems[entries.Count - 1] as IPropertyEntry); // der letzte
                         return true;
                     }
                 case "MenuId.LineWidthList.RemoveUnused":

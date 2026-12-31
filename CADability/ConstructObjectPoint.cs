@@ -134,10 +134,8 @@ namespace CADability.Actions
             return actualPoint;
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnSetAction ()"/>
-        /// </summary>
-		public override void OnSetAction()
+        /// <inheritdoc/>
+        public override void OnSetAction()
         {
             base.TitleId = "Construct.ObjectPoint";
             // da oben static private, werden diese Variablen gemerkt. Beim ersten Mal vorbesetzen:
@@ -174,29 +172,26 @@ namespace CADability.Actions
             else base.SetInput(ratioCurveInput, ratioInput, ratioLength);
             base.OnSetAction();
         }
+        /// <inheritdoc/>
         public override void OnRemoveAction()
         {
             base.OnRemoveAction();
             Frame.Project.Undo.ClearContext();
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.Action.GetID ()"/>
-        /// </summary>
-        /// <returns></returns>
-		public override string GetID()
+        /// <inheritdoc/>
+        public override string GetID()
         {
             return "Construct.ObjectPoint";
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnDone ()"/>
-        /// </summary>
-		public override void OnDone()
+        /// <inheritdoc/>
+        public override void OnDone()
         {
             succeeded = true;
             if (geoPointProperty != null) geoPointProperty.ModifiedByAction(this);
             base.OnDone();
         }
+        /// <inheritdoc/>
         public override bool OnEscape()
         {
             if (geoPointProperty != null) geoPointProperty.SetGeoPoint(cancelPoint);

@@ -1,38 +1,33 @@
 ﻿namespace CADability.UserInterface
 {
     /// <summary>
-    /// The <see cref="IShowProperty"/> implementation for the models contained in a <see cref="Project"/>.
+    /// The <see cref="IPropertyEntry"/> implementation for the models contained in a <see cref="Project"/>.
     /// </summary>
 
-    public class ModelsProperty : IShowPropertyImpl, ICommandHandler
+    public class ModelsProperty : PropertyEntryImpl, ICommandHandler
     {
         private Project project;
+        /// <summary>
+        /// Creates the entry for the models of <paramref name="project"/>.
+        /// </summary>
+        /// <param name="project">The project whose models are listed</param>
         public ModelsProperty(Project project)
         {
             this.project = project;
             base.resourceIdInternal = "Models";
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
-        public override ShowPropertyLabelFlags LabelType
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyLabelFlags.Selectable | ShowPropertyLabelFlags.ContextMenu | ShowPropertyLabelFlags.ContextMenu;
+                PropertyEntryType flags = PropertyEntryType.Selectable | PropertyEntryType.ContextMenu;
+                flags |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
-        {
-            get
-            {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get 
@@ -40,37 +35,26 @@
             return MenuResource.LoadMenuDefinition("MenuId.Models", false, this);
             }
         }
-        IShowProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        IPropertyEntry[] subEntries;
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {
-                    subEntries = new IShowProperty[project.GetModelCount()];
+                    subEntries = new IPropertyEntry[project.GetModelCount()];
                     for (int i = 0; i < project.GetModelCount(); ++i)
                     {
-                        subEntries[i] = project.GetModel(i) as IShowProperty;
+                        subEntries[i] = project.GetModel(i) as IPropertyEntry;
                     }
                 }
                 return subEntries;
             }
         }
+        /// <summary>
+        /// The project whose models are listed by this entry.
+        /// </summary>
         public Project Project
         {
             get
@@ -78,12 +62,13 @@
                 return project;
             }
         }
+        /// <inheritdoc/>
         public override void Refresh()
         {
             subEntries = null;
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
-                propertyTreeView.Refresh(this);
+                propertyPage.Refresh(this);
             }
         }
         #region ICommandHandler Members
@@ -100,10 +85,10 @@
             m.Name = name;
             project.AddModel(m);
             subEntries = null;
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
-                propertyTreeView.Refresh(this);
-                propertyTreeView.OpenSubEntries(this, true);
+                propertyPage.Refresh(this);
+                propertyPage.OpenSubEntries(this, true);
             }
         }
         private void ImportModel()
@@ -126,10 +111,10 @@
                 }
             }
             subEntries = null;
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
-                propertyTreeView.Refresh(this);
-                propertyTreeView.OpenSubEntries(this, true);
+                propertyPage.Refresh(this);
+                propertyPage.OpenSubEntries(this, true);
             }
         }
         bool ICommandHandler.OnCommand(string MenuId)

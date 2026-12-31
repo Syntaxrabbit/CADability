@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.Serialization;
-using Wintellect.PowerCollections;
 
 namespace CADability
 {
@@ -21,16 +20,19 @@ namespace CADability
         Dictionary<Face, GeoPoint2D> uvposition; // a cache of already calculated uv positions on faces
         internal static int hashCodeCounter = 0;
         private int hashCode;
-        private Edge[] deserializedEdges; // we need this, because we cannot serialize/deserialize Set<Edge>
+        private Edge[] deserializedEdges; // we need this, because we cannot serialize/deserialize HashSet<Edge>
+        /// <summary>
+        /// Creates a vertex at <paramref name="position"/> without edges. Edges are attached when they get this vertex as
+        /// their start or end vertex (e.g. by <see cref="Edge.UseVertices(Vertex[])"/>).
+        /// </summary>
+        /// <param name="position">the position of the vertex</param>
         public Vertex(GeoPoint position)
         {
             this.position = position;
             edges = new HashSet<Edge>();
             uvposition = new Dictionary<Face, GeoPoint2D>();
-            hashCode = hashCodeCounter++;
-#if DEBUG
-            if (37747 == hashCode || 37844 == hashCode) { }
-#endif
+            hashCode = System.Threading.Interlocked.Increment(ref hashCodeCounter) - 1;
+            DebugBreak.OnVertexCreated(hashCode); // breaks if this hashCode was requested, e.g. via command line "-v:3435"
         }
         internal void AddEdge(Edge edge)
         {
@@ -112,6 +114,7 @@ namespace CADability
             internal set
             {
                 position = value; // take care when setting the position of an existing vertex!
+                uvposition.Clear();
             }
         }
         /// <summary>
@@ -127,6 +130,12 @@ namespace CADability
                 }
             }
         }
+        /// <summary>
+        /// Returns the edges of this vertex that belong to <paramref name="onThisFace"/> (as primary or secondary face).
+        /// Normally these are two edges: the one arriving at and the one leaving the vertex in the loop of the face.
+        /// </summary>
+        /// <param name="onThisFace">the face</param>
+        /// <returns>the edges of the face at this vertex</returns>
         public List<Edge> EdgesOnFace(Face onThisFace)
         {
             List<Edge> res = new List<Edge>();
@@ -151,11 +160,17 @@ namespace CADability
                 return res;
             }
         }
-        public Set<Edge> ConditionalEdgesSet(Predicate<Edge> pr)
+        /// <summary>
+        /// Returns the edges of this vertex that satisfy the provided condition, as a set (see
+        /// <see cref="ConditionalEdges(Predicate{Edge})"/> for a list).
+        /// </summary>
+        /// <param name="pr">the condition</param>
+        /// <returns>a new set with the edges that satisfy the condition</returns>
+        public HashSet<Edge> ConditionalEdgesSet(Predicate<Edge> pr)
         {
             lock (edges)
             {
-                return new Set<Edge>(edges.Where(e => pr(e)));
+                return new HashSet<Edge>(edges.Where(e => pr(e)));
             }
         }
         internal void AddPositionOnFace(Face fc, GeoPoint2D uv)
@@ -172,6 +187,14 @@ namespace CADability
                 uvposition.Remove(face);
             }
         }
+        /// <summary>
+        /// Returns the position of this vertex in the parameter (u/v) space of the surface of <paramref name="fc"/>. The
+        /// positions are cached per face: they are recorded when edges are attached and otherwise computed with
+        /// <see cref="Face.PositionOf(GeoPoint)"/> on first request. For a vertex on the seam of a periodic surface the
+        /// recorded value is the one consistent with the 2d curves of the edges, which a plain projection might not give.
+        /// </summary>
+        /// <param name="fc">the face</param>
+        /// <returns>the u/v position of the vertex on the face</returns>
         public GeoPoint2D GetPositionOnFace(Face fc)
         {
             GeoPoint2D res;
@@ -183,6 +206,11 @@ namespace CADability
                 return uv;
             }
         }
+        /// <summary>
+        /// The faces for which a u/v position of this vertex has been cached (see <see cref="GetPositionOnFace(Face)"/>),
+        /// which normally are the faces of its edges. Use <see cref="InvolvedFaces"/> to get the faces from the edges
+        /// directly.
+        /// </summary>
         public Face[] Faces
         {
             get
@@ -194,6 +222,10 @@ namespace CADability
                 }
             }
         }
+        /// <summary>
+        /// All faces that meet at this vertex, collected from the primary and secondary faces of its edges. A new set is
+        /// created on each access.
+        /// </summary>
         public HashSet<Face> InvolvedFaces
         {
             get
@@ -207,17 +239,22 @@ namespace CADability
                 return res;
             }
         }
-        public Set<Edge> AllEdges
+        /// <summary>
+        /// The edges of this vertex as a new set (the same edges as <see cref="Edges"/>).
+        /// </summary>
+        public HashSet<Edge> AllEdges
         {
             get
             {
-                return new Set<Edge>(edges);
+                return new HashSet<Edge>(edges);
             }
         }
+        /// <inheritdoc/>
         public override int GetHashCode()
         {
             return hashCode;
         }
+        /// <inheritdoc/>
         public override bool Equals(object obj)
         {
             Vertex other = obj as Vertex;
@@ -230,6 +267,14 @@ namespace CADability
             return hashCode.CompareTo(other.hashCode);
         }
         #endregion
+        /// <summary>
+        /// Returns the edges that connect <paramref name="v1"/> and <paramref name="v2"/>, i.e. the edges that belong to both
+        /// vertices. Usually there is at most one, but two faces may be connected by two different edges between the same
+        /// vertices (e.g. the two halves of a circle).
+        /// </summary>
+        /// <param name="v1">the first vertex</param>
+        /// <param name="v2">the second vertex</param>
+        /// <returns>the common edges, empty when the vertices are not connected</returns>
         public static IEnumerable<Edge> ConnectingEdges(Vertex v1, Vertex v2)
         {
             lock (v1.edges)
@@ -237,6 +282,14 @@ namespace CADability
                 return (v1.edges.Intersect(v2.edges));
             }
         }
+        /// <summary>
+        /// Returns an edge that connects <paramref name="v1"/> and <paramref name="v2"/>, or null when there is none. When
+        /// several edges connect the two vertices, an arbitrary one of them is returned (see
+        /// <see cref="ConnectingEdges(Vertex, Vertex)"/>).
+        /// </summary>
+        /// <param name="v1">the first vertex</param>
+        /// <param name="v2">the second vertex</param>
+        /// <returns>a connecting edge, or null</returns>
         public static Edge SingleConnectingEdge(Vertex v1, Vertex v2)
         {
             lock (v1.edges)
@@ -260,7 +313,7 @@ namespace CADability
         {
             if (ev == this) return;
 #if DEBUG
-            Set<Edge> both = new Set<Edge>(edges.Intersect(ev.edges));
+            HashSet<Edge> both = new HashSet<Edge>(edges.Intersect(ev.edges));
             double dist = Position | ev.Position;
 #endif
             foreach (Edge edge in ev.Edges)
@@ -279,13 +332,13 @@ namespace CADability
             }
         }
 
-        BoundingCube IOctTreeInsertable.GetExtent(double precision)
+        BoundingBox IOctTreeInsertable.GetExtent(double precision)
         {
 
-            return new BoundingCube(position);
+            return new BoundingBox(position);
         }
 
-        bool IOctTreeInsertable.HitTest(ref BoundingCube cube, double precision)
+        bool IOctTreeInsertable.HitTest(ref BoundingBox cube, double precision)
         {
             return cube.Contains(position, precision);
         }
@@ -307,15 +360,10 @@ namespace CADability
 
         internal void AdjustCoordinate(GeoPoint p)
         {
-#if DEBUG
-            if (1070 == this.hashCode || 1063 == this.hashCode)
-            {
-
-            }
-#endif
+            DebugBreak.Hit("Vertex.AdjustCoordinate", hashCode);
             GeoPoint mp = new GeoPoint(position, p); // point in between the two starting positions
             // collect all involved surfaces
-            Set<Face> surfaces = new Set<Face>();
+            HashSet<Face> surfaces = new HashSet<Face>();
             foreach (Edge edg in edges)
             {
                 surfaces.Add(edg.PrimaryFace);
@@ -363,7 +411,7 @@ namespace CADability
                 nonTangentialSurfaces.Keys.CopyTo(nrm, 0);
                 PlaneSurface pls = new PlaneSurface(new Plane(mp, nrm[0], nrm[1]));
                 GeoPoint2D uv1, uv2, uv3;
-                Surfaces.NewtonIntersect(fcs[0].Surface, fcs[0].Area.GetExtent(), fcs[1].Surface, fcs[1].Area.GetExtent(), pls, BoundingRect.HalfInfinitBoundingRect, ref mp, out uv1, out uv2, out uv3);
+                Surfaces.NewtonIntersect(fcs[0].Surface, fcs[0].Area.GetExtent(), fcs[1].Surface, fcs[1].Area.GetExtent(), pls, BoundingRect.HalfInfiniteBoundingRect, ref mp, out uv1, out uv2, out uv3);
             }
 
             position = mp;
@@ -383,12 +431,21 @@ namespace CADability
         }
 
         #region IJsonSerialize Members
+        /// <summary>
+        /// Creates an empty vertex for the JSON deserialization (see <see cref="SetObjectData(IJsonReadData)"/>).
+        /// </summary>
         protected Vertex()
         {
             edges = new HashSet<Edge>();
             uvposition = new Dictionary<Face, GeoPoint2D>();
-            hashCode = hashCodeCounter++;
+            hashCode = System.Threading.Interlocked.Increment(ref hashCodeCounter) - 1;
+            DebugBreak.OnVertexCreated(hashCode);
         }
+        /// <summary>
+        /// Writes this vertex for the JSON serialization (<see cref="IJsonSerialize"/>): its position and its edges (only
+        /// the edges that belong to a face, since edges without faces cannot be restored).
+        /// </summary>
+        /// <param name="data">receives the properties</param>
         public void GetObjectData(IJsonWriteData data)
         {
             data.AddProperty("Position", position);
@@ -408,6 +465,11 @@ namespace CADability
             }
             data.AddProperty("Edges", usableEdges.ToArray());
         }
+        /// <summary>
+        /// Reads this vertex from the JSON serialization (<see cref="IJsonSerialize"/>), the counterpart of
+        /// <see cref="GetObjectData(IJsonWriteData)"/>.
+        /// </summary>
+        /// <param name="data">the properties to read</param>
         public void SetObjectData(IJsonReadData data)
         {
             position = data.GetProperty<GeoPoint>("Position");
@@ -427,12 +489,18 @@ namespace CADability
             deserializedEdges = null;
         }
 
+        /// <summary>
+        /// Constructor required by deserialization
+        /// </summary>
+        /// <param name="info">SerializationInfo</param>
+        /// <param name="context">StreamingContext</param>
         protected Vertex(SerializationInfo info, StreamingContext context)
         {
             position = (GeoPoint)info.GetValue("Position", typeof(GeoPoint));
             deserializedEdges = (Edge[])info.GetValue("Edges", typeof(Edge[]));
             uvposition = new Dictionary<Face, GeoPoint2D>();
-            hashCode = hashCodeCounter++;
+            hashCode = System.Threading.Interlocked.Increment(ref hashCodeCounter) - 1;
+            DebugBreak.OnVertexCreated(hashCode);
         }
 
         /// <summary>
@@ -442,7 +510,7 @@ namespace CADability
         /// <returns></returns>
         internal Edge FindOutgoing(Face onThisFace)
         {
-            Set<Edge> edgOnFace = onThisFace.AllEdgesSet;
+            HashSet<Edge> edgOnFace = onThisFace.AllEdgesSet;
             lock (edges)
             {
                 foreach (Edge edg in edges.Intersect(edgOnFace))
@@ -457,10 +525,11 @@ namespace CADability
         /// Find a connection (of edges) between startVertex and the first stopVertex on the provided face
         /// </summary>
         /// <param name="startVertex"></param>
+        /// <param name="usableEdges">The edges that may be used for the connection</param>
         /// <param name="stopVertices"></param>
         /// <param name="onThisFace"></param>
         /// <returns></returns>
-        internal static List<Edge> FindConnection(Vertex startVertex, Set<Edge> usableEdges, Set<Vertex> stopVertices, Face onThisFace)
+        internal static List<Edge> FindConnection(Vertex startVertex, HashSet<Edge> usableEdges, HashSet<Vertex> stopVertices, Face onThisFace)
         {
             List<Edge> res = new List<Edge>();
             do
@@ -469,7 +538,7 @@ namespace CADability
                 {   // edges from usableEdges that start at startVertex (on onThisFace)
                     if (!usableEdges.Contains(e)) return false;
                     return e.StartVertex(onThisFace) == startVertex;
-                }).GetAny(); // this should be exactely one
+                }).First(); // this should be exactely one
                 if (edg == null) return res; // this should never be the case
                 res.Add(edg);
                 startVertex = edg.EndVertex(onThisFace);
@@ -490,6 +559,8 @@ namespace CADability
 
         int IExportStep.Export(ExportStep export, bool topLevel)
         {
+            Vertex writtenAs = export.WrittenAs(this); // the two vertices at the ends of a seam are one in the file
+            if (writtenAs != this) return (writtenAs as IExportStep).Export(export, topLevel);
             if (!export.VertexToDefInd.TryGetValue(this, out int vn))
             {
                 // #43=CARTESIAN_POINT('Vertex',(25.,25.,50.));

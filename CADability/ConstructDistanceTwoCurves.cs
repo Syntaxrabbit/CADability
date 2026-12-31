@@ -2,13 +2,8 @@
 using CADability.Curve2D;
 using CADability.GeoObject;
 using CADability.UserInterface;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
@@ -167,10 +162,8 @@ namespace CADability.Actions
             return actualLength;
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnSetAction ()"/>
-        /// </summary>
-		public override void OnSetAction()
+        /// <inheritdoc/>
+        public override void OnSetAction()
         {
             base.TitleId = "Construct.DistanceTwoCurves";
             feedBackLine = Line.Construct();
@@ -197,25 +190,21 @@ namespace CADability.Actions
             else base.SetInput(curve1Input, curve2Input);
             base.OnSetAction();
         }
+        /// <inheritdoc/>
         public override void OnRemoveAction()
         {
             base.OnRemoveAction();
             Frame.Project.Undo.ClearContext();
-			if (lengthProperty != null)
-				lengthProperty.Select();
+            if (lengthProperty != null)
+                lengthProperty.Select();
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.Action.GetID ()"/>
-        /// </summary>
-        /// <returns></returns>
-		public override string GetID()
+        /// <inheritdoc/>
+        public override string GetID()
         {
             return "Construct.DistanceTwoCurves";
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnDone ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void OnDone()
         {
             succeeded = true;

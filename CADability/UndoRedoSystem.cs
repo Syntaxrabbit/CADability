@@ -49,9 +49,9 @@ namespace CADability
                 this.urs = urs;
                 if (urs.inContext != context)
                 {
-                    if (urs.inContext != null && urs.EndContinousChangesEvent != null) urs.EndContinousChangesEvent(urs);
+                    if (urs.inContext != null && urs.EndContinuousChangesEvent != null) urs.EndContinuousChangesEvent(urs);
                     urs.inContext = context;
-                    if (urs.inContext != null && urs.BeginContinousChangesEvent != null) urs.BeginContinousChangesEvent(urs);
+                    if (urs.inContext != null && urs.BeginContinuousChangesEvent != null) urs.BeginContinuousChangesEvent(urs);
                 }
                 else
                 {	// das ist nicht der 1. Aufruf mit diesem context, also ignorieren
@@ -73,7 +73,7 @@ namespace CADability
         /// </summary>
         public void ClearContext()
         {
-            if (inContext != null && EndContinousChangesEvent != null) EndContinousChangesEvent(this);
+            if (inContext != null && EndContinuousChangesEvent != null) EndContinuousChangesEvent(this);
             inContext = null;
             ignoreSameContext = false; // unnötig, zur Sicherheit
         }
@@ -85,7 +85,7 @@ namespace CADability
         /// </summary>
         /// <param name="context">any kind of object</param>
         /// <returns>the IDisposable interface for the using schema</returns>
-		public IDisposable ContextFrame(object context)
+        public IDisposable ContextFrame(object context)
         {
             return new contextFrame(this, context);
         }
@@ -202,7 +202,12 @@ namespace CADability
             if (ToUndo is ReversibleChange)
             {
                 // System.Diagnostics.Debug.WriteLine("Simple Undo: " + (ToUndo as ReversibleChange).MethodOrPropertyName);
-                (ToUndo as ReversibleChange).Undo();
+                ReversibleChange reversibleChange = ToUndo as ReversibleChange;
+                if (!reversibleChange.Undo())
+                {   // ReversibleChange.Undo returns false when it cannot find a matching method or property.
+                    // Without this trace such a step is silently dropped and the user just sees an undo that does nothing.
+                    System.Diagnostics.Trace.WriteLine("UndoRedoSystem: undo step failed, no matching method or property: " + reversibleChange.ToString());
+                }
             }
             else
             {   // es muss eine ArrayList sein, also rückwärts iterieren
@@ -268,8 +273,8 @@ namespace CADability
         }
         /// <summary>
         /// Executes the undo of the last step. Ususlly called by the project when handling the "MenuId.Edit.Undo" command.
-		/// </summary>
-		/// <returns>success: true, failure: false</returns>
+        /// </summary>
+        /// <returns>success: true, failure: false</returns>
         public bool UndoLastStep()
         {
             if (undoSteps.Count > 0)
@@ -348,6 +353,7 @@ namespace CADability
         {
             if (maxUndoSteps == 0) return;
             if (ignoreSameContext) return;
+            if (suspended > 0) return;
             if (undoFrameStack.Count > 0)
             {
                 if (!isRedoing) redoSteps.Clear(); // Aerotech 27.3.13: eine neue Undofähige Aktion soll den Redostack leer machen
@@ -373,6 +379,34 @@ namespace CADability
                     }
                 }
             }
+        }
+        private int suspended; // > 0: AddUndoStep records nothing
+        private class suspendFrame : IDisposable
+        {
+            private UndoRedoSystem undoRedoSystem;
+            public suspendFrame(UndoRedoSystem sys)
+            {
+                undoRedoSystem = sys;
+                ++sys.suspended;
+            }
+            public void Dispose()
+            {
+                if (undoRedoSystem != null)
+                {
+                    --undoRedoSystem.suspended;
+                    undoRedoSystem = null; // a second Dispose must not count down again
+                }
+            }
+        }
+        /// <summary>
+        /// Changes made until the returned object is disposed create no undo steps and leave the redo stack alone.
+        /// Only for temporary changes that are reverted by the caller itself, e.g. moving an object to a hidden
+        /// layer while an action shows its modified version: an undo step for that would later put the object
+        /// back onto the hidden layer. Use it with the C# "using" construct; it may be nested.
+        /// </summary>
+        public IDisposable Suspend()
+        {
+            return new suspendFrame(this);
         }
         /// <summary>
         /// Opens an undo frame, which means that all subsequent calls to AddUndoStep
@@ -409,9 +443,9 @@ namespace CADability
             return redoFrameStack.Peek();
         }
         /// <summary>
-		/// Closes the previously opened undo frame. See <see cref="OpenUndoFrame"/>.
-		/// </summary>
-		/// <param name="UndoFrame">the result from OpenUndoFrame</param>
+        /// Closes the previously opened undo frame. See <see cref="OpenUndoFrame"/>.
+        /// </summary>
+        /// <param name="UndoFrame">the result from OpenUndoFrame</param>
         public void CloseUndoFrame(object UndoFrame)
         {
             // System.Diagnostics.Debug.WriteLine("<--- Frame");
@@ -462,11 +496,31 @@ namespace CADability
                 }
             }
         }
-        public delegate void BeginContinousChangesDelegate(object source);
-        public delegate void EndContinousChangesDelegate(object source);
-        public event BeginContinousChangesDelegate BeginContinousChangesEvent;
-        public event EndContinousChangesDelegate EndContinousChangesEvent;
+        /// <summary>
+        /// Signature of the handlers of <see cref="BeginContinuousChangesEvent"/>, raised when a sequence of continuous changes starts,
+        /// i.e. at the first change within a new context (see <see cref="ContextFrame"/>), e.g. when the user starts dragging an object.
+        /// </summary>
+        /// <param name="source">The <see cref="UndoRedoSystem"/> raising the event</param>
+        public delegate void BeginContinuousChangesDelegate(object source);
+        /// <summary>
+        /// Signature of the handlers of <see cref="EndContinuousChangesEvent"/>, raised when a sequence of continuous changes ends, i.e.
+        /// when a change with a different context (see <see cref="ContextFrame"/>) occurs or <see cref="ClearContext"/> is called.
+        /// </summary>
+        /// <param name="source">The <see cref="UndoRedoSystem"/> raising the event</param>
+        public delegate void EndContinuousChangesDelegate(object source);
+        public event BeginContinuousChangesDelegate BeginContinuousChangesEvent;
+        public event EndContinuousChangesDelegate EndContinuousChangesEvent;
+        /// <summary>
+        /// Signature of the handlers of <see cref="OpeningUndoFrameEvent"/>, raised when an undo frame is opened (see
+        /// <see cref="OpenUndoFrame"/> and <see cref="UndoFrame"/>); all changes until the frame is closed form a single undo step.
+        /// </summary>
+        /// <param name="source">The frame object, the same which <see cref="OpenUndoFrame"/> returns</param>
         public delegate void OpeningUndoFrameDelegate(object source);
+        /// <summary>
+        /// Signature of the handlers of <see cref="ClosingUndoFrameEvent"/>, raised when an undo frame is closed (see
+        /// <see cref="CloseUndoFrame"/>).
+        /// </summary>
+        /// <param name="source">The frame object that was closed</param>
         public delegate void ClosingUndoFrameDelegate(object source);
         public event OpeningUndoFrameDelegate OpeningUndoFrameEvent;
         public event ClosingUndoFrameDelegate ClosingUndoFrameEvent;

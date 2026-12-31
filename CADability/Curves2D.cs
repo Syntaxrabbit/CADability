@@ -1,6 +1,8 @@
-﻿using System;
+﻿using MathNet.Numerics.Integration;
+using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace CADability.Curve2D
@@ -48,7 +50,7 @@ namespace CADability.Curve2D
                             double fj1 = directions2[j + 1] * (vertices1[i] - vertices2[j]).ToLeft();
                             double par1m = (1 - fi / (fi - fi1)) * parameters1[i] + (1 - fi1 / (fi1 - fi)) * parameters1[i + 1];
                             double par2m = (1 - fj / (fj - fj1)) * parameters2[j] + (1 - fj1 / (fj1 - fj)) * parameters2[j + 1];
-                            for (int k = 0; k < 4; k++)
+                            for (int k = 0; k < 5; k++)
                             {
                                 switch (k) // it is difficult to find good start values for the parameters, here we try different guesses
                                 {
@@ -59,79 +61,35 @@ namespace CADability.Curve2D
                                     case 3: par1 = parameters1[i]; par2 = parameters2[j + 1]; break;
                                     case 4: par1 = parameters1[i + 1]; par2 = parameters2[j + 1]; break;
                                 }
+                                // the interpolated start value does not exist where the direction does not change (a straight piece)
+                                if (double.IsNaN(par1) || double.IsInfinity(par1) || double.IsNaN(par2) || double.IsInfinity(par2)) continue;
                                 double mindist = Math.Abs(Geometry.DistPL(first.PointAt(par1), vertices1[i], vertices2[j])) + Math.Abs(Geometry.DistPL(second.PointAt(par2), vertices1[i], vertices2[j]));
                                 while (mindist > Precision.eps)
                                 {
-                                    if (first.TryPointDeriv2At(par1, out GeoPoint2D loc1, out GeoVector2D deriv11, out GeoVector2D deriv12) &&
-                                        second.TryPointDeriv2At(par2, out GeoPoint2D loc2, out GeoVector2D deriv21, out GeoVector2D deriv22))
-                                    {
-                                        double d = (deriv11.x * deriv12.y - deriv12.x * deriv11.y);
-                                        double s = (deriv11.x * deriv11.x + deriv11.y * deriv11.y);
-                                        GeoPoint2D cnt1 = new GeoPoint2D(loc1.x - deriv11.y * s / d, loc1.y + deriv11.x * s / d);
-                                        double r1 = cnt1 | loc1;
-                                        d = (deriv21.x * deriv22.y - deriv22.x * deriv21.y);
-                                        s = (deriv21.x * deriv21.x + deriv21.y * deriv21.y);
-                                        GeoPoint2D cnt2 = new GeoPoint2D(loc2.x - deriv21.y * s / d, loc2.y + deriv21.x * s / d);
-                                        double r2 = cnt2 | loc2;
-                                        GeoPoint2D[] t = Geometry.TangentCC(cnt1, r1, cnt2, r2);
-                                        // the first 4 points are the two outer tangent lines, which are maybe followed by another 4 points of the crossing inner tangent lines
-                                        // each pair of points is in the order of the circles
-                                        if (outerTangent && t.Length >= 4)
-                                        {
-                                            if ((t[0] | loc1) + (t[1] | loc2) < (t[2] | loc1) + (t[3] | loc2))
-                                            {
-                                                par1 = first.PositionOf(t[0]);
-                                                par2 = second.PositionOf(t[1]);
-                                                double dd = (first.PointAt(par1) | t[0]) + (second.PointAt(par2) | t[1]);
-                                                if (dd < mindist) mindist = dd;
-                                                else break;
-                                            }
-                                            else
-                                            {
-                                                par1 = first.PositionOf(t[2]);
-                                                par2 = second.PositionOf(t[3]);
-                                                double dd = (first.PointAt(par1) | t[2]) + (second.PointAt(par2) | t[3]);
-                                                if (dd < mindist) mindist = dd;
-                                                else break;
-                                            }
-                                        }
-                                        else if (!outerTangent && t.Length == 8)
-                                        {
-	                                        // Use the inner (crossing) tangent lines from the circle solution.
-	                                        // t[4]-t[7] are the tangency points for the two crossing tangents.
-	                                        // Determine which pair is closer to the current curve points.
-	                                        double error1 = (t[4] | loc1) + (t[5] | loc2);
-	                                        double error2 = (t[6] | loc1) + (t[7] | loc2);
-	                                        if (error1 < error2)
-	                                        {
-		                                        // First inner tangent is closer
-		                                        par1 = first.PositionOf(t[4]);
-		                                        par2 = second.PositionOf(t[5]);
-	                                        }
-	                                        else
-	                                        {
-		                                        // Second inner tangent is closer
-		                                        par1 = first.PositionOf(t[6]);
-		                                        par2 = second.PositionOf(t[7]);
-	                                        }
-	                                        // Compute distance error for this choice
-	                                        double dd = (first.PointAt(par1) | t[(error1 < error2 ? 4 : 6)])
-	                                                    + (second.PointAt(par2) | t[(error1 < error2 ? 5 : 7)]);
-	                                        if (dd < mindist)
-	                                        {
-		                                        mindist = dd;
-		                                        // Continue refining in the while loop (next iteration will recompute new osculating circles)
-	                                        }
-	                                        else
-	                                        {
-		                                        break; // if no improvement, break out of refinement loop
-	                                        }
-                                        }
-										else break; // no solution
-                                    }
-                                    else break;
+                                    if (!first.TryPointDeriv2At(par1, out GeoPoint2D loc1, out GeoVector2D deriv11, out GeoVector2D deriv12) ||
+                                        !second.TryPointDeriv2At(par2, out GeoPoint2D loc2, out GeoVector2D deriv21, out GeoVector2D deriv22)) break;
+                                    // The step replaces both curves by their osculating circles. Where a curve is straight (a line,
+                                    // a segment of a polyline or of a path, an inflection point) it has none: the division by the
+                                    // curvature gave an infinite or undefined center, and NaN went into the positions.
+                                    if (!OsculatingCircle(loc1, deriv11, deriv12, out GeoPoint2D cnt1, out double r1) ||
+                                        !OsculatingCircle(loc2, deriv21, deriv22, out GeoPoint2D cnt2, out double r2)) break;
+                                    GeoPoint2D[] t = Geometry.TangentCC(cnt1, r1, cnt2, r2);
+                                    // TangentCC returns the two crossing inner tangent lines first, when the circles lie apart, and
+                                    // then the two outer tangent lines; each pair of points is in the order of the circles.
+                                    int offset;
+                                    if (outerTangent) offset = t.Length - 4; // the last two lines
+                                    else if (t.Length == 8) offset = 0;
+                                    else offset = -1;
+                                    if (offset < 0) break; // no solution
+                                    // which of the two lines is closer to the current points
+                                    if ((t[offset] | loc1) + (t[offset + 1] | loc2) > (t[offset + 2] | loc1) + (t[offset + 3] | loc2)) offset += 2;
+                                    par1 = first.PositionOf(t[offset]);
+                                    par2 = second.PositionOf(t[offset + 1]);
+                                    double dd = (first.PointAt(par1) | t[offset]) + (second.PointAt(par2) | t[offset + 1]);
+                                    if (dd < mindist) mindist = dd; // the next step takes the osculating circles there
+                                    else break; // no improvement (also when dd is not a number)
                                 }
-                                if (mindist <= Precision.eps)
+                                if (mindist <= Precision.eps && IsTangentLine(first, par1, second, par2))
                                 {
                                     return new GeoPoint2D[] { first.PointAt(par1), second.PointAt(par2) };
                                 }
@@ -141,6 +99,42 @@ namespace CADability.Curve2D
                 }
             }
             return Array.Empty<GeoPoint2D>();
+        }
+        /// <summary>
+        /// The osculating circle of a curve at a point with the given first and second derivative. Returns false where
+        /// the curve is straight or the derivative vanishes: there is no such circle.
+        /// </summary>
+        private static bool OsculatingCircle(GeoPoint2D location, GeoVector2D deriv1, GeoVector2D deriv2, out GeoPoint2D center, out double radius)
+        {
+            double d = deriv1.x * deriv2.y - deriv2.x * deriv1.y;
+            double s = deriv1.x * deriv1.x + deriv1.y * deriv1.y;
+            center = location;
+            radius = 0.0;
+            // the radius is s^(3/2) / |d|: beyond 1e12 times the length of the derivative the curve counts as straight
+            if (s == 0.0 || !(Math.Abs(d) * 1e12 > s)) return false; // also when d is not a number
+            center = new GeoPoint2D(location.x - deriv1.y * s / d, location.y + deriv1.x * s / d);
+            radius = center | location;
+            return true;
+        }
+        /// <summary>
+        /// Is the line between the points of the two curves at the given positions a line, lie the points on the curves
+        /// (not on their extensions) and is the line tangential to both? The iteration in <see cref="TangentLines(ICurve2D, ICurve2D)"/>
+        /// only measures distances from an approximation of the tangent line, which is 0 right from the start for two
+        /// straight curves on one line or for points that happen to lie on that approximation.
+        /// </summary>
+        private static bool IsTangentLine(ICurve2D first, double par1, ICurve2D second, double par2)
+        {
+            const double parEps = 1e-6;
+            if (!(par1 >= -parEps && par1 <= 1.0 + parEps && par2 >= -parEps && par2 <= 1.0 + parEps)) return false; // also when not a number
+            GeoVector2D line = second.PointAt(par2) - first.PointAt(par1);
+            double length = line.Length;
+            if (!(length > Precision.eps)) return false;
+            GeoVector2D dir1 = first.DirectionAt(par1);
+            GeoVector2D dir2 = second.DirectionAt(par2);
+            double l1 = dir1.Length, l2 = dir2.Length;
+            if (!(l1 > 0.0) || !(l2 > 0.0)) return false;
+            const double maxSine = 1e-4; // the positions are precise to Precision.eps in distance, the directions follow by the curvature
+            return Math.Abs(GeoVector2D.Orientation(line, dir1)) <= maxSine * length * l1 && Math.Abs(GeoVector2D.Orientation(line, dir2)) <= maxSine * length * l2;
         }
         /// <summary>
         /// Calculates the start- and endpoints of lines that are tangential to the given
@@ -299,21 +293,6 @@ namespace CADability.Curve2D
         public static GeoPoint2D[] TangentCircle(ICurve2D c1, ICurve2D c2, ICurve2D c3, GeoPoint2D p1, GeoPoint2D p2, GeoPoint2D p3)
         {
 
-            //List<ICurve2D> sortedCurves = new List<ICurve2D>();
-            //if (c1 is Line2D) sortedCurves.Insert(0, c1);
-            //else if (c1 is Circle2D) sortedCurves.Add(c1); // Arc2D ist abgeleitet von Circle2D
-            //if (c2 is Line2D) sortedCurves.Insert(0, c2);
-            //else if (c2 is Circle2D) sortedCurves.Add(c2); // Arc2D ist abgeleitet von Circle2D
-            //if (c3 is Line2D) sortedCurves.Insert(0, c3);
-            //else if (c3 is Circle2D) sortedCurves.Add(c3); // Arc2D ist abgeleitet von Circle2D
-            //if (sortedCurves.Count == 3)
-            //{
-            //    if (sortedCurves[2] is Line2D) return TangentCircleLLL(sortedCurves[0] as Line2D, sortedCurves[1] as Line2D, sortedCurves[2] as Line2D);
-            //    else if (sortedCurves[1] is Line2D) return TangentCircleLLC(sortedCurves[0] as Line2D, sortedCurves[1] as Line2D, sortedCurves[2] as Circle2D);
-            //    else if (sortedCurves[0] is Line2D) return TangentCircleLCC(sortedCurves[0] as Line2D, sortedCurves[1] as Circle2D, sortedCurves[2] as Circle2D);
-            //    else return TangentCircleCCC(sortedCurves[0] as Circle2D, sortedCurves[1] as Circle2D, sortedCurves[2] as Circle2D);
-            //}
-
             int so = 0;
             if (c1 is Circle2D) so = so + 1;
             else if (!(c1 is Line2D)) return null;
@@ -392,8 +371,8 @@ namespace CADability.Curve2D
                 }
                 else
                     if (pf.Length == 1)
-                    res[4 * i + 1] = pf[0];
-                else res[4 * i + 1] = new GeoPoint2D(c1.Center, c1.Radius, (Angle)0);
+                        res[4 * i + 1] = pf[0];
+                    else res[4 * i + 1] = new GeoPoint2D(c1.Center, c1.Radius, (Angle)0);
                 pf = c2.PerpendicularFoot(centers[i]);
                 if (pf.Length == 2)
                 {
@@ -408,8 +387,8 @@ namespace CADability.Curve2D
                 }
                 else
                     if (pf.Length == 1)
-                    res[4 * i + 2] = pf[0];
-                else res[4 * i + 2] = new GeoPoint2D(c2.Center, c2.Radius, (Angle)0);
+                        res[4 * i + 2] = pf[0];
+                    else res[4 * i + 2] = new GeoPoint2D(c2.Center, c2.Radius, (Angle)0);
                 pf = c3.PerpendicularFoot(centers[i]);
                 if (pf.Length == 2)
                 {
@@ -424,11 +403,126 @@ namespace CADability.Curve2D
                 }
                 else
                     if (pf.Length == 1)
-                    res[4 * i + 3] = pf[0];
-                else res[4 * i + 3] = new GeoPoint2D(c3.Center, c3.Radius, (Angle)0);
+                        res[4 * i + 3] = pf[0];
+                    else res[4 * i + 3] = new GeoPoint2D(c3.Center, c3.Radius, (Angle)0);
             }
             return res;
         }
+
+
+        private static List<(double x, double y, double r)> TangentCircleLCCSpecialCase(double y1, double x2, double y2, double r2)
+        {
+            var results = new List<(double x, double y, double r)>();
+
+            // Alle 4 Vorzeichenkombinationen: s1 ∈ {+1,-1}, s2 ∈ {+1,-1}
+            // s=+1: Außentangente, s=-1: Innentangente
+            foreach (int s1 in new[] { +1, -1 })
+                foreach (int s2 in new[] { +1, -1 })
+                {
+                    // y = (x² + y1² - 1) / (2*(y1 + s1))        [aus Kreis 1]
+                    // y = (x² - 2*x2*x + x2² + y2² - r2²) / (2*(y2 + s2*r2))  [aus Kreis 2]
+                    //
+                    // Gleichsetzen: A1*(x² + C1) = A2*(x² - 2*x2*x + C2)
+                    // mit A1 = 1/(2*(y1+s1)),  C1 = y1²-1
+                    //     A2 = 1/(2*(y2+s2*r2)), C2 = x2²+y2²-r2²
+
+                    double denom1 = 2.0 * (y1 + s1);
+                    double denom2 = 2.0 * (y2 + s2 * r2);
+
+                    if (Math.Abs(denom1) < 1e-12 || Math.Abs(denom2) < 1e-12)
+                        continue; // Entartet (Mittelpunkt liegt auf Linie)
+
+                    double C1 = y1 * y1 - 1.0;
+                    double C2 = x2 * x2 + y2 * y2 - r2 * r2;
+
+                    // A1*(x² + C1) = A2*(x² - 2*x2*x + C2)
+                    // (A1-A2)*x² + 2*A2*x2*x + (A1*C1 - A2*C2) = 0
+                    double A1 = 1.0 / denom1;
+                    double A2 = 1.0 / denom2;
+
+                    double a = A1 - A2;
+                    double b = 2.0 * A2 * x2;
+                    double c = A1 * C1 - A2 * C2;
+
+                    List<double> xSols;
+
+                    if (Math.Abs(a) < 1e-12)
+                    {
+                        // Linearer Fall: b*x + c = 0
+                        if (Math.Abs(b) < 1e-12) continue;
+                        xSols = new List<double> { -c / b };
+                    }
+                    else
+                    {
+                        // Quadratisch: a*x² + b*x + c = 0
+                        double disc = b * b - 4.0 * a * c;
+                        if (disc < 0) continue; // Keine reellen Lösungen
+                        double sqrtD = Math.Sqrt(disc);
+                        xSols = new List<double>
+                {
+                    (-b + sqrtD) / (2.0 * a),
+                    (-b - sqrtD) / (2.0 * a)
+                };
+                    }
+
+                    foreach (double x in xSols)
+                    {
+                        double y = (x * x + C1) / denom1;
+                        double r = y; // r = y (Abstand zur x-Achse)
+
+                        if (r < -1e-9) continue; // Kreis unterhalb der Linie → ungültig
+
+                        results.Add((x, y, r));
+                    }
+                }
+
+            return results;
+        }
+
+        private static GeoPoint2D[] TangentCircleLCCNew(Line2D line, Circle2D circ2, Circle2D circ3)
+        {
+            bool exchangeCircles = false;
+            if (circ2.Radius < circ3.Radius) // maybe one radius is 0, but not both
+            {
+                (circ2, circ3) = (circ3, circ2);
+                exchangeCircles = true;
+            }
+            double factor = 1 / circ2.Radius;
+            ModOp2D scale = ModOp2D.Scale(factor);
+            Line2D l1 = line.GetModified(scale) as Line2D;
+            Circle2D c2 = circ2.GetModified(scale) as Circle2D;
+            Circle2D c3 = circ3.GetModified(scale) as Circle2D;
+            ModOp2D move1 = ModOp2D.Translate(-l1.StartPoint.ToVector());
+            l1 = l1.GetModified(move1) as Line2D;
+            c2 = c2.GetModified(move1) as Circle2D;
+            c3 = c3.GetModified(move1) as Circle2D;
+            ModOp2D rotate = ModOp2D.Rotate(new SweepAngle(l1.StartDirection, GeoVector2D.XAxis));
+            l1 = l1.GetModified(rotate) as Line2D;
+            c2 = c2.GetModified(rotate) as Circle2D;
+            c3 = c3.GetModified(rotate) as Circle2D;
+            ModOp2D move2 = ModOp2D.Translate(-c2.Center.x, 0);
+            l1 = l1.GetModified(move2) as Line2D;
+            c2 = c2.GetModified(move2) as Circle2D;
+            c3 = c3.GetModified(move2) as Circle2D;
+            // this transforms the situation into a situation where the line is the xaxis, c2 has radius 1 and c2.Center.x==0
+            ModOp2D total = move2 * rotate * move1 * scale;
+            List<(double x, double y, double r)> sol = TangentCircleLCCSpecialCase(c2.Center.y, c3.Center.x, c3.Center.y, c3.Radius);
+            ModOp2D reverse = total.GetInverse();
+            List<GeoPoint2D> res = [];
+            for (int i = 0; i < sol.Count; i++)
+            {
+                if (exchangeCircles) (circ2, circ3) = (circ3, circ2);
+
+                GeoPoint2D c = reverse * new GeoPoint2D(sol[i].x, sol[i].y);
+                double r = sol[i].r / factor;
+                GeoPoint2D fp1 = line.PerpendicularFoot(c).MinBy(p => Math.Abs(r - (p | c)));
+                GeoPoint2D fp2 = circ2.PerpendicularFoot(c).MinBy(p => Math.Abs(r - (p | c)));
+                GeoPoint2D fp3 = circ3.PerpendicularFoot(c).MinBy(p => Math.Abs(r - (p | c)));
+                res.AddRange([c, fp1, fp2, fp3]);
+            }
+            return res.ToArray();
+        }
+
         private static GeoPoint2D[] TangentCircleLCC(Line2D l1, Circle2D c2, Circle2D c3)
         {
             GeoPoint2D[] centers;
@@ -453,8 +547,8 @@ namespace CADability.Curve2D
                 }
                 else
                     if (pf.Length == 1)
-                    res[4 * i + 2] = pf[0];
-                else res[4 * i + 2] = new GeoPoint2D(c2.Center, c2.Radius, (Angle)0);
+                        res[4 * i + 2] = pf[0];
+                    else res[4 * i + 2] = new GeoPoint2D(c2.Center, c2.Radius, (Angle)0);
                 pf = c3.PerpendicularFoot(centers[i]);
                 if (pf.Length == 2)
                 {
@@ -469,8 +563,8 @@ namespace CADability.Curve2D
                 }
                 else
                     if (pf.Length == 1)
-                    res[4 * i + 3] = pf[0];
-                else res[4 * i + 3] = new GeoPoint2D(c3.Center, c3.Radius, (Angle)0);
+                        res[4 * i + 3] = pf[0];
+                    else res[4 * i + 3] = new GeoPoint2D(c3.Center, c3.Radius, (Angle)0);
             }
             return res;
         }
@@ -499,8 +593,8 @@ namespace CADability.Curve2D
                 }
                 else
                     if (pf.Length == 1)
-                    res[4 * i + 3] = pf[0];
-                else res[4 * i + 3] = new GeoPoint2D(c3.Center, c3.Radius, (Angle)0);
+                        res[4 * i + 3] = pf[0];
+                    else res[4 * i + 3] = new GeoPoint2D(c3.Center, c3.Radius, (Angle)0);
             }
             return res;
         }
@@ -562,6 +656,37 @@ namespace CADability.Curve2D
             return SimpleMinimumDistance(first, second, out p1, out p2);
         }
 
+        /// <summary>
+        /// Checks whether a <see cref="GeneralCurve2D"/> is in fact a straight line from its start point to its end point.
+        /// Most curves are rejected by the cheap tests at a few points; only a curve which passes them is sampled densely.
+        /// The test points must not be simple fractions like 0.25 or 0.5 only: a sine-like curve (e.g. the intersection of
+        /// two cylinders in the uv system of one of them) crosses its chord exactly at such parameters.
+        /// </summary>
+        public static bool IsLinear(ICurve2D curve)
+        {
+            if (!(curve is GeneralCurve2D)) return false;
+            GeoPoint2D sp = curve.StartPoint, ep = curve.EndPoint;
+            double length = sp | ep;
+            if (length < Precision.eps) return false; // closed or degenerate, not a line
+            GeoVector2D dir = (1.0 / length) * (ep - sp);
+            bool onChord(double t)
+            {
+                GeoVector2D v = curve.PointAt(t) - sp;
+                double along = v * dir;
+                if (along < -Precision.eps || along > length + Precision.eps) return false; // goes beyond the chord
+                return Math.Abs(v.x * dir.y - v.y * dir.x) <= Precision.eps;
+            }
+            // cheap pre-tests: the middle point and a few points with parameters, which are not simple fractions
+            foreach (double t in preTestParameters)
+                if (!onChord(t)) return false;
+            // the curve passed the pre-tests, it is very probably linear: confirm it with a denser sampling
+            const int n = 16;
+            for (int i = 0; i < n; i++)
+                if (!onChord((i + 0.2763932) / n)) return false;
+            return true;
+        }
+        // 0.5 and the golden section points of [0,1] and of its halves: no simple fractions, where a periodic curve would cross its chord
+        private static readonly double[] preTestParameters = { 0.5, 0.381966011, 0.854101966, 0.145898034, 0.618033989 };
         public static bool NearestPoint(GeoPoint2DWithParameter[] points, GeoPoint2D selectionPoint, out GeoPoint2DWithParameter nearestPoint)
         {
             double dist = double.MaxValue; // Entfernung vom selectionPoint für Schnittpunkte

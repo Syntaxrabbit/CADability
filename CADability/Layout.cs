@@ -1,9 +1,7 @@
-﻿#if !WEBASSEMBLY
-using CADability.Attribute;
+﻿using CADability.Attribute;
 using CADability.Shapes;
 using System;
 using System.Collections;
-using System.Drawing.Printing;
 using System.Runtime.Serialization;
 
 namespace CADability
@@ -22,9 +20,10 @@ namespace CADability
         private double paperWidth;
         private double paperHeight;
         /// <summary>
-        /// The printer settings.
+        /// The page settings of this layout for printing, saved with the layout. Null if the layout has none: then the
+        /// page settings of the project (<see cref="Project.DefaultPageSetup"/>) are used.
         /// </summary>
-        public PageSettings pageSettings; // kommt vom PrintDocument, kann auch null sein, ist Serializable
+        public PageSetup PageSetup { get; set; }
         internal Project project;
         /// <summary>
         /// Creates an empty Layout
@@ -35,6 +34,9 @@ namespace CADability
             this.project = project;
             patches = new LayoutPatch[0];
         }
+        /// <summary>
+        /// Finalizer without effect; the layout does not own unmanaged resources.
+        /// </summary>
         ~Layout()
         {
         }
@@ -59,6 +61,14 @@ namespace CADability
         {
             AddPatch(model, projection, area, null);
         }
+        /// <summary>
+        /// Adds a patch to the layout like <see cref="AddPatch(Model, Projection, Border)"/> (all layers of the project visible) and connects it to
+        /// a <see cref="LayoutView"/> that is currently showing this layout, so that the new patch appears in the property page of that view.
+        /// </summary>
+        /// <param name="model">The model for the patch</param>
+        /// <param name="projection">The projection for the model, including the scaling and the placement on the paper</param>
+        /// <param name="area">The area on the paper to which the patch is clipped, null for the whole paper</param>
+        /// <param name="layoutView">The view to connect the patch with, may be null</param>
         public void AddPatch(Model model, Projection projection, Border area, LayoutView layoutView)
         {
             ArrayList al = new ArrayList(patches);
@@ -72,10 +82,10 @@ namespace CADability
             patches = (LayoutPatch[])al.ToArray(typeof(LayoutPatch));
         }
         /// <summary>
-		/// Removes the patch with the given index
-		/// </summary>
-		/// <param name="index"></param>
-		public void RemovePatch(int index)
+        /// Removes the patch with the given index
+        /// </summary>
+        /// <param name="index"></param>
+        public void RemovePatch(int index)
         {
             ArrayList al = new ArrayList(patches);
             al.RemoveAt(index);
@@ -88,9 +98,9 @@ namespace CADability
             patches = (LayoutPatch[])al.ToArray(typeof(LayoutPatch));
         }
         /// <summary>
-		/// Returns the number of the patches
-		/// </summary>
-		public int PatchCount
+        /// Returns the number of the patches
+        /// </summary>
+        public int PatchCount
         {
             get { return patches.Length; }
         }
@@ -123,11 +133,31 @@ namespace CADability
         /// <summary>
         /// Horizontal positioning
         /// </summary>
-        public enum HorizontalCenter { left, center, right, unchanged }
+        public enum HorizontalCenter
+        {
+            /// <summary>Align the left edge of the model extent with the left edge of the area</summary>
+            left,
+            /// <summary>Center the model extent horizontally in the area</summary>
+            center,
+            /// <summary>Align the right edge of the model extent with the right edge of the area</summary>
+            right,
+            /// <summary>Keep the current horizontal position</summary>
+            unchanged
+        }
         /// <summary>
         /// Vertical positioning
         /// </summary>
-        public enum VerticalCenter { bottom, center, top, unchanged }
+        public enum VerticalCenter
+        {
+            /// <summary>Align the bottom edge of the model extent with the bottom edge of the area</summary>
+            bottom,
+            /// <summary>Center the model extent vertically in the area</summary>
+            center,
+            /// <summary>Align the top edge of the model extent with the top edge of the area</summary>
+            top,
+            /// <summary>Keep the current vertical position</summary>
+            unchanged
+        }
         /// <summary>
         /// Centers the patch with the given index according to the horizontal and vertical 
         /// center mode. If scale is 0.0 the current scaling remains unchanged.
@@ -194,6 +224,7 @@ namespace CADability
         /// Places the patch on the paper leaving the scalinfactor unchanged. The parameters 
         /// specify the position of the model origin on the paper.
         /// </summary>
+        /// <param name="index">Index of the patch in the list of patches of this layout</param>
         /// <param name="xPos">horizontal position of the origin</param>
         /// <param name="yPos">vertical position of the origin</param>
         public void MovePatch(int index, double xPos, double yPos)
@@ -209,6 +240,7 @@ namespace CADability
         /// <summary>
         /// Marks the given Layer as visible in the context of this ProjectedModel.
         /// </summary>
+        /// <param name="index">Index of the patch in the list of patches of this layout</param>
         /// <param name="l">The layer</param>
         public void AddVisibleLayer(int index, Layer l)
         {
@@ -217,6 +249,7 @@ namespace CADability
         /// <summary>
         /// Marks the given Layer as invisible in the context of this ProjectedModel.
         /// </summary>
+        /// <param name="index">Index of the patch in the list of patches of this layout</param>
         /// <param name="l">The layer</param>
         public void RemoveVisibleLayer(int index, Layer l)
         {
@@ -225,6 +258,7 @@ namespace CADability
         /// <summary>
         /// Determins whether the given <see cref="Layer"/> is marked visible in the context of this ProjectedModel.
         /// </summary>
+        /// <param name="index">Index of the patch in the list of patches of this layout</param>
         /// <param name="l">The layer</param>
         public bool IsLayerVisible(int index, Layer l)
         {
@@ -285,6 +319,12 @@ namespace CADability
             }
         }
 #region ISerializable Members
+        /// <summary>
+        /// Constructor for the legacy binary deserialization (<see cref="ISerializable"/>): restores the name, the patches, the paper size and the
+        /// page settings. The project is set by the <see cref="Project"/> that contains the layout.
+        /// </summary>
+        /// <param name="info">The serialized data</param>
+        /// <param name="context">The source of the deserialization</param>
         protected Layout(SerializationInfo info, StreamingContext context)
         {
             SerializationInfoEnumerator e = info.GetEnumerator();
@@ -304,8 +344,11 @@ namespace CADability
                     case "paperHeight":
                         paperHeight = (double)e.Value;
                         break;
-                    case "PageSettings":
-                        pageSettings = e.Value as PageSettings;
+                    case "PageSetup":
+                        PageSetup = e.Value as PageSetup;
+                        break;
+                    case "PageSettings": // 1.x: a serialized GDI+ PageSettings
+                        if (PageSetup == null) PageSetup = PageSetup.FromSerialized(e.Value);
                         break;
                 }
             }
@@ -318,10 +361,9 @@ namespace CADability
             info.AddValue("Patches", patches, typeof(LayoutPatch[]));
             info.AddValue("paperWidth", paperWidth, typeof(double));
             info.AddValue("paperHeight", paperHeight, typeof(double));
-            if (pageSettings != null) info.AddValue("PageSettings", pageSettings);
+            if (PageSetup != null) info.AddValue("PageSetup", PageSetup);
         }
 
 #endregion
     }
 }
-#endif

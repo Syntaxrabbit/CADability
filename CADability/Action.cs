@@ -5,14 +5,8 @@ using CADability.UserInterface;
 using System;
 using System.Collections;
 using System.Collections.Generic;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
-using Wintellect.PowerCollections;
 using MouseEventArgs = CADability.Substitutes.MouseEventArgs;
 using DragEventArgs = CADability.Substitutes.DragEventArgs;
 using MouseButtons = CADability.Substitutes.MouseButtons;
@@ -28,8 +22,8 @@ namespace CADability.Actions
         bool IsLayerVisible(Layer l);
         Layer[] GetVisibleLayers();
         bool AllowContextMenu { get; }
-        void SetAdditionalExtent(BoundingCube bc);
-        void MakeEverythingTranparent(bool transparent);
+        void SetAdditionalExtent(BoundingBox bc);
+        void MakeEverythingTransparent(bool transparent);
     }
 
     /// <summary>
@@ -131,7 +125,7 @@ namespace CADability.Actions
         protected Action()
         {
             autoCursor = true; // oder?
-            changeTabInControlCenter = false; // erstmal...
+            changeTabInControlCenter = true; // changed to true because of ShapeIt
             cursor = new Dictionary<SnapPointFinder.DidSnapModes, string>();
             cursor[SnapPointFinder.DidSnapModes.DidNotSnap] = "Pen";
             cursor[SnapPointFinder.DidSnapModes.DidSnapToIntersectionPoint] = "DartIntersect";
@@ -555,8 +549,8 @@ namespace CADability.Actions
             return ActiveDrawingPlane.ToGlobal(a.Direction);
         }
         /// <summary>
-        /// Liefert ein Größe im Koordinatensystem des Modells, die in etwa dem aktuell dargestellten
-        /// Ausschnitt entspricht.
+        /// A length in the coordinate system of the model that corresponds roughly to the part of the model currently
+        /// shown in the active view (the mean of the width and height of the view in model units).
         /// </summary>
         internal double WorldViewSize
         {
@@ -574,10 +568,19 @@ namespace CADability.Actions
         {
             get
             {
+                if (overrideDrawingPlane.IsValid()) return overrideDrawingPlane;
                 if (CurrentMouseView != null)
                     return CurrentMouseView.Projection.DrawingPlane;
                 else
                     return actionStack.Frame.ActiveView.Projection.DrawingPlane;
+            }
+        }
+        private Plane overrideDrawingPlane = Plane.Invalid;
+        public Plane OverrideDrawingPlane
+        {
+            set
+            {
+                overrideDrawingPlane = value;
             }
         }
         /// <summary>
@@ -614,7 +617,7 @@ namespace CADability.Actions
             int pickRadius = Frame.GetIntSetting("Select.PickRadius", 5);
             Projection.PickArea pa = vw.Projection.GetPickSpace(new Rectangle(mousePoint.X - pickRadius, mousePoint.Y - pickRadius, pickRadius * 2, pickRadius * 2));
             IActionInputView pm = vw as IActionInputView;
-            GeoObjectList fromquadtree = vw.Model.GetObjectsFromRect(pa, new Set<Layer>(pm.GetVisibleLayers()), PickMode.normal, null);
+            GeoObjectList fromquadtree = vw.Model.GetObjectsFromRect(pa, new HashSet<Layer>(pm.GetVisibleLayers()), PickMode.normal, null);
 
             foreach (IGeoObject go in fromquadtree)
             {
@@ -651,6 +654,10 @@ namespace CADability.Actions
                 actionStack.RemoveActiveAction();
             }
         }
+        /// <summary>
+        /// The action below this one on the action stack, i.e. the action that was active before this one was set and
+        /// becomes active again when this one is removed. Null if there is none or this action is not on the stack.
+        /// </summary>
         public Action PreviousAction
         {
             get
@@ -693,8 +700,8 @@ namespace CADability.Actions
         /// <summary>
         /// Override if your action needs to handle menu selection changes (very rare)
         /// </summary>
-        /// <param name="MenuId"></param>
-        /// <param name="selected"></param>
+        /// <param name="selectedMenuItem">the menu item that was selected or deselected</param>
+        /// <param name="selected">true, if selected, false if deselected</param>
         public virtual void OnSelected(MenuWithHandler selectedMenuItem, bool selected) { }
         #endregion
     }

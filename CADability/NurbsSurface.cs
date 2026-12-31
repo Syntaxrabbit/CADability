@@ -6,7 +6,6 @@ using System.Collections.Generic;
 using System.Runtime.Serialization;
 using System.Text;
 using System.Threading;
-using Wintellect.PowerCollections;
 using MathNet.Numerics.LinearAlgebra.Factorization;
 
 namespace CADability.GeoObject
@@ -36,50 +35,45 @@ namespace CADability.GeoObject
         private ISurface simpleSurface = null;
         private ModOp2D toSimpleSurface;
         private bool simpleSurfaceChecked = false;
-        // Kurven  mit festem u bzw. v, die schon mal berechnet wurden
-        private WeakReference fixedUCurves;
-        private WeakReference fixedVCurves;
-        private WeakReference cubeHull;
         private WeakReference uSingularities, vSingularities;
-        private new BoxedSurface boxedSurface
-        {
-            get
-            {
-                BoundingRect extent = new BoundingRect();
-                GetNaturalBounds(out extent.Left, out extent.Right, out extent.Bottom, out extent.Top);
-                if (cubeHull == null) cubeHull = new WeakReference(new BoxedSurface(this, extent));
-                BoxedSurface ch = null;
-                try
-                {
-                    if (cubeHull.Target != null)
-                    {
-                        ch = cubeHull.Target as BoxedSurface;
-                    }
-                }
-                catch (InvalidOperationException) { }
-                if (ch == null)
-                {   // wurde bereits gelöscht
-                    ch = new BoxedSurface(this, extent);
-                    cubeHull.Target = ch;
-                }
-#if DEBUG
-                BoxedSurfaceEx bex = new BoxedSurfaceEx(this, extent);
-#endif
-                return ch;
-            }
-        }
+        // cached bounding boxes of the knot span patches, see GetPatchExtent(int, int, bool).
+        // BoundingBox.Empty marks a not yet computed entry
+        private BoundingBox[,] knotSpanExtent;
+        // the hull of the surface this one was cloned from: copied when the hull of this surface is needed, see Clone
+        private ParallelepipedHull hullOfOriginal;
         private new void InvalidateSecondaryData()
         {
-            fixedUCurves = null;
-            fixedVCurves = null;
-            cubeHull = null;
+            hullOfOriginal = null;
             nubs = null;
             nurbs = null;
             simpleSurface = null;
             simpleSurfaceChecked = false;
-            boxedSurfaceEx = null;
+            parallelepipedHull = null;
             uSingularities = null;
             vSingularities = null;
+            knotSpanExtent = null;
+        }
+        internal override ParallelepipedHull ParallelepipedHull
+        {
+            get
+            {
+                // The hull of the original only fits, when it covers the extent this surface would build its own hull for: the
+                // domain of the clone may have been set differently, or the original may have had a provisional domain when it
+                // was cloned (while a face is read from a file, its domain grows from vertex to vertex, see
+                // Face.SerializationDone, and the hull built in between covers only a single point)
+                if (parallelepipedHull == null && hullOfOriginal != null && Covers(hullOfOriginal.Extent, HullExtent())) parallelepipedHull = new ParallelepipedHull(hullOfOriginal, this);
+                hullOfOriginal = null;
+                return base.ParallelepipedHull;
+            }
+        }
+        /// <summary>
+        /// Whether the uv rectangle <paramref name="have"/> contains <paramref name="needed"/>, up to a tiny fraction of its size.
+        /// </summary>
+        private static bool Covers(BoundingRect have, BoundingRect needed)
+        {
+            if (have.IsEmpty() || needed.IsEmpty()) return false;
+            double du = (have.Right - have.Left) * 1e-6, dv = (have.Top - have.Bottom) * 1e-6;
+            return needed.Left >= have.Left - du && needed.Right <= have.Right + du && needed.Bottom >= have.Bottom - dv && needed.Top <= have.Top + dv;
         }
 
         private bool hasSimpleSurface
@@ -88,7 +82,7 @@ namespace CADability.GeoObject
             {
                 if (!simpleSurfaceChecked)
                 {
-                    BoundingCube polesext = BoundingCube.EmptyBoundingCube;
+                    BoundingBox polesext = BoundingBox.Empty;
                     foreach (GeoPoint point in poles)
                     {
                         polesext.MinMax(point);
@@ -368,9 +362,17 @@ namespace CADability.GeoObject
             InvalidateSecondaryData();
             Init(); // im Falle von Periodic stimmt die größe der Poles nicht
 #if DEBUG
-            GeoPoint dbg = PointAt(new GeoPoint2D(this.uKnots[0], this.vKnots[0]));
+            GeoPoint dbg = PointAt(new GeoPoint2D(this.uKnots[uKnots.Length-1], this.vKnots[0]));
 #endif
         }
+        /// <summary>
+        /// Creates a NURBS surface which passes through the provided ellipses (or circles), e.g. the cross sections of a pipe along a
+        /// curved path. The u parameter follows the ellipses (the surface is rational of degree 2 in u), the v parameter runs from the
+        /// first to the last ellipse (degree 3, interpolated through the poles of the ellipses). All ellipses must have the same shape
+        /// (full ellipses or the same kind of arc) so that their BSpline representations have the same number of poles.
+        /// </summary>
+        /// <param name="throughEllis">The ellipses the surface passes through, in the order of the v parameter</param>
+        /// <param name="knots">Optional v parameter values for the ellipses; when null they are derived from the distances of the poles</param>
         public NurbsSurface(Ellipse[] throughEllis, double[] knots=null)
         {
             GeoPoint[,] rawpoles = null;
@@ -477,11 +479,11 @@ namespace CADability.GeoObject
             this.uMults = um.ToArray();
             this.vKnots = vk.ToArray();
             this.vMults = vm.ToArray();
-            this.uPeriodic = true;
+            this.uPeriodic = !throughEllis[0].IsArc;
 
             Init();
 #if DEBUG
-            BoxedSurfaceEx bex = this.BoxedSurfaceEx;
+            ParallelepipedHull bex = this.ParallelepipedHull;
             Face dbg = this.DebugAsFace;
             dbg.AssureTriangles(0.1);
             DebuggerContainer dct = dbg.DebugTriangulation3D;
@@ -542,6 +544,18 @@ namespace CADability.GeoObject
             return new NurbsSurface(poles, weights, uknots, vknots, udegree, 3, false, false);
         }
 
+        /// <summary>
+        /// Creates a NURBS surface which interpolates the provided points, like the constructor without knots: the surface contains the
+        /// points exactly and is smoothly interpolated in between. The parameters <paramref name="uKnots"/> and <paramref name="vKnots"/>
+        /// are currently ignored; the parameter values of the points are derived from the chord lengths of the point rows and columns.
+        /// </summary>
+        /// <param name="throughPoints">Points to be interpolated; the first index is the u direction, the second the v direction</param>
+        /// <param name="maxUDegree">The maximum degree in u (reduced when there are fewer points)</param>
+        /// <param name="maxVDegree">The maximum degree in v (reduced when there are fewer points)</param>
+        /// <param name="uKnots">Intended as the parameter values of the points in u direction, currently ignored</param>
+        /// <param name="vKnots">Intended as the parameter values of the points in v direction, currently ignored</param>
+        /// <param name="uPeriodic">True when the surface is closed in u direction (the last row of points connects to the first)</param>
+        /// <param name="vPeriodic">True when the surface is closed in v direction (the last column of points connects to the first)</param>
         public NurbsSurface(GeoPoint[,] throughPoints, int maxUDegree, int maxVDegree, double[] uKnots, double[] vKnots, bool uPeriodic, bool vPeriodic)
         {   // 1. Index ist u, 2. Index ist V
             int ulength = throughPoints.GetLength(0);
@@ -839,283 +853,89 @@ namespace CADability.GeoObject
             vPeriodic = vperiodic;
         }
         int induv(int u, int v) { return u + upoles * v; }
+        /// <summary>
+        /// Creates the NURBS evaluator from the poles, weights, knots and multiplicities. There are two representations of a
+        /// periodic direction:
+        /// <list type="bullet">
+        /// <item>The usual one is a clamped surface which is closed in this direction (constructors and imports create it that
+        /// way). The knots fit the poles (number of knots = number of poles + degree + 1) and the evaluator works on exactly
+        /// this data. The periodicity only means that a parameter outside the knot span is moved by the period into the span
+        /// before the evaluation (see <see cref="PointAt"/>).</item>
+        /// <item>The compact periodic representation has fewer knots: n distinct poles and the knots of one period. Here the
+        /// first poles are appended (wrapped around) and the knots are extended by one period on both sides.</item>
+        /// </list>
+        /// Which representation is used is decided by the data, not by the flags alone, so setting the flags of a clamped surface
+        /// (<see cref="SetPeriodic"/>) does not change the evaluator and <see cref="Clone"/> reproduces the surface.
+        /// </summary>
         private void Init()
         {
-            List<double> uknotslist = new List<double>();
-            for (int i = 0; i < uKnots.Length; ++i)
-            {
-                for (int j = 0; j < uMults[i]; ++j)
-                {
-                    uknotslist.Add(uKnots[i]);
-                }
-            }
-            if (uPeriodic)
-            {
-                double dknot = uKnots[uKnots.Length - 1] - uKnots[0];
-                // letztlich ist es komisch, dass zwei knoten vornedran müssen
-                // ACHTUNG auf 1 geändert, warum ist das bei Surface 1 und bei Curve 2
-                // das gibt keine Logik!!!
-                //for (int i = 0; i < 1; ++i) 
-                //{
-                //    uknotslist.Insert(0, uknotslist[uknotslist.Count - uDegree - i] - dknot);
-                //}
-                //for (int i = 0; i < 2 * uDegree - 2; ++i)
-                //{
-                //    // hier "-1" zu gefügt wg Datei "prova filo.igs"
-                //    uknotslist.Add(uknotslist[2 * (uDegree - 1) -1 + i] + dknot);
-                //}
-                // Neu:
-                int secondknotindex = uMults[0];
-                for (int i = 0; i <= uDegree - uMults[0]; ++i)
-                {
-                    uknotslist.Insert(0, uknotslist[uknotslist.Count - uDegree - i] - dknot);
-                    ++secondknotindex;
-                }
-                while (uknotslist.Count - uDegree - 1 < poles.GetLength(0) + uDegree)
-                {
-                    uknotslist.Add(uknotslist[secondknotindex] + dknot);
-                    ++secondknotindex;
-                }
-            }
-            List<double> vknotslist = new List<double>();
-            for (int i = 0; i < vKnots.Length; ++i)
-            {
-                for (int j = 0; j < vMults[i]; ++j)
-                {
-                    vknotslist.Add(vKnots[i]);
-                }
-            }
-            if (vPeriodic)
-            {
-                double dknot = vKnots[vKnots.Length - 1] - vKnots[0];
-                // letztlich ist es komisch, dass zwei knoten vornedran müssen
-                //for (int i = 0; i < 1; ++i) // 
-                //{
-                //    vknotslist.Insert(0, vknotslist[vknotslist.Count - vDegree - i] - dknot);
-                //}
-                //for (int i = 0; i < 2 * vDegree - 2; ++i)
-                //{
-                //    // hier "-1" zu gefügt wg Datei "prova filo.igs"
-                //    vknotslist.Add(vknotslist[2 * (vDegree - 1) -1 + i] + dknot);
-                //}
-                int secondknotindex = vMults[0];
-                for (int i = 0; i <= vDegree - vMults[0]; ++i)
-                {
-                    vknotslist.Insert(0, vknotslist[vknotslist.Count - vDegree - i] - dknot);
-                    ++secondknotindex;
-                }
-                while (vknotslist.Count - vDegree - 1 < poles.GetLength(1) + vDegree)
-                {
-                    vknotslist.Add(vknotslist[secondknotindex] + dknot);
-                    ++secondknotindex;
-                }
-            }
+            List<double> uknotslist = ExpandKnots(uKnots, uMults);
+            List<double> vknotslist = ExpandKnots(vKnots, vMults);
+            int numU = poles.GetLength(0);
+            int numV = poles.GetLength(1);
+            // a periodic direction in compact representation: the knots do not suffice for the poles
+            bool wrapU = uPeriodic && uknotslist.Count - uDegree - 1 < numU;
+            bool wrapV = vPeriodic && vknotslist.Count - vDegree - 1 < numV;
+            if (wrapU) uknotslist = PeriodicKnots(uknotslist, uMults[0], uDegree, numU);
+            if (wrapV) vknotslist = PeriodicKnots(vknotslist, vMults[0], vDegree, numV);
+            upoles = wrapU ? numU + uDegree : numU;
+            vpoles = wrapV ? numV + vDegree : numV;
             if (weights == null || !isRational)
             {
-                GeoPoint[] npoles;
-                if (uPeriodic && vPeriodic)
+                GeoPoint[] npoles = new GeoPoint[upoles * vpoles];
+                for (int i = 0; i < upoles; ++i)
+                    for (int j = 0; j < vpoles; ++j)
                 {
-                    upoles = poles.GetLength(0) + uDegree;
-                    vpoles = poles.GetLength(1) + vDegree;
-                    npoles = new GeoPoint[upoles * vpoles];
-                    for (int i = 0; i < poles.GetLength(0); ++i)
-                    {
-                        for (int j = 0; j < poles.GetLength(1); ++j)
-                        {
-                            npoles[induv(i, j)] = poles[i, j];
-                        }
-                        for (int j = 0; j < vDegree; ++j)
-                        {
-                            npoles[induv(i, poles.GetLength(1) + j)] = poles[i, j];
-                        }
-                    }
-                    for (int i = 0; i < uDegree; ++i)
-                    {
-                        for (int j = 0; j < poles.GetLength(1); ++j)
-                        {
-                            npoles[induv(poles.GetLength(0) + i, j)] = poles[i, j];
-                        }
-                        for (int j = 0; j < vDegree; ++j)
-                        {
-                            npoles[induv(poles.GetLength(0) + i, poles.GetLength(1) + j)] = poles[i, j];
-                        }
-                    }
-                }
-                else if (uPeriodic)
-                {
-                    //upoles = poles.GetLength(0) + 2 * uDegree - 2;
-                    //vpoles = poles.GetLength(1);
-                    //npoles = new GeoPoint[upoles * vpoles];
-                    //for (int j = 0; j < poles.GetLength(1); ++j)
-                    //{
-                    //    for (int i = 0; i < poles.GetLength(0); ++i)
-                    //    {
-                    //        npoles[induv(i, j)] = poles[i, j];
-                    //    }
-                    //    for (int i = 0; i < 2 * uDegree - 2; ++i)
-                    //    {
-                    //        npoles[induv(poles.GetLength(0) + i, j)] = poles[i, j];
-                    //    }
-                    //}
-                    // Jetzt besser:
-                    upoles = poles.GetLength(0) + uDegree;
-                    vpoles = poles.GetLength(1);
-                    npoles = new GeoPoint[upoles * vpoles];
-                    for (int j = 0; j < poles.GetLength(1); ++j)
-                    {
-                        for (int i = 0; i < poles.GetLength(0); ++i)
-                        {
-                            npoles[induv(i, j)] = poles[i, j];
-                        }
-                        for (int i = 0; i < uDegree; ++i)
-                        {
-                            npoles[induv(poles.GetLength(0) + i, j)] = poles[i, j];
-                        }
-                    }
-                }
-                else if (vPeriodic)
-                {
-                    upoles = poles.GetLength(0);
-                    vpoles = poles.GetLength(1) + vDegree;
-                    npoles = new GeoPoint[upoles * vpoles];
-                    for (int i = 0; i < poles.GetLength(0); ++i)
-                    {
-                        for (int j = 0; j < poles.GetLength(1); ++j)
-                        {
-                            npoles[induv(i, j)] = poles[i, j];
-                        }
-                        for (int j = 0; j < vDegree; ++j)
-                        {
-                            npoles[induv(i, poles.GetLength(1) + j)] = poles[i, j];
-                        }
-                    }
-                }
-                else
-                {
-                    upoles = poles.GetLength(0);
-                    vpoles = poles.GetLength(1);
-                    npoles = new GeoPoint[poles.GetLength(0) * poles.GetLength(1)];
-                    for (int i = 0; i < poles.GetLength(0); ++i)
-                        for (int j = 0; j < poles.GetLength(1); ++j)
-                        {
-                            npoles[induv(i, j)] = poles[i, j];
-                        }
+                        npoles[induv(i, j)] = poles[i % numU, j % numV];
                 }
                 this.nubs = new Nurbs<GeoPoint, GeoPointPole>(uDegree, vDegree, npoles, upoles, vpoles, uknotslist.ToArray(), vknotslist.ToArray());
                 nubs.InitDerivS();
             }
             else
             {
-                GeoPointH[] npoles;
-                if (uPeriodic && vPeriodic)
+                GeoPointH[] npoles = new GeoPointH[upoles * vpoles];
+                for (int i = 0; i < upoles; ++i)
+                    for (int j = 0; j < vpoles; ++j)
                 {
-                    upoles = poles.GetLength(0) + uDegree;
-                    vpoles = poles.GetLength(1) + vDegree;
-                    npoles = new GeoPointH[upoles * vpoles];
-                    for (int i = 0; i < poles.GetLength(0); ++i)
-                    {
-                        for (int j = 0; j < poles.GetLength(1); ++j)
-                        {
-                            npoles[induv(i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
-                        for (int j = 0; j < vDegree; ++j)
-                        {
-                            npoles[induv(i, poles.GetLength(1) + j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
-                    }
-                    for (int i = 0; i < uDegree; ++i)
-                    {
-                        for (int j = 0; j < poles.GetLength(1); ++j)
-                        {
-                            npoles[induv(poles.GetLength(0) + i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
-                        for (int j = 0; j < vDegree; ++j)
-                        {
-                            npoles[induv(poles.GetLength(0) + i, poles.GetLength(1) + j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
-                    }
-                }
-                else if (uPeriodic)
-                {
-                    //upoles = poles.GetLength(0) + 2 * uDegree - 2;
-                    //vpoles = poles.GetLength(1);
-                    //npoles = new GeoPointH[upoles * vpoles];
-                    //for (int j = 0; j < poles.GetLength(1); ++j)
-                    //{
-                    //    for (int i = 0; i < poles.GetLength(0); ++i)
-                    //    {
-                    //        npoles[induv(i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                    //    }
-                    //    for (int i = 0; i < 2 * uDegree - 2; ++i)
-                    //    {
-                    //        npoles[induv(poles.GetLength(0) + i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                    //    }
-                    //}
-                    // Test für neues System
-                    upoles = poles.GetLength(0) + uDegree;
-                    vpoles = poles.GetLength(1);
-                    npoles = new GeoPointH[upoles * vpoles];
-                    for (int j = 0; j < poles.GetLength(1); ++j)
-                    {
-                        for (int i = 0; i < poles.GetLength(0); ++i)
-                        {
-                            npoles[induv(i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
-                        for (int i = 0; i < uDegree; ++i)
-                        {
-                            npoles[induv(poles.GetLength(0) + i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
-                    }
-                }
-                else if (vPeriodic)
-                {
-                    //upoles = poles.GetLength(0);
-                    //vpoles = poles.GetLength(1) + 2 * vDegree - 2;
-                    //npoles = new GeoPointH[upoles * vpoles];
-                    //for (int i = 0; i < poles.GetLength(0); ++i)
-                    //{
-                    //    for (int j = 0; j < poles.GetLength(1); ++j)
-                    //    {
-                    //        npoles[induv(i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                    //    }
-                    //    for (int j = 0; j < 2 * vDegree - 2; ++j)
-                    //    {
-                    //        npoles[induv(i, poles.GetLength(1) + j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                    //    }
-                    //}
-                    upoles = poles.GetLength(0);
-                    vpoles = poles.GetLength(1) + vDegree;
-                    npoles = new GeoPointH[upoles * vpoles];
-                    for (int i = 0; i < poles.GetLength(0); ++i)
-                    {
-                        for (int j = 0; j < poles.GetLength(1); ++j)
-                        {
-                            npoles[induv(i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
-                        for (int j = 0; j < vDegree; ++j)
-                        {
-                            npoles[induv(i, poles.GetLength(1) + j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
-                    }
-                }
-                else
-                {
-                    upoles = poles.GetLength(0);
-                    vpoles = poles.GetLength(1);
-                    npoles = new GeoPointH[poles.GetLength(0) * poles.GetLength(1)];
-                    for (int i = 0; i < poles.GetLength(0); ++i)
-                        for (int j = 0; j < poles.GetLength(1); ++j)
-                        {
-                            npoles[induv(i, j)] = new GeoPointH(poles[i, j], weights[i, j]);
-                        }
+                        npoles[induv(i, j)] = new GeoPointH(poles[i % numU, j % numV], weights[i % numU, j % numV]);
                 }
                 this.nurbs = new Nurbs<GeoPointH, GeoPointHPole>(uDegree, vDegree, npoles, upoles, vpoles, uknotslist.ToArray(), vknotslist.ToArray());
                 nurbs.InitDerivS();
             }
-#if DEBUG
-            if (vKnots.Length == 1 || vKnots[0] == vKnots[vKnots.Length - 1])
-            { }
-#endif
+        }
+        private static List<double> ExpandKnots(double[] knots, int[] mults)
+        {
+            List<double> res = new List<double>();
+            for (int i = 0; i < knots.Length; ++i)
+            {
+                for (int j = 0; j < mults[i]; ++j)
+                {
+                    res.Add(knots[i]);
+                }
+            }
+            return res;
+        }
+        /// <summary>
+        /// Extends the knots of one period (compact periodic representation) to the knots of the surface with
+        /// <paramref name="numPoles"/> + <paramref name="degree"/> poles, where the first <paramref name="degree"/> poles are
+        /// appended at the end: the knots are continued by the period on both sides.
+        /// </summary>
+        private static List<double> PeriodicKnots(List<double> knots, int firstMult, int degree, int numPoles)
+        {
+            List<double> res = new List<double>(knots);
+            double period = knots[knots.Count - 1] - knots[0];
+            int secondknotindex = firstMult;
+            for (int i = 0; i <= degree - firstMult; ++i)
+            {
+                res.Insert(0, res[res.Count - degree - i] - period);
+                ++secondknotindex;
+            }
+            while (res.Count - degree - 1 < numPoles + degree)
+            {
+                res.Add(res[secondknotindex] + period);
+                ++secondknotindex;
+            }
+            return res;
         }
 
         private bool IsLine(IArray<GeoPoint> pnts, double precision)
@@ -1167,18 +987,37 @@ namespace CADability.GeoObject
                 return false;
             }
         }
+        /// <summary>
+        /// The minimum tolerance of <see cref="GetCanonicalForm"/> relative to the size of the poles: an exact representation of
+        /// an analytic surface deviates only by rounding errors. The caller decides which deviation is acceptable by the
+        /// precision, e.g. the STEP import passes the uncertainty of the file. A corpus run with a fixed tolerance of 1e-3
+        /// replaced many approximated cylinders, whose vertices then were not on the surface (inconsistent faces).
+        /// </summary>
+        internal static double CanonicalTolerance = 1e-6;
+        /// <summary>
+        /// Returns an analytic surface (plane, cylinder, cone, sphere or torus), which describes the same geometry as this
+        /// NURBS surface, or null. The surface is sampled on a 5x5 grid, which avoids singularities and the seam of a closed
+        /// surface. If the middle row and column are lines or circles, the type of the surface is derived from the rows and
+        /// columns and a candidate is fitted to the samples. A candidate is only accepted, when its distance to this surface
+        /// on a denser grid (9x9) does not exceed the tolerance (<paramref name="precision"/>, but at least
+        /// <see cref="CanonicalTolerance"/> times the size of the poles). The orientation of the result is the orientation
+        /// of this surface, its uv system is different.
+        /// </summary>
         public override ISurface GetCanonicalForm(double precision, BoundingRect? bounds)
         {
             double umin, umax, vmin, vmax;
             GetNaturalBounds(out umin, out umax, out vmin, out vmax);
             double[] us = GetUSingularities();
             double[] vs = GetVSingularities();
-            double[] upars = GetPars(umin, umax, IsUPeriodic, us, 5);
-            double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 5);
+            double[] upars = GetPars(umin, umax, IsUPeriodic, us, 5, out bool uok);
+            double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 5, out bool vok);
+            if (!uok || !vok) return null; // no regular sample grid available
             // upars, vpars describe an almost evenly spaced 5x5 grid while singularities and seams (of closed surface) are avoided
-            // now lets see, whether in the middle we have a line or circular arc
-
-            precision = Math.Max(precision, PolesExtent.Size * 1e-3);
+            double size = PolesExtent.Size;
+            // the classification of the sample rows and columns is only a rough preselection, the candidates are checked
+            // with the (smaller) tolerance below
+            double detection = Math.Max(precision, size * 1e-3);
+            double tolerance = Math.Max(precision, size * CanonicalTolerance);
 
             GeoPoint[,] samples = new GeoPoint[5, 5];
             for (int i = 0; i < 5; i++)
@@ -1186,13 +1025,14 @@ namespace CADability.GeoObject
                 samples[i, 2] = PointAt(new GeoPoint2D(upars[i], vpars[2]));
                 if (i != 2) samples[2, i] = PointAt(new GeoPoint2D(upars[2], vpars[i]));
             }
+            // now lets see, whether in the middle we have a line or circular arc
             bool uIsLine = false, uIsCircle = false, vIsLine = false, vIsCircle = false;
             GeoPoint cnt;
             double rad;
             GeoPoint[] ucnt = null, vcnt = null; // centers of the circles in u resp. v
             double[] urad = null, vrad = null; //radii of the circles in u resp. v
-            if (IsLine(samples.Row(2), precision)) uIsLine = true;
-            else if (IsCircle(samples.Row(2), precision, out cnt, out rad))
+            if (IsLine(samples.Row(2), detection)) uIsLine = true;
+            else if (IsCircle(samples.Row(2), detection, out cnt, out rad))
             {
                 uIsCircle = true;
                 ucnt = new GeoPoint[5];
@@ -1200,8 +1040,8 @@ namespace CADability.GeoObject
                 ucnt[2] = cnt;
                 urad[2] = rad;
             }
-            if (IsLine(samples.Column(2), precision)) vIsLine = true;
-            else if (IsCircle(samples.Column(2), precision, out cnt, out rad))
+            if (IsLine(samples.Column(2), detection)) vIsLine = true;
+            else if (IsCircle(samples.Column(2), detection, out cnt, out rad))
             {
                 vIsCircle = true;
                 vcnt = new GeoPoint[5];
@@ -1209,412 +1049,200 @@ namespace CADability.GeoObject
                 vcnt[2] = cnt;
                 vrad[2] = rad;
             }
-            if ((uIsLine || uIsCircle) && (vIsLine || vIsCircle))
-            {   // we can try to create a plane, cylinder, cone, sphere or torus
-                for (int i = 0; i < 5; i++) for (int j = 0; j < 5; j++)
-                    {
-                        //if (i == 2 || j == 2) continue; // already calculated
-                        samples[i, j] = PointAt(new GeoPoint2D(upars[i], vpars[j]));
-                    }
-                bool failed = false;
-                foreach (int i in new int[] { 0, 4 })
+            if (!(uIsLine || uIsCircle) || !(vIsLine || vIsCircle)) return null;
+            // we can try to create a plane, cylinder, cone, sphere or torus
+            for (int i = 0; i < 5; i++) for (int j = 0; j < 5; j++)
                 {
-                    if (failed) break;
-                    if (uIsCircle)
-                    {
-                        if (IsCircle(samples.Row(i), precision, out cnt, out rad))
-                        {
-                            ucnt[i] = cnt;
-                            urad[i] = rad;
-                        }
-                        else failed = true;
-                    }
-                    if (uIsLine) if (!IsLine(samples.Row(i), precision)) failed = true;
-                    if (vIsCircle)
-                    {
-                        if (IsCircle(samples.Column(i), precision, out cnt, out rad))
-                        {
-                            vcnt[i] = cnt;
-                            vrad[i] = rad;
-                        }
-                        else failed = true;
-                    }
-                    if (vIsLine) if (!IsLine(samples.Column(i), precision)) failed = true;
+                    samples[i, j] = PointAt(new GeoPoint2D(upars[i], vpars[j]));
                 }
-                if (!failed)
-                {
-                    ISurface found = null;
-                    // now in each direction there are either 3 circles or 3 lines
-                    if (uIsLine && vIsLine)
-                    {   // a plane or a hyperboloid
-                        //double minerror = GaussNewtonMinimizer.PlaneFit(samples.Linear(), precision, out Plane pln);
-                        //if (minerror < precision)
-                        //{
-                        //    found = new PlaneSurface(pln);
-                        //}
-                        //else
-                        //{
-                        Plane plfp = Plane.FromPoints(samples.Linear().ToArray(), out double maxdist1, out bool islin1);
-                        if (maxdist1 < precision) found = new PlaneSurface(plfp); // GaussNewtonMinimizer not well implemented
-                        //}
-
-                    }
-                    else if (uIsCircle && vIsCircle)
-                    {   // a sphere or a torus
-                        // which circles are the longitude and which are the latitudes (latitudes differ in radius)
-                        double du = Math.Abs(urad[0] - urad[2]) + Math.Abs(urad[2] - urad[4]);
-                        double dv = Math.Abs(vrad[0] - vrad[2]) + Math.Abs(vrad[2] - vrad[4]);
-                        GeoPoint[] latcnt, loncnt;
-                        double[] latrad, lonrad;
-                        if (du < dv)
-                        {
-                            loncnt = ucnt;
-                            latcnt = vcnt;
-                            lonrad = urad;
-                            latrad = vrad;
-                        }
-                        else
-                        {
-                            loncnt = vcnt;
-                            latcnt = ucnt;
-                            lonrad = vrad;
-                            latrad = urad;
-                        }
-                        double c = (loncnt[0] | loncnt[2]) + (loncnt[2] | loncnt[4]);
-                        if (c < 2 * precision)
-                        {   // this should be a sphere, because all longitudes have the same center
-                            double minerror = GaussNewtonMinimizer.SphereFit(samples.Linear(), new GeoPoint(loncnt[0], loncnt[2], loncnt[4]), (lonrad[0] + lonrad[2] + lonrad[4]) / 3, precision, out SphericalSurface ss);
-                            if (minerror < precision) found = ss;
-                            else
-                            {
-
-                            }
-                        }
-                        else
-                        {   // this could be a torus
-                            // the axis should be the longest connection of the three latitude centers (two could be identical)
-                            double d0 = latcnt[0] | latcnt[2];
-                            double d2 = latcnt[2] | latcnt[4];
-                            double d4 = latcnt[4] | latcnt[0];
-                            GeoVector axis;
-                            if (d0 < d2)
-                            {
-                                if (d2 < d4) axis = latcnt[4] - latcnt[0];
-                                else axis = latcnt[2] - latcnt[4];
-                            }
-                            else
-                            {
-                                if (d0 < d4) axis = latcnt[4] - latcnt[0];
-                                else axis = latcnt[0] - latcnt[2];
-                            }
-                            GeoPoint center = Geometry.DropPL(loncnt[0], latcnt[0], axis);
-                            axis.Length = center | loncnt[0];
-                            double minerror = BoxedSurfaceExtension.TorusFit(samples.Linear(), center, axis, lonrad[0], precision, out ToroidalSurface ts);
-                            if (minerror < precision)
-                            {
-                                if (ts.MinorRadius > ts.XAxis.Length * 10)
-                                {   // almost a sphere
-                                    minerror = GaussNewtonMinimizer.SphereFit(samples.Linear(), ts.Location, ts.MinorRadius, precision, out SphericalSurface ss);
-                                    if (minerror < precision) found = ss;
-                                }
-                                else
-                                {
-                                    found = ts; // no torus with pole, this is usually meant to be a sphere
-                                    foreach (GeoPoint point in samples)
-                                    {
-                                        if (ts.GetDistance(point) > precision)
-                                        {
-                                            found = null;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    else // mixed case: a line and a circle
-                    {   // a cylinder or a cone
-                        GeoPoint[] centers = uIsCircle ? ucnt : vcnt;
-                        double[] radii = uIsCircle ? urad : vrad;
-                        if (Math.Abs(radii[0] - radii[2]) < precision && Math.Abs(radii[4] - radii[2]) < precision)
-                        {   // could be a cylinder
-                            GeoVector axis = (centers[4] - centers[0]).Normalized;
-                            // GaussNewtonMinimizer.CylinderFit not working with 6.stp
-                            //double minerror = GaussNewtonMinimizer.CylinderFit(samples.Linear(), centers[2], axis, radii[0], precision, out CylindricalSurface cs);
-                            //if (minerror < precision) found = cs;
-                            //else
-                            //{
-
-                            //}
-                        }
-                        else
-                        {   // could be a cone
-                            IArray<GeoPoint> l1 = uIsLine ? samples.Row(1) : samples.Column(1);
-                            IArray<GeoPoint> l2 = uIsLine ? samples.Row(3) : samples.Column(3);
-                            if (IsLine(l1, precision) && IsLine(l2, precision))
-                            {
-                                try
-                                {
-                                    GeoPoint apex = Geometry.IntersectLL(l1.First, l1.Last - l1.First, l2.First, l2.Last - l2.First); // they are not parallel
-                                    GeoVector axis = centers[4] - centers[0];
-                                    double a = axis.Length;
-                                    double x = a * radii[0] / (radii[0] - radii[4]);
-                                    GeoPoint a1 = centers[0] + x * axis.Normalized;
-                                    double openingAngle = Math.Atan2(Math.Abs(radii[0] - radii[4]), centers[0] | centers[4]);
-                                    double minerror = BoxedSurfaceExtension.ConeFit(samples.Linear(), a1, axis, openingAngle, precision, out ConicalSurface cs);
-                                    if (minerror < precision) found = cs;
-                                    if (Math.Abs(radii[0] - radii[4]) < 10 * precision)
-                                    {   // could still be a cylinder
-                                        double minerrorcyl = GaussNewtonMinimizer.CylinderFit(samples.Linear(), centers[2], axis, radii[0], precision, out CylindricalSurface cyls);
-                                        if (minerrorcyl < precision && minerrorcyl < minerror) found = cyls;
-                                    }
-                                }
-                                catch (Geometry.GeometryException) { }
-                            }
-                        }
-                    }
-                    if (found != null)
-                    {
-                        // test the orientation:
-                        GeoPoint2D uvcnt = new GeoPoint2D((umin + umax) / 2.0, (vmin + vmax) / 2.0);
-                        GeoVector normalnrbs = GetNormal(uvcnt);
-                        GeoVector normalts = found.GetNormal(found.PositionOf(PointAt(uvcnt)));
-                        if (normalts * normalnrbs < 0) found.ReverseOrientation();
-                        return found;
-                    }
-                }
-            }
-
-
-
-            return null;
-        }
-        public ISurface GetCanonicalFormOld(double precision, BoundingRect? bounds)
-        {
-            double umin, umax, vmin, vmax;
-            if (bounds.HasValue)
+            foreach (int i in new int[] { 0, 4 })
             {
-                umin = bounds.Value.Left;
-                umax = bounds.Value.Right;
-                vmin = bounds.Value.Bottom;
-                vmax = bounds.Value.Top;
+                if (uIsCircle)
+                {
+                    if (!IsCircle(samples.Row(i), detection, out cnt, out rad)) return null;
+                    ucnt[i] = cnt;
+                    urad[i] = rad;
+                }
+                if (uIsLine && !IsLine(samples.Row(i), detection)) return null;
+                if (vIsCircle)
+                {
+                    if (!IsCircle(samples.Column(i), detection, out cnt, out rad)) return null;
+                    vcnt[i] = cnt;
+                    vrad[i] = rad;
+                }
+                if (vIsLine && !IsLine(samples.Column(i), detection)) return null;
+            }
+            // now in each direction there are either 3 circles or 3 lines. Collect the candidates, the fit functions only
+            // provide a start, their error values are not geometric distances, so they are only used to detect a failure
+            List<ISurface> candidates = new List<ISurface>();
+            if (uIsLine && vIsLine)
+            {   // a plane (or a hyperbolic paraboloid, which is rejected by the distance check)
+                Plane plfp = Plane.FromPoints(samples.Linear().ToArray(), out double maxdist1, out bool islin1);
+                if (!islin1) candidates.Add(new PlaneSurface(plfp));
+            }
+            else if (uIsCircle && vIsCircle)
+            {   // a sphere or a torus
+                // which circles are the longitude and which are the latitudes (latitudes differ in radius)
+                double du = Math.Abs(urad[0] - urad[2]) + Math.Abs(urad[2] - urad[4]);
+                double dv = Math.Abs(vrad[0] - vrad[2]) + Math.Abs(vrad[2] - vrad[4]);
+                GeoPoint[] latcnt, loncnt;
+                double[] lonrad;
+                if (du < dv)
+                {
+                    loncnt = ucnt;
+                    latcnt = vcnt;
+                    lonrad = urad;
+                }
+                else
+                {
+                    loncnt = vcnt;
+                    latcnt = ucnt;
+                    lonrad = vrad;
+                }
+                double c = (loncnt[0] | loncnt[2]) + (loncnt[2] | loncnt[4]);
+                if (c < 2 * detection)
+                {   // this should be a sphere, because all longitudes have the same center
+                    if (GaussNewtonMinimizer.SphereFit(samples.Linear(), new GeoPoint(loncnt[0], loncnt[2], loncnt[4]), (lonrad[0] + lonrad[2] + lonrad[4]) / 3, detection, out SphericalSurface ss) < double.MaxValue)
+                        candidates.Add(ss);
+                }
+                else
+                {   // this could be a torus
+                    // the axis should be the longest connection of the three latitude centers (two could be identical)
+                    double d0 = latcnt[0] | latcnt[2];
+                    double d2 = latcnt[2] | latcnt[4];
+                    double d4 = latcnt[4] | latcnt[0];
+                    GeoVector axis;
+                    if (d0 < d2)
+                    {
+                        if (d2 < d4) axis = latcnt[4] - latcnt[0];
+                        else axis = latcnt[2] - latcnt[4];
+                    }
+                    else
+                    {
+                        if (d0 < d4) axis = latcnt[4] - latcnt[0];
+                        else axis = latcnt[0] - latcnt[2];
+                    }
+                    if (Math.Max(d0, Math.Max(d2, d4)) < detection)
+                    {   // the three latitudes lie in the same plane (e.g. v = 0, half and full period of a closed profile), the
+                        // connection of their centers is only rounding noise. The centers of the longitudes lie on a circle in
+                        // the plane perpendicular to the axis
+                        axis = (loncnt[2] - loncnt[0]) ^ (loncnt[4] - loncnt[0]);
+                    }
+                    try
+                    {
+                        GeoPoint center = Geometry.DropPL(loncnt[0], latcnt[0], axis);
+                        axis.Length = center | loncnt[0];
+                        // the error of the fit may be NaN (singular covariance) even when the fit converged, the candidate
+                        // is checked by its geometric distance below
+                        BoxedSurfaceExtension.TorusFit(samples.Linear(), center, axis, lonrad[0], detection, out ToroidalSurface ts);
+                        if (ts != null)
+                        {
+                            if (ts.MinorRadius > ts.XAxis.Length * 10)
+                            {   // almost a sphere, a torus with poles is not very stable
+                                if (GaussNewtonMinimizer.SphereFit(samples.Linear(), ts.Location, ts.MinorRadius, detection, out SphericalSurface ss) < double.MaxValue)
+                                    candidates.Add(ss);
+                            }
+                            else candidates.Add(ts);
+                        }
+                    }
+                    catch (Exception ex) when (ex is Geometry.GeometryException || ex is ModOpException || ex is ArithmeticException) { }
+                }
             }
             else
+            {   // mixed case: a line and a circle: a cylinder or a cone
+                GeoPoint[] centers = uIsCircle ? ucnt : vcnt;
+                double[] radii = uIsCircle ? urad : vrad;
+                GeoVector axis = centers[4] - centers[0];
+                try
+                {
+                    if (Math.Abs(radii[0] - radii[4]) < 10 * detection)
+                    {   // a cylinder: the axis through the centers of the circles
+                        Plane pln = new Plane(centers[2], axis);
+                        double r = (radii[0] + radii[2] + radii[4]) / 3.0;
+                        candidates.Add(new CylindricalSurface(centers[2], r * pln.DirectionX, r * pln.DirectionY, axis.Normalized));
+                        if (GaussNewtonMinimizer.CylinderFit(samples.Linear(), centers[2], axis, r, detection, out CylindricalSurface cyls) < double.MaxValue)
+                            candidates.Add(cyls);
+                    }
+                    if (Math.Abs(radii[0] - radii[4]) > detection)
+                    {   // a cone
+                        double x = axis.Length * radii[0] / (radii[0] - radii[4]);
+                        GeoPoint apex = centers[0] + x * axis.Normalized;
+                        double openingAngle = Math.Atan2(Math.Abs(radii[0] - radii[4]), centers[0] | centers[4]);
+                        // the error of the fit is NaN, when the axis is almost parallel to z (the polar angle of the axis
+                        // direction is undetermined there), though the fit converged; the distance check below decides
+                        BoxedSurfaceExtension.ConeFit(samples.Linear(), apex, axis, openingAngle, detection, out ConicalSurface cs);
+                        if (cs != null) candidates.Add(cs);
+                    }
+                }
+                catch (Exception ex) when (ex is Geometry.GeometryException || ex is ModOpException || ex is ArithmeticException) { }
+            }
+            // the candidate with the smallest distance to this surface on a denser grid, if it is within the tolerance
+            ISurface found = null;
+            double minDist = double.MaxValue;
+            foreach (ISurface candidate in candidates)
             {
-                GetNaturalBounds(out umin, out umax, out vmin, out vmax);
+                double dist = MaxDistance(candidate, umin, umax, vmin, vmax, us, vs);
+                if (dist < minDist)
+                {
+                    minDist = dist;
+                    found = candidate;
+                }
             }
-            // fixedu, fixedv Ebenen finden
-            double[] us = GetUSingularities();
-            double[] vs = GetVSingularities();
-            double[] upars = GetPars(umin, umax, IsUPeriodic, us, 3);
-            double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 3);
-            int numLines = 0;
-            int numCircles = 0;
-            List<ICurve> curves = new List<ICurve>();
-#if DEBUG
-            DebuggerContainer dc = new DebuggerContainer();
-#endif
-            for (int i = 0; i < 3; ++i)
+            if (found == null || minDist > tolerance) return null;
+            // the orientation must be the orientation of this surface: compare the normals at a sample point, which is not singular
+            GeoPoint2D uvtest = new GeoPoint2D(upars[2], vpars[2]);
+            GeoVector normalnrbs = GetNormal(uvtest);
+            GeoVector normalfound = found.GetNormal(found.PositionOf(PointAt(uvtest)));
+            if (normalfound * normalnrbs < 0) found.ReverseOrientation();
+            // the seam of the analytic surface is arbitrary. The 2d curves of a face, which crosses the seam, are not continuous
+            // and the STEP import splits such a face, which is error prone. The seam opposite to the middle of this surface is
+            // outside of any face on this surface (or it is the seam of this surface, if it is closed)
+            MoveSeamAway(found, PointAt(new GeoPoint2D((umin + umax) / 2.0, (vmin + vmax) / 2.0)));
+            return found;
+        }
+        /// <summary>
+        /// Rotates the periodic analytic surface <paramref name="surface"/> around its axis (which doesn't change its geometry)
+        /// so that the seam (u = 0) is on the opposite side of <paramref name="middle"/>: middle gets the u parameter pi.
+        /// </summary>
+        private static void MoveSeamAway(ISurface surface, GeoPoint middle)
+        {
+            GeoPoint location;
+            GeoVector axis;
+            switch (surface)
             {
-                BSpline bsp = FixedU(upars[i]);
-                ICurve simpleCurve;
-                if (bsp.GetSimpleCurve(precision, out simpleCurve))
-                {
-                    if (simpleCurve is Ellipse)
-                    {
-                        if (Math.Abs((simpleCurve as Ellipse).MajorRadius - (simpleCurve as Ellipse).MinorRadius) < precision)
-                        {
-                            ++numCircles;
-                            curves.Add(simpleCurve);
-                        }
-                    }
-                    else if (simpleCurve is Line)
-                    {
-                        ++numLines;
-                        curves.Add(simpleCurve);
-                    }
-                    else return null;
-                }
-#if DEBUG
-                dc.Add(bsp);
-#endif
+                case CylindricalSurface cyl: location = cyl.Location; axis = cyl.Axis; break;
+                case ConicalSurface cone: location = cone.Location; axis = cone.Axis; break;
+                case SphericalSurface sph: location = sph.Location; axis = sph.Axis; break;
+                case ToroidalSurface tor: location = tor.Location; axis = tor.Axis; break;
+                default: return;
             }
-            for (int i = 0; i < 3; ++i)
+            if (!surface.IsUPeriodic || Geometry.DistPL(middle, location, axis) < Precision.eps) return; // middle on the axis
+            double u = surface.PositionOf(middle).x;
+            double angle = Math.PI - u; // the rotation, which moves u to pi, either this or the opposite direction
+            surface.Modify(ModOp.Rotate(location, axis, new SweepAngle(angle)));
+            double ur = surface.PositionOf(middle).x;
+            if (Math.Abs(Math.IEEERemainder(ur - Math.PI, 2.0 * Math.PI)) > 1e-6) surface.Modify(ModOp.Rotate(location, axis, new SweepAngle(-2 * angle)));
+        }
+        /// <summary>
+        /// The maximum distance of the points of this surface on a 9x9 grid (avoiding singularities and the seam) from
+        /// <paramref name="candidate"/>.
+        /// </summary>
+        private double MaxDistance(ISurface candidate, double umin, double umax, double vmin, double vmax, double[] us, double[] vs)
+        {
+            double[] upars = GetPars(umin, umax, IsUPeriodic, us, 9, out bool uok);
+            double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 9, out bool vok);
+            if (!uok || !vok) return double.MaxValue; // no regular sample grid available
+            double res = 0.0;
+            for (int i = 0; i < upars.Length; i++)
             {
-                BSpline bsp = FixedV(vpars[i]);
-                ICurve simpleCurve;
-                if (bsp.GetSimpleCurve(precision, out simpleCurve))
+                for (int j = 0; j < vpars.Length; j++)
                 {
-                    if (simpleCurve is Ellipse)
-                    {
-                        if (Math.Abs((simpleCurve as Ellipse).MajorRadius - (simpleCurve as Ellipse).MinorRadius) < precision)
-                        {
-                            ++numCircles;
-                            curves.Add(simpleCurve);
-                        }
-                    }
-                    else if (simpleCurve is Line)
-                    {
-                        ++numLines;
-                        curves.Add(simpleCurve);
-                    }
-                    else return null;
-                }
-#if DEBUG
-                dc.Add(bsp);
-#endif
-            }
-            GeoPoint[] samples = new GeoPoint[9];
-            GeoVector[] normals = new GeoVector[9];
-            for (int i = 0; i < 3; i++)
-            {
-                for (int j = 0; j < 3; j++)
-                {
-                    samples[i * 3 + j] = PointAt(new GeoPoint2D(upars[i], vpars[j]));
-                    normals[i * 3 + j] = GetNormal(new GeoPoint2D(upars[i], vpars[j]));
+                    double d = Math.Abs(candidate.GetDistance(PointAt(new GeoPoint2D(upars[i], vpars[j]))));
+                    if (double.IsNaN(d)) return double.MaxValue;
+                    res = Math.Max(res, d);
                 }
             }
-            if (numCircles == 6)
-            {   // maybe a sphere or a torus
-                samples = new GeoPoint[25]; // 25 evenly spread points
-                double ustep = (umax - umin) / 4;
-                if (IsUPeriodic) ustep = (umax - umin) / 5;
-                double vstep = (vmax - vmin) / 4;
-                if (IsVPeriodic) vstep = (vmax - vmin) / 5;
-                for (int i = 0; i < 5; i++)
-                {
-                    for (int j = 0; j < 5; j++)
-                    {
-                        samples[5 * i + j] = PointAt(new GeoPoint2D(umin + i * ustep, vmin + j * vstep));
-                    }
-                }
-                double d1 = Math.Abs((curves[0] as Ellipse).MajorRadius - (curves[1] as Ellipse).MajorRadius) +
-                    Math.Abs((curves[1] as Ellipse).MajorRadius - (curves[2] as Ellipse).MajorRadius) +
-                    Math.Abs((curves[2] as Ellipse).MajorRadius - (curves[0] as Ellipse).MajorRadius);
-                double d2 = Math.Abs((curves[3] as Ellipse).MajorRadius - (curves[4] as Ellipse).MajorRadius) +
-                    Math.Abs((curves[4] as Ellipse).MajorRadius - (curves[5] as Ellipse).MajorRadius) +
-                    Math.Abs((curves[5] as Ellipse).MajorRadius - (curves[3] as Ellipse).MajorRadius);
-                Axis ax = new Axis();
-
-                if (d2 < d1) curves.Reverse(); // now the first 3 circles are longitudes (same radius) and the other 3 circles are latitudes
-                GaussNewtonMinimizer.LineFit(new GeoPoint[] { (curves[3] as Ellipse).Center, (curves[4] as Ellipse).Center, (curves[5] as Ellipse).Center }.ToIArray(), precision, out ax.Location, out ax.Direction);
-                double minrad = ((curves[0] as Ellipse).MajorRadius + (curves[1] as Ellipse).MajorRadius + (curves[2] as Ellipse).MajorRadius) / 3.0;
-                double majrad = (Geometry.DistPL((curves[0] as Ellipse).Center, ax) + Geometry.DistPL((curves[1] as Ellipse).Center, ax) + Geometry.DistPL((curves[2] as Ellipse).Center, ax)) / 3.0;
-                double maxError;
-                ISurface approx = null;
-                if (majrad < precision * 10)
-                {
-                    maxError = GaussNewtonMinimizer.SphereFit(samples.ToIArray(), (curves[0] as Ellipse).Center, minrad, precision, out SphericalSurface ss);
-                    if (maxError < precision)
-                    {
-                        approx = ss;
-                    }
-                }
-                if (approx == null)
-                {
-                    maxError = GaussNewtonMinimizer.TorusFit(samples.ToIArray(), ax.Location, majrad * ax.Direction.Normalized, minrad, precision, out ToroidalSurface ts);
-                    if (maxError < precision)
-                    {
-                        approx = ts;
-                    }
-                }
-                if (approx != null)
-                {
-                    // test the orientation:
-                    GeoPoint2D uvcnt = new GeoPoint2D((umin + umax) / 2.0, (vmin + vmax) / 2.0);
-                    GeoVector normalnrbs = GetNormal(uvcnt);
-                    GeoVector normalts = approx.GetNormal(approx.PositionOf(PointAt(uvcnt)));
-                    if (normalts * normalnrbs < 0) approx.ReverseOrientation();
-#if DEBUG
-                    double dd = 0.0;
-                    for (int i = 0; i < 4; i++)
-                    {
-                        for (int j = 0; j < 4; j++)
-                        {
-                            GeoPoint p0 = PointAt(new GeoPoint2D(umin + ustep / 2 + i * ustep, vmin + vstep / 2 + j * vstep));
-                            double d = p0 | approx.PointAt(approx.PositionOf(p0));
-                            dd += d;
-                        }
-                    }
-                    DebuggerContainer dtc = new DebuggerContainer();
-                    dc.Add(Face.MakeFace(approx, new BoundingRect(0, 0, Math.PI, Math.PI)));
-                    dc.Add(Face.MakeFace(approx, new BoundingRect(0, Math.PI, Math.PI, 2 * Math.PI)));
-                    dc.Add(Face.MakeFace(approx, new BoundingRect(Math.PI, 0, 2 * Math.PI, Math.PI)));
-                    dc.Add(Face.MakeFace(approx, new BoundingRect(Math.PI, Math.PI, 2 * Math.PI, 2 * Math.PI)));
-                    dc.Add(this.DebugGrid);
-#endif
-                    return approx;
-                }
-            }
-            else if (numCircles == 3 && numLines == 3)
-            {
-                // 3 circles, 3 lines:
-                double maxError = findBestFitCylinder(samples, normals, out GeoPoint location, out GeoVector direction, out double radius);
-                if (maxError < precision)
-                {
-                    direction.ArbitraryNormals(out GeoVector dirx, out GeoVector diry);
-                    CylindricalSurface approx = new CylindricalSurface(location, radius * dirx.Normalized, radius * diry.Normalized, direction);
-                    if (TestIntermediatePoints(approx, upars, vpars, precision)) return approx;
-                }
-
-                samples = new GeoPoint[25]; // 25 evenly spread points
-                double ustep = (umax - umin) / 4;
-                if (IsUPeriodic) ustep = (umax - umin) / 5;
-                double vstep = (vmax - vmin) / 4;
-                if (IsVPeriodic) vstep = (vmax - vmin) / 5;
-                for (int i = 0; i < 5; i++)
-                {
-                    for (int j = 0; j < 5; j++)
-                    {
-                        samples[5 * i + j] = PointAt(new GeoPoint2D(umin + i * ustep, vmin + j * vstep));
-                    }
-                }
-                int ci = 0;
-                if (curves[0] is Line) ci = 3;
-                Axis ax = new Axis();
-                GaussNewtonMinimizer.LineFit(new GeoPoint[] { (curves[ci] as Ellipse).Center, (curves[ci + 1] as Ellipse).Center, (curves[ci + 2] as Ellipse).Center }.ToIArray(), precision, out ax.Location, out ax.Direction);
-                double dr = (curves[ci + 1] as Ellipse).Radius - (curves[ci] as Ellipse).Radius;
-                GeoVector dir = (curves[ci + 1] as Ellipse).Center - (curves[ci] as Ellipse).Center;
-                double theta = Math.Atan2(dr, dir.Length);
-                GeoPoint c0 = Geometry.IntersectLL(curves[3 - ci].StartPoint, curves[3 - ci].StartDirection, curves[4 - ci].StartPoint, curves[4 - ci].StartDirection);
-                maxError = GaussNewtonMinimizer.ConeFit(samples.ToIArray(), c0, ax.Direction.Normalized, theta, Precision.eps, out ConicalSurface cs);
-                if (maxError < precision && cs.OpeningAngle > 0.0)
-                {
-                    GeoPoint2D uvcnt = new GeoPoint2D((umin + umax) / 2.0, (vmin + vmax) / 2.0);
-                    GeoVector normalnrbs = GetNormal(uvcnt);
-                    GeoVector normalts = cs.GetNormal(cs.PositionOf(PointAt(uvcnt)));
-                    if (normalts * normalnrbs < 0) cs.ReverseOrientation();
-#if DEBUG
-                    double dd = 0.0;
-                    for (int i = 0; i < 4; i++)
-                    {
-                        for (int j = 0; j < 4; j++)
-                        {
-                            GeoPoint p0 = PointAt(new GeoPoint2D(umin + ustep / 2 + i * ustep, vmin + vstep / 2 + j * vstep));
-                            double d = p0 | cs.PointAt(cs.PositionOf(p0));
-                            dd += d;
-                        }
-                    }
-                    DebuggerContainer dtc = new DebuggerContainer();
-                    dtc.Add(Face.MakeFace(cs, new BoundingRect(0, 0.1, Math.PI, 0.2)));
-                    dtc.Add(Face.MakeFace(cs, new BoundingRect(Math.PI, 0.1, 2 * Math.PI, 0.2)));
-                    Face.MakeFace(cs, new BoundingRect(Math.PI, 0.1, 2 * Math.PI, 0.2)).ForceTriangulation(0.001);
-                    dtc.Add(this.DebugGrid);
-#endif
-                    return cs;
-                }
-            }
-            else if (numLines == 6)
-            {
-                // 6 lines: a plane or a hyperboloid
-                Plane pln = Plane.FromPoints(samples, out double maxdist, out bool isLinear);
-                if (!isLinear && maxdist < precision)
-                {
-                    PlaneSurface approx = new PlaneSurface(pln);
-                    if (TestIntermediatePoints(approx, upars, vpars, precision)) return approx;
-                }
-            }
-            return null;
+            return res;
         }
 
         private bool TestIntermediatePoints(ISurface approx, double[] upars, double[] vpars, double precision)
@@ -1653,8 +1281,16 @@ namespace CADability.GeoObject
             return true;
         }
 
-        public NurbsSurface TrimmU(double u0, double u1)
+        /// <summary>
+        /// Returns a new NURBS surface which is the part of this surface between the u parameters <paramref name="u0"/> and
+        /// <paramref name="u1"/>: the knot vector is clamped to this interval, the v direction stays unchanged. This surface is not modified.
+        /// </summary>
+        /// <param name="u0">The new start of the u parameter range</param>
+        /// <param name="u1">The new end of the u parameter range</param>
+        /// <returns>The trimmed surface, or null when this surface is not initialized</returns>
+        public NurbsSurface TrimU(double u0, double u1)
         {
+            if (nubs == null && nurbs == null) Init(); // made on demand, see FixedU
             if (nubs != null)
             {
                 Nurbs<GeoPoint, GeoPointPole> trimmed = nubs.TrimU(u0, u1);
@@ -1669,8 +1305,15 @@ namespace CADability.GeoObject
             }
             return null;
         }
-        public NurbsSurface TrimmV(double v0, double v1)
-        {   // it is easier to exchange u and v and use TrimmU than implementing Nurbs.TrimmV
+        /// <summary>
+        /// Returns a new NURBS surface which is the part of this surface between the v parameters <paramref name="v0"/> and
+        /// <paramref name="v1"/>: the knot vector is clamped to this interval, the u direction stays unchanged. This surface is not modified.
+        /// </summary>
+        /// <param name="v0">The new start of the v parameter range</param>
+        /// <param name="v1">The new end of the v parameter range</param>
+        /// <returns>The trimmed surface, or null when this surface is not initialized</returns>
+        public NurbsSurface TrimV(double v0, double v1)
+        {   // it is easier to exchange u and v and use TrimU than implementing Nurbs.TrimV
             GeoPoint[,] rpoles = new GeoPoint[poles.GetLength(1), poles.GetLength(0)];
             for (int i = 0; i < poles.GetLength(0); i++)
             {
@@ -1692,7 +1335,7 @@ namespace CADability.GeoObject
                 }
             }
             NurbsSurface rsurf = new NurbsSurface(rpoles, rweights, VKnots, UKnots, vDegree, UDegree, vPeriodic, uPeriodic);
-            rsurf = rsurf.TrimmU(v0, v1);
+            rsurf = rsurf.TrimU(v0, v1);
             rpoles = new GeoPoint[rsurf.poles.GetLength(1), rsurf.poles.GetLength(0)];
             for (int i = 0; i < rsurf.poles.GetLength(0); i++)
             {
@@ -1812,7 +1455,7 @@ namespace CADability.GeoObject
                     }
                     GeoPoint loc; GeoVector dir;
                     GeoPoint uvcenter = PointAt(new GeoPoint2D((umin + umax) / 2, (vmin + vmax) / 2));
-                    BoundingCube bc = new BoundingCube(ucnt);
+                    BoundingBox bc = new BoundingBox(ucnt);
                     if (bc.Size < precision && Geometry.LineFit(vcnt, out loc, out dir) < precision)
                     {   // Kugel, Mittelpunkt: bc, Achse: dir, v sind die Breitengrade
                         GeoPoint center = bc.GetCenter();
@@ -1827,7 +1470,7 @@ namespace CADability.GeoObject
                     }
                     else
                     {
-                        bc = new BoundingCube(vcnt);
+                        bc = new BoundingBox(vcnt);
                         if (bc.Size < precision && Geometry.LineFit(ucnt, out loc, out dir) < precision)
                         {   // Kugel, Mittelpunkt: bc, Achse: dir, u sind die Breitengrade (wie gewöhnlich)
                             GeoPoint center = bc.GetCenter();
@@ -2018,6 +1661,61 @@ namespace CADability.GeoObject
         /// <returns>true, if simpler form exists</returns>
         public bool GetSimpleSurface(double precision, out ISurface simpleSurface, out ModOp2D reparametrisation)
         {
+            return GetSimpleSurface(precision, out simpleSurface, out reparametrisation, false);
+        }
+        /// <summary>
+        /// Like <see cref="GetSimpleSurface(double, out ISurface, out ModOp2D)"/>. The found surface always has the same shape as this
+        /// surface. A rational parametrisation, as of an exact NURBS cylinder, sphere or torus, does not run linearly with the angle,
+        /// so no <see cref="ModOp2D"/> maps it to the parameters of the simple surface. Unless <paramref name="geometryOnly"/> is set,
+        /// such a surface is not simplified. With <paramref name="geometryOnly"/>, <paramref name="reparametrisation"/> is only
+        /// an approximation, for callers that recompute the curves on the new surface from their 3D curves.
+        /// </summary>
+        internal bool GetSimpleSurface(double precision, out ISurface simpleSurface, out ModOp2D reparametrisation, bool geometryOnly)
+        {
+            if (precision == 0.0) precision = PolesExtent.Size * 1e-3; // the same as in FindSimpleSurface
+            if (!FindSimpleSurface(precision, out simpleSurface, out reparametrisation)) return false;
+            if (geometryOnly ? HasSameShape(simpleSurface, precision) : IsReparametrisation(simpleSurface, reparametrisation, precision)) return true;
+            simpleSurface = null;
+            reparametrisation = ModOp2D.Identity;
+            return false;
+        }
+        /// <summary>
+        /// True, when <paramref name="reparametrisation"/> maps the parameters of this surface to the parameters of the same point
+        /// on <paramref name="surface"/>, checked on a grid of 9 x 9 points.
+        /// </summary>
+        private bool IsReparametrisation(ISurface surface, ModOp2D reparametrisation, double precision)
+        {
+            GetNaturalBounds(out double umin, out double umax, out double vmin, out double vmax);
+            const int n = 8;
+            for (int i = 0; i <= n; i++)
+            {
+                for (int j = 0; j <= n; j++)
+                {
+                    GeoPoint2D uv = new GeoPoint2D(umin + i * (umax - umin) / n, vmin + j * (vmax - vmin) / n);
+                    if ((PointAt(uv) | surface.PointAt(reparametrisation * uv)) > precision) return false;
+                }
+            }
+            return true;
+        }
+        /// <summary>
+        /// True, when the points of this surface on a grid of 9 x 9 points lie on <paramref name="surface"/>.
+        /// </summary>
+        private bool HasSameShape(ISurface surface, double precision)
+        {
+            GetNaturalBounds(out double umin, out double umax, out double vmin, out double vmax);
+            const int n = 8;
+            for (int i = 0; i <= n; i++)
+            {
+                for (int j = 0; j <= n; j++)
+                {
+                    GeoPoint p = PointAt(new GeoPoint2D(umin + i * (umax - umin) / n, vmin + j * (vmax - vmin) / n));
+                    if ((p | surface.PointAt(surface.PositionOf(p))) > precision) return false;
+                }
+            }
+            return true;
+        }
+        private bool FindSimpleSurface(double precision, out ISurface simpleSurface, out ModOp2D reparametrisation)
+        {
             reparametrisation = ModOp2D.Identity;
             simpleSurface = null; // damit alles gesetzt ist
             if (precision == 0.0)
@@ -2133,8 +1831,10 @@ namespace CADability.GeoObject
                 double[] vs = GetVSingularities();
                 GeoPoint[,] points = new GeoPoint[3, 3];
                 GeoVector[,] normals = new GeoVector[3, 3];
-                double[] upars = GetPars(umin, umax, IsUPeriodic, us, 3);
-                double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 3);
+                double[] upars = GetPars(umin, umax, IsUPeriodic, us, 3, out bool uok);
+                double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 3, out bool vok);
+                // the cylinder/cone test below uses the same parameters, so there is nothing left to test
+                if (!uok || !vok) return false;
                 GeoPoint[] cnt = new GeoPoint[6];
                 double[] rad = new double[6];
                 bool ok = true;
@@ -2189,6 +1889,10 @@ namespace CADability.GeoObject
                     double r1 = Math.Abs(rad[0] - rad[1]) + Math.Abs(rad[1] - rad[2]) + Math.Abs(rad[2] - rad[0]);
                     double r2 = Math.Abs(rad[3] - rad[4]) + Math.Abs(rad[4] - rad[5]) + Math.Abs(rad[5] - rad[3]);
                     ToroidalSurface ts = null;
+                    // a closed but not periodic surface has its first and last test circle at the same place, so the three
+                    // centers do not span a plane
+                    try
+                    {
                     if ((d1 > d2) && (r1 < r2))
                     {   // die ersten 3 Kreise sin "v" Kreise
                         Plane pln = new Plane(cnt[0], cnt[1], cnt[2]); // Ebene der Mittelpunkte der 3 kleinen Kreise
@@ -2212,6 +1916,11 @@ namespace CADability.GeoObject
                         pln = new Plane(tcnt, cnt[3], cnt[5]);
 
                         ts = new ToroidalSurface(tcnt, pln.DirectionX, pln.DirectionY, pln.Normal, ((cnt[3] | tcnt) + (cnt[4] | tcnt) + (cnt[5] | tcnt)) / 3, (rad[3] + rad[4] + rad[5]) / 3);
+                    }
+                    }
+                    catch (PlaneException)
+                    {
+                        ts = null;
                     }
                     if (ts != null)
                     {
@@ -2272,7 +1981,10 @@ namespace CADability.GeoObject
                     dst[1] = sph.PositionOf(PointAt(src[1]));
                     dst[2] = sph.PositionOf(PointAt(src[2]));
                     reparametrisation = ModOp2D.Fit(src, dst, true);
-                    if (reparametrisation.Determinant == 0.0)
+                    // A row of collapsed poles (the pole of the NURBS sphere) is an ordinary point of sph when the
+                    // axes differ, so two corners get the same sphere parameters up to rounding. The determinant
+                    // is then 1e-16 or 1e-22 rather than exactly 0.0, so test the triangle of the sphere parameters.
+                    if (IsDegenerateTriangle(dst))
                     {
                         double umin1 = umin + 0.25 * (umax - umin);
                         double umax1 = umin + 0.75 * (umax - umin);
@@ -2294,8 +2006,9 @@ namespace CADability.GeoObject
                 double[] vs = GetVSingularities();
                 GeoPoint[,] points = new GeoPoint[3, 3];
                 GeoVector[,] normals = new GeoVector[3, 3];
-                double[] upars = GetPars(umin, umax, IsUPeriodic, us, 3);
-                double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 3);
+                double[] upars = GetPars(umin, umax, IsUPeriodic, us, 3, out bool uok);
+                double[] vpars = GetPars(vmin, vmax, IsVPeriodic, vs, 3, out bool vok);
+                if (!uok || !vok) return false; // no regular sample grid available
                 ICurve[] ucurves = new ICurve[3];
                 ICurve[] vcurves = new ICurve[3];
                 int numcurves = 0;
@@ -2671,9 +2384,28 @@ namespace CADability.GeoObject
 #endif
             return true;
         }
-        private double[] GetPars(double min, double max, bool isClosed, double[] singularities, int numRes)
+        /// <summary>
+        /// True when the three points are (almost) collinear or coincide, i.e. when a 2D modification fitted to map
+        /// three non-degenerate points onto them is singular. The area is compared with the square of the longest side,
+        /// so the test does not depend on the scale of the points, unlike a fixed bound for the determinant of the fit,
+        /// which also scales with the knot spans of the source parameters. Rounding errors leave about 1e-16, real
+        /// triangles, even thin slivers, are orders of magnitude above the bound.
+        /// </summary>
+        private static bool IsDegenerateTriangle(GeoPoint2D[] p)
         {
-            double[] res = new double[numRes];
+            GeoVector2D d1 = p[1] - p[0];
+            GeoVector2D d2 = p[2] - p[0];
+            double longest = Math.Max(Math.Max(d1.Length, d2.Length), (p[2] - p[1]).Length);
+            return Math.Abs(d1.x * d2.y - d1.y * d2.x) <= 1e-12 * longest * longest;
+        }
+        /// <summary>
+        /// Returns <paramref name="numRes"/> almost evenly spaced parameters in [min, max], avoiding the singularities
+        /// and, for closed surfaces, the seam. <paramref name="ok"/> is false when not enough parameters could be found
+        /// (e.g. when the whole domain is within the tolerance of a singularity); in that case the returned array is shorter.
+        /// </summary>
+        private double[] GetPars(double min, double max, bool isClosed, double[] singularities, int numRes, out bool ok)
+        {
+            List<double> res = new List<double>(numRes);
             double d;
             if (isClosed)
             {
@@ -2683,27 +2415,30 @@ namespace CADability.GeoObject
             {
                 d = (max - min) / (numRes - 1);
             }
+            // the tolerance must be relative to the domain size: with a fixed tolerance a tiny domain lies completely
+            // within the tolerance of a singularity and no parameter would ever be accepted
+            double tolerance = Math.Max(1e-8, (max - min) * 1e-7);
+            // limit the number of trials, so that we never loop forever (see issue #347)
+            int maxIterations = numRes * 100;
             double par = min;
-            int ind = 0;
-            while (ind < numRes)
+            for (int iteration = 0; res.Count < numRes && iteration < maxIterations; iteration++)
             {
                 bool singular = false;
                 for (int i = 0; i < singularities.Length; i++)
                 {
-                    if (Math.Abs(par - singularities[i]) < 1e-6)
+                    if (Math.Abs(par - singularities[i]) < tolerance)
                     {
                         singular = true;
                         break;
                     }
                 }
-                if (isClosed && Math.Abs(par - max) < 1e-6)
+                if (isClosed && Math.Abs(par - max) < tolerance)
                 {   // bei geschlossen nicht den Endpunkt nehmen
                     singular = true;
                 }
-                if (!singular)
+                if (!singular && !res.Contains(par))
                 {
-                    res[ind] = par;
-                    ind++;
+                    res.Add(par);
                 }
                 par += d;
                 if (par > max)
@@ -2712,8 +2447,9 @@ namespace CADability.GeoObject
                     par += d / Math.E; // inkommensurabel, man kommt nicht auf die gleichen Punkte und ungefähr um die Hälfte versetzt
                 }
             }
-            Array.Sort(res);
-            return res;
+            ok = res.Count == numRes;
+            res.Sort();
+            return res.ToArray();
         }
         private bool TestCircle(GeoPoint p1, GeoVector v1, GeoPoint p2, GeoVector v2, GeoPoint p3, GeoVector v3, out Plane plane, out double radius)
         {
@@ -2844,13 +2580,7 @@ namespace CADability.GeoObject
             }
             return false;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.FixedU (double, double, double)"/>
-        /// </summary>
-        /// <param name="u"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve FixedU(double u, double vmin, double vmax)
         {
             if (IsVPeriodic && VPeriod > 0)
@@ -2887,6 +2617,7 @@ namespace CADability.GeoObject
         {
             if (IsUPeriodic && UPeriod > 0)
             {
+                u = Periodic.Near(u, uKnots[0], UPeriod);
                 while (u < uKnots[0]) u += UPeriod;
                 while (u > uKnots[uKnots.Length - 1]) u -= UPeriod; // u >= in u> geändert, sonst Fehler bei Trimm 0 bis UPeriod wird 0 bis 0
             }
@@ -2895,17 +2626,12 @@ namespace CADability.GeoObject
         {
             if (IsVPeriodic && VPeriod > 0)
             {
+                v = Periodic.Near(v, vKnots[0], VPeriod);
                 while (v < vKnots[0]) v += VPeriod;
                 while (v > vKnots[vKnots.Length - 1]) v -= VPeriod; // >= in > umgewandelt s.o.
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.FixedV (double, double, double)"/>
-        /// </summary>
-        /// <param name="v"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve FixedV(double v, double umin, double umax)
         {
             if (IsUPeriodic && UPeriod > 0)
@@ -2938,28 +2664,19 @@ namespace CADability.GeoObject
             }
             return FixedV(v).TrimParam(umin, umax);
         }
+        /// <summary>
+        /// The curve on this surface with the fixed u parameter, over the whole v range of the knots.
+        /// <para>
+        /// These curves used to be cached in a dictionary behind a WeakReference. Measured over the regression tests, two thirds of
+        /// the calls were hits, but the time was the same without the cache: the curve is cheap to make. The cache was not thread
+        /// safe, and since it also kept a null result, a single call before nubs or nurbs existed made the curve null for good.
+        /// </para>
+        /// </summary>
         private BSpline FixedU(double u)
-        {   // liefert einen BSpline mit festem U-Wert. Die Kurven werden in einem Dictionary gespeichert
-            // können aber wg. Weakreference verloren gehen
-            Dictionary<double, BSpline> dict = null;
-            if (fixedUCurves == null) fixedUCurves = new WeakReference(null);
-            try
-            {
-                if (fixedUCurves.Target != null)
-                {
-                    dict = fixedUCurves.Target as Dictionary<double, BSpline>;
-                }
-            }
-            catch (InvalidOperationException) { }
+        {
             BSpline res = null;
-            if (dict != null)
-            {
-                if (dict.TryGetValue(u, out res)) return res;
-            }
-            else
-            {
-                dict = new Dictionary<double, BSpline>();
-            }
+            // nubs and nurbs are made on demand, e.g. they don't exist yet after the surface has been read from a file
+            if (nubs == null && nurbs == null) Init();
             if (nurbs != null)
             {
                 res = BSpline.Construct();
@@ -2972,32 +2689,16 @@ namespace CADability.GeoObject
                 Nurbs<GeoPoint, GeoPointPole> tmp = nubs.FixedU(u);
                 res.FromNurbs(tmp, vKnots[0], vKnots[vKnots.Length - 1]);
             }
-            dict[u] = res;
-            fixedUCurves.Target = dict;
             return res;
         }
+        /// <summary>
+        /// The curve on this surface with the fixed v parameter, over the whole u range of the knots, see <see cref="FixedU(double)"/>.
+        /// </summary>
         private BSpline FixedV(double v)
-        {   // liefert einen BSpline mit festem U-Wert. Die Kurven werden in einem Dictionary gespeichert
-            // können aber wg. Weakreference verloren gehen
-            Dictionary<double, BSpline> dict = null;
-            if (fixedVCurves == null) fixedVCurves = new WeakReference(null);
-            try
-            {
-                if (fixedVCurves.Target != null)
-                {
-                    dict = fixedVCurves.Target as Dictionary<double, BSpline>;
-                }
-            }
-            catch (InvalidOperationException) { }
+        {
             BSpline res = null;
-            if (dict != null)
-            {
-                if (dict.TryGetValue(v, out res)) return res;
-            }
-            else
-            {
-                dict = new Dictionary<double, BSpline>();
-            }
+            // nubs and nurbs are made on demand, e.g. they don't exist yet after the surface has been read from a file
+            if (nubs == null && nurbs == null) Init();
             if (nurbs != null)
             {
                 res = BSpline.Construct();
@@ -3010,22 +2711,407 @@ namespace CADability.GeoObject
                 Nurbs<GeoPoint, GeoPointPole> tmp = nubs.FixedV(v);
                 res.FromNurbs(tmp, uKnots[0], uKnots[uKnots.Length - 1]);
             }
-            dict[v] = res;
-            fixedVCurves.Target = dict;
             return res;
         }
-        internal BoundingCube GetPatchExtent(BoundingRect uvPatch)
+        internal BoundingBox GetPatchExtent(BoundingRect uvPatch)
+        {   // formerly this method only used the four boundary curves, which is not a guaranteed bounding box
+            // (inner bulges of the patch were ignored). Now it is based on the knot span boxes
+            return GetPatchExtent(uvPatch, false);
+        }
+        /// <summary>
+        /// Number of knot spans (intervals between distinct knot values) in u direction. See <see cref="GetPatchExtent(int, int, bool)"/>.
+        /// </summary>
+        public int UKnotSpanCount
         {
-            BSpline u1 = FixedU(uvPatch.Left);
-            BSpline u2 = FixedU(uvPatch.Right);
-            BSpline v1 = FixedV(uvPatch.Bottom);
-            BSpline v2 = FixedV(uvPatch.Top);
-            BoundingCube res = u1.GetIntervalExtent(uvPatch.Bottom, uvPatch.Top);
-            res.MinMax(u2.GetIntervalExtent(uvPatch.Bottom, uvPatch.Top));
-            res.MinMax(v1.GetIntervalExtent(uvPatch.Left, uvPatch.Right));
-            res.MinMax(v2.GetIntervalExtent(uvPatch.Left, uvPatch.Right));
+            get
+            {
+                return uKnots.Length - 1;
+            }
+        }
+        /// <summary>
+        /// Number of knot spans (intervals between distinct knot values) in v direction. See <see cref="GetPatchExtent(int, int, bool)"/>.
+        /// </summary>
+        public int VKnotSpanCount
+        {
+            get
+            {
+                return vKnots.Length - 1;
+            }
+        }
+        /// <summary>
+        /// The uv rectangle of the knot span with the provided indices. The indices refer to the distinct knot
+        /// values, i.e. uKnotIndex may range from 0 to <see cref="UKnotSpanCount"/>-1.
+        /// </summary>
+        public BoundingRect GetKnotSpan(int uKnotIndex, int vKnotIndex)
+        {
+            if (uKnotIndex < 0 || uKnotIndex >= uKnots.Length - 1) throw new ArgumentOutOfRangeException("uKnotIndex");
+            if (vKnotIndex < 0 || vKnotIndex >= vKnots.Length - 1) throw new ArgumentOutOfRangeException("vKnotIndex");
+            return new BoundingRect(uKnots[uKnotIndex], vKnots[vKnotIndex], uKnots[uKnotIndex + 1], vKnots[vKnotIndex + 1]);
+        }
+        /// <summary>
+        /// Returns the extent of the surface patch on the knot span [uKnots[uKnotIndex], uKnots[uKnotIndex+1]] x
+        /// [vKnots[vKnotIndex], vKnots[vKnotIndex+1]] (indices refer to distinct knot values, see
+        /// <see cref="UKnotSpanCount"/> and <see cref="GetKnotSpan(int, int)"/>). The returned box is guaranteed
+        /// to contain the patch. With rough==true the convex hull property of the poles influencing the span is
+        /// used: very fast, but the box may be considerably larger than the patch. With rough==false the box is
+        /// close to the smallest enclosing box: extrema on the four boundary curves and Newton iterations for
+        /// inner extrema yield a reference box (a lower bound, since it only contains points on the surface),
+        /// and the Bézier hull of the span is subdivided until it (almost) matches the reference box. The result
+        /// of the subdivision is returned, so the guarantee to contain the patch is preserved. Tight boxes are
+        /// cached, the cache is invalidated when the surface is modified.
+        /// </summary>
+        /// <param name="uKnotIndex">index of the knot span in u direction (referring to distinct knot values)</param>
+        /// <param name="vKnotIndex">index of the knot span in v direction (referring to distinct knot values)</param>
+        /// <param name="rough">true: fast pole hull, false: tight box</param>
+        public BoundingBox GetPatchExtent(int uKnotIndex, int vKnotIndex, bool rough = false)
+        {
+            if (uKnotIndex < 0 || uKnotIndex >= uKnots.Length - 1) throw new ArgumentOutOfRangeException("uKnotIndex");
+            if (vKnotIndex < 0 || vKnotIndex >= vKnots.Length - 1) throw new ArgumentOutOfRangeException("vKnotIndex");
+            if (nubs == null && nurbs == null) Init(); // may be necessary during deserialization
+            double u0 = uKnots[uKnotIndex], u1 = uKnots[uKnotIndex + 1];
+            double v0 = vKnots[vKnotIndex], v1 = vKnots[vKnotIndex + 1];
+            double um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1); // span midpoint identifies the span unambiguously
+            if (rough)
+            {
+                BoundingBox rr = BoundingBox.Empty;
+                if (nubs != null)
+                {
+                    GeoPoint[] block = nubs.GetSpanPoles(um, vm);
+                    for (int i = 0; i < block.Length; ++i) rr.MinMax(block[i]);
+                }
+                else
+                {
+                    GeoPointH[] block = nurbs.GetSpanPoles(um, vm);
+                    for (int i = 0; i < block.Length; ++i)
+                    {
+                        if (block[i].w <= 0.0) return base.GetPatchExtent(new BoundingRect(u0, v0, u1, v1), true); // no hull property with negative weights
+                        rr.MinMax((GeoPoint)block[i]);
+                    }
+                }
+                return rr;
+            }
+            if (knotSpanExtent == null)
+            {
+                BoundingBox[,] tmp = new BoundingBox[uKnots.Length - 1, vKnots.Length - 1];
+                for (int i = 0; i < tmp.GetLength(0); ++i)
+                {
+                    for (int j = 0; j < tmp.GetLength(1); ++j) tmp[i, j] = BoundingBox.Empty;
+                }
+                knotSpanExtent = tmp;
+            }
+            if (!knotSpanExtent[uKnotIndex, vKnotIndex].IsEmpty) return knotSpanExtent[uKnotIndex, vKnotIndex];
+            BoundingBox res = ComputeTightExtent(u0, u1, v0, v1);
+            knotSpanExtent[uKnotIndex, vKnotIndex] = res;
             return res;
         }
+        /// <summary>
+        /// The Bézier control net of the surface restricted to [u0, u1] x [v0, v1] (which must lie within a
+        /// single knot span) in homogeneous coordinates (w == 1 for non rational surfaces). weightsOk is false
+        /// when a weight of the net is not positive, so the convex hull property does not apply.
+        /// </summary>
+        private GeoPointH[] GetBezierNetH(double u0, double u1, double v0, double v1, out bool weightsOk)
+        {
+            if (nubs == null && nurbs == null) Init(); // made on demand, see FixedU
+            weightsOk = true;
+            if (nubs != null)
+            {
+                GeoPoint[] bez = nubs.GetSubPatchBezier(u0, u1, v0, v1);
+                GeoPointH[] net = new GeoPointH[bez.Length];
+                for (int i = 0; i < bez.Length; ++i) net[i] = new GeoPointH(bez[i], 1.0);
+                return net;
+            }
+            else
+            {
+                GeoPointH[] net = nurbs.GetSubPatchBezier(u0, u1, v0, v1);
+                for (int i = 0; i < net.Length; ++i)
+                {
+                    if (net[i].w <= 0.0)
+                    {
+                        weightsOk = false;
+                        break;
+                    }
+                }
+                return net;
+            }
+        }
+        /// <summary>
+        /// Computes a tight and guaranteed enclosing box of the surface patch [u0, u1] x [v0, v1], which must
+        /// lie within a single knot span. See <see cref="GetPatchExtent(int, int, bool)"/> for the algorithm.
+        /// </summary>
+        private BoundingBox ComputeTightExtent(double u0, double u1, double v0, double v1)
+        {
+            GeoPointH[] net = GetBezierNetH(u0, u1, v0, v1, out bool weightsOk);
+            if (!weightsOk) return base.GetPatchExtent(new BoundingRect(u0, v0, u1, v1), false); // no hull property with negative weights
+            int nu = uDegree + 1, nv = vDegree + 1;
+            // reference box: contains only points which are exactly on the patch, so it is a lower bound of the
+            // true extent. It controls how far the Bézier hulls have to be subdivided.
+            BoundingBox reference = BoundingBox.Empty;
+            reference.MinMax(PointAt(new GeoPoint2D(u0, v0)));
+            reference.MinMax(PointAt(new GeoPoint2D(u1, v0)));
+            reference.MinMax(PointAt(new GeoPoint2D(u0, v1)));
+            reference.MinMax(PointAt(new GeoPoint2D(u1, v1)));
+            // extrema on the four boundary curves of the patch
+            BSpline bdy = FixedU(u0);
+            if (bdy != null) reference.MinMax(bdy.GetIntervalExtent(v0, v1));
+            bdy = FixedU(u1);
+            if (bdy != null) reference.MinMax(bdy.GetIntervalExtent(v0, v1));
+            bdy = FixedV(v0);
+            if (bdy != null) reference.MinMax(bdy.GetIntervalExtent(u0, u1));
+            bdy = FixedV(v1);
+            if (bdy != null) reference.MinMax(bdy.GetIntervalExtent(u0, u1));
+            // inner extrema: only possible when the patch is nonlinear in both directions. Newton iterations
+            // seeded where an inner Bézier pole is extremal in one of the main axis directions
+            if (uDegree > 1 && vDegree > 1 && u1 > u0 && v1 > v0)
+            {
+                BoundingRect spanRect = new BoundingRect(u0, v0, u1, v1);
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    int imax = -1, jmax = -1, imin = -1, jmin = -1;
+                    double cmax = double.MinValue, cmin = double.MaxValue;
+                    for (int j = 0; j < nv; ++j)
+                    {
+                        for (int i = 0; i < nu; ++i)
+                        {
+                            GeoPoint p = (GeoPoint)net[i + nu * j];
+                            double c = (axis == 0) ? p.x : (axis == 1) ? p.y : p.z;
+                            if (c > cmax) { cmax = c; imax = i; jmax = j; }
+                            if (c < cmin) { cmin = c; imin = i; jmin = j; }
+                        }
+                    }
+                    // when the extremal pole is on the edge of the net, the extremum of the patch in this
+                    // direction is on the boundary, which is already covered by the boundary curves
+                    if (imax > 0 && imax < nu - 1 && jmax > 0 && jmax < nv - 1)
+                    {
+                        GeoPoint2D uv = new GeoPoint2D(u0 + imax * (u1 - u0) / uDegree, v0 + jmax * (v1 - v0) / vDegree);
+                        GaussNewtonMinimizer.SurfaceExtrema(this, spanRect, GeoVector.MainAxis[axis], ref uv);
+                        // whether converged or not: uv stays inside the patch, so PointAt(uv) is a valid reference point
+                        if (spanRect.ContainsEps(uv, spanRect.Size * 1e-6)) reference.MinMax(PointAt(uv));
+                    }
+                    if (imin > 0 && imin < nu - 1 && jmin > 0 && jmin < nv - 1 && (imin != imax || jmin != jmax))
+                    {
+                        GeoPoint2D uv = new GeoPoint2D(u0 + imin * (u1 - u0) / uDegree, v0 + jmin * (v1 - v0) / vDegree);
+                        GaussNewtonMinimizer.SurfaceExtrema(this, spanRect, GeoVector.MainAxis[axis], ref uv);
+                        if (spanRect.ContainsEps(uv, spanRect.Size * 1e-6)) reference.MinMax(PointAt(uv));
+                    }
+                }
+            }
+            // subdivide the Bézier hull until it exceeds the reference box by no more than tol on each side.
+            // The result is the union of the hulls of all subdivision leaves and thus guaranteed to contain the patch
+            BoundingBox hull0 = BoundingBox.Empty;
+            for (int i = 0; i < net.Length; ++i) hull0.MinMax((GeoPoint)net[i]);
+            double tol = hull0.Size * 1e-3;
+            BoundingBox res = reference; // reference points are on the surface, so they are inside the true extent
+            AddBezierHull(net, nu, nv, ref reference, tol, 4, ref res);
+            return res;
+        }
+        /// <summary>
+        /// Guaranteed enclosing box of the surface patch [u0, u1] x [v0, v1] (which must lie within a single
+        /// knot span) from the convex hull of its Bézier net: fast, but without the tightening subdivision.
+        /// </summary>
+        private BoundingBox ComputeRoughExtent(double u0, double u1, double v0, double v1)
+        {
+            GeoPointH[] net = GetBezierNetH(u0, u1, v0, v1, out bool weightsOk);
+            if (!weightsOk) return base.GetPatchExtent(new BoundingRect(u0, v0, u1, v1), true); // no hull property with negative weights
+            BoundingBox res = BoundingBox.Empty;
+            for (int i = 0; i < net.Length; ++i) res.MinMax((GeoPoint)net[i]);
+            return res;
+        }
+        /// <summary>
+        /// Splits the interval [a, b] into the parts which lie inside the domain [d0, d1]: for a periodic
+        /// parameter the interval is shifted into the domain and may wrap around into two parts; otherwise it
+        /// is clamped (possibly to a degenerate interval at the domain boundary).
+        /// </summary>
+        private static void AddIntervalsInDomain(double a, double b, double d0, double d1, bool periodic, List<double[]> res)
+        {
+            if (b < a) { double tmp = a; a = b; b = tmp; }
+            if (periodic)
+            {
+                double period = d1 - d0;
+                if (b - a >= period)
+                {
+                    res.Add(new double[] { d0, d1 });
+                    return;
+                }
+                double shift = Math.Floor((a - d0) / period) * period;
+                a -= shift;
+                b -= shift;
+                if (b <= d1) res.Add(new double[] { a, b });
+                else
+                {
+                    res.Add(new double[] { a, d1 });
+                    res.Add(new double[] { d0, b - period });
+                }
+            }
+            else
+            {
+                a = Math.Min(Math.Max(a, d0), d1);
+                b = Math.Min(Math.Max(b, d0), d1);
+                res.Add(new double[] { a, b });
+            }
+        }
+        /// <summary>
+        /// Extent of an arbitrary uv patch as the union of the boxes of the knot spans it covers: fully covered
+        /// spans use the cached span boxes of <see cref="GetPatchExtent(int, int, bool)"/>, partially covered
+        /// spans are computed from the Bézier net of the sub rectangle. Periodic parameters may wrap around the
+        /// seam, non periodic parameters are clamped to the domain.
+        /// </summary>
+        private BoundingBox GetPatchExtentBySpans(BoundingRect uvPatch, bool rough)
+        {
+            if (nubs == null && nurbs == null) Init();
+            List<double[]> uIntervals = new List<double[]>(2);
+            List<double[]> vIntervals = new List<double[]>(2);
+            AddIntervalsInDomain(uvPatch.Left, uvPatch.Right, uKnots[0], uKnots[uKnots.Length - 1], uPeriodic, uIntervals);
+            AddIntervalsInDomain(uvPatch.Bottom, uvPatch.Top, vKnots[0], vKnots[vKnots.Length - 1], vPeriodic, vIntervals);
+            BoundingBox res = BoundingBox.Empty;
+            for (int ui = 0; ui < uIntervals.Count; ++ui)
+            {
+                double ua = uIntervals[ui][0], ub = uIntervals[ui][1];
+                for (int vi = 0; vi < vIntervals.Count; ++vi)
+                {
+                    double va = vIntervals[vi][0], vb = vIntervals[vi][1];
+                    for (int iu = 0; iu < uKnots.Length - 1; ++iu)
+                    {
+                        double a0 = Math.Max(ua, uKnots[iu]), a1 = Math.Min(ub, uKnots[iu + 1]);
+                        if (a1 < a0) continue;
+                        if (a1 == a0 && ub > ua) continue; // zero width strip at a knot, covered by the neighbor span
+                        bool fullU = a0 == uKnots[iu] && a1 == uKnots[iu + 1];
+                        for (int iv = 0; iv < vKnots.Length - 1; ++iv)
+                        {
+                            double b0 = Math.Max(va, vKnots[iv]), b1 = Math.Min(vb, vKnots[iv + 1]);
+                            if (b1 < b0) continue;
+                            if (b1 == b0 && vb > va) continue;
+                            bool fullV = b0 == vKnots[iv] && b1 == vKnots[iv + 1];
+                            if (fullU && fullV) res.MinMax(GetPatchExtent(iu, iv, rough)); // uses the span box cache
+                            else if (rough) res.MinMax(ComputeRoughExtent(a0, a1, b0, b1));
+                            else res.MinMax(ComputeTightExtent(a0, a1, b0, b1));
+                        }
+                    }
+                }
+            }
+            return res;
+        }
+        /// <summary>
+        /// Adds the Bézier control points of the surface restricted to <paramref name="uvPatch"/> to <paramref name="points"/>:
+        /// the patch is split at the knots, each part has its own Bézier net. The surface patch lies in the convex hull of
+        /// these points, which makes them suitable for a guaranteed enclosing hull of any shape (e.g. a parallelepiped).
+        /// Periodic parameters may wrap around the seam, non periodic parameters are clamped to the domain.
+        /// </summary>
+        /// <returns>false, if a weight is not positive: then the convex hull property does not hold and <paramref name="points"/>
+        /// must not be used</returns>
+        internal bool GetPatchHullPoints(BoundingRect uvPatch, List<GeoPoint> points)
+        {
+            if (nubs == null && nurbs == null) Init();
+            List<double[]> uIntervals = new List<double[]>(2);
+            List<double[]> vIntervals = new List<double[]>(2);
+            AddIntervalsInDomain(uvPatch.Left, uvPatch.Right, uKnots[0], uKnots[uKnots.Length - 1], uPeriodic, uIntervals);
+            AddIntervalsInDomain(uvPatch.Bottom, uvPatch.Top, vKnots[0], vKnots[vKnots.Length - 1], vPeriodic, vIntervals);
+            for (int ui = 0; ui < uIntervals.Count; ++ui)
+            {
+                double ua = uIntervals[ui][0], ub = uIntervals[ui][1];
+                for (int vi = 0; vi < vIntervals.Count; ++vi)
+                {
+                    double va = vIntervals[vi][0], vb = vIntervals[vi][1];
+                    for (int iu = 0; iu < uKnots.Length - 1; ++iu)
+                    {
+                        double a0 = Math.Max(ua, uKnots[iu]), a1 = Math.Min(ub, uKnots[iu + 1]);
+                        if (a1 < a0) continue;
+                        if (a1 == a0 && ub > ua) continue; // zero width strip at a knot, covered by the neighbor span
+                        for (int iv = 0; iv < vKnots.Length - 1; ++iv)
+                        {
+                            double b0 = Math.Max(va, vKnots[iv]), b1 = Math.Min(vb, vKnots[iv + 1]);
+                            if (b1 < b0) continue;
+                            if (b1 == b0 && vb > va) continue;
+                            GeoPointH[] net = GetBezierNetH(a0, a1, b0, b1, out bool weightsOk);
+                            if (!weightsOk) return false;
+                            for (int i = 0; i < net.Length; ++i) points.Add((GeoPoint)net[i]);
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        /// <summary>
+        /// Adds the extent of the Bézier patch given by net (nu*nv homogeneous poles) to res. If the hull of the
+        /// net exceeds the (growing) reference box by more than tol, the patch is subdivided (de Casteljau) up to
+        /// the provided depth. Every leaf contributes its full pole hull, so res always contains the patch.
+        /// </summary>
+        private static void AddBezierHull(GeoPointH[] net, int nu, int nv, ref BoundingBox reference, double tol, int depth, ref BoundingBox res)
+        {
+            // the corner poles of a Bézier patch are on the surface: they improve the reference box for free
+            reference.MinMax((GeoPoint)net[0]);
+            reference.MinMax((GeoPoint)net[nu - 1]);
+            reference.MinMax((GeoPoint)net[nu * (nv - 1)]);
+            reference.MinMax((GeoPoint)net[nu * nv - 1]);
+            BoundingBox hull = BoundingBox.Empty;
+            for (int i = 0; i < net.Length; ++i) hull.MinMax((GeoPoint)net[i]);
+            if (depth <= 0 ||
+                (hull.Xmax <= reference.Xmax + tol && hull.Xmin >= reference.Xmin - tol &&
+                 hull.Ymax <= reference.Ymax + tol && hull.Ymin >= reference.Ymin - tol &&
+                 hull.Zmax <= reference.Zmax + tol && hull.Zmin >= reference.Zmin - tol))
+            {
+                res.MinMax(hull);
+                return;
+            }
+            SplitBezierU(net, nu, nv, out GeoPointH[] left, out GeoPointH[] right);
+            SplitBezierV(left, nu, nv, out GeoPointH[] n00, out GeoPointH[] n01);
+            SplitBezierV(right, nu, nv, out GeoPointH[] n10, out GeoPointH[] n11);
+            AddBezierHull(n00, nu, nv, ref reference, tol, depth - 1, ref res);
+            AddBezierHull(n01, nu, nv, ref reference, tol, depth - 1, ref res);
+            AddBezierHull(n10, nu, nv, ref reference, tol, depth - 1, ref res);
+            AddBezierHull(n11, nu, nv, ref reference, tol, depth - 1, ref res);
+        }
+        private static GeoPointH MidH(GeoPointH a, GeoPointH b)
+        {
+            return new GeoPointH(0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.5 * (a.z + b.z), 0.5 * (a.w + b.w));
+        }
+        /// <summary>
+        /// Splits the Bézier net at the parametric center in u direction (de Casteljau on each row).
+        /// Subdivision in homogeneous coordinates is also valid for rational patches (the weights of the
+        /// subnets are convex combinations, so they stay positive).
+        /// </summary>
+        private static void SplitBezierU(GeoPointH[] net, int nu, int nv, out GeoPointH[] left, out GeoPointH[] right)
+        {
+            left = new GeoPointH[nu * nv];
+            right = new GeoPointH[nu * nv];
+            GeoPointH[] d = new GeoPointH[nu];
+            for (int j = 0; j < nv; ++j)
+            {
+                for (int i = 0; i < nu; ++i) d[i] = net[i + nu * j];
+                left[0 + nu * j] = d[0];
+                right[nu - 1 + nu * j] = d[nu - 1];
+                for (int r = 1; r < nu; ++r)
+                {
+                    for (int i = 0; i < nu - r; ++i) d[i] = MidH(d[i], d[i + 1]);
+                    left[r + nu * j] = d[0];
+                    right[nu - 1 - r + nu * j] = d[nu - 1 - r];
+                }
+            }
+        }
+        /// <summary>
+        /// Splits the Bézier net at the parametric center in v direction (de Casteljau on each column).
+        /// </summary>
+        private static void SplitBezierV(GeoPointH[] net, int nu, int nv, out GeoPointH[] bottom, out GeoPointH[] top)
+        {
+            bottom = new GeoPointH[nu * nv];
+            top = new GeoPointH[nu * nv];
+            GeoPointH[] d = new GeoPointH[nv];
+            for (int i = 0; i < nu; ++i)
+            {
+                for (int j = 0; j < nv; ++j) d[j] = net[i + nu * j];
+                bottom[i + nu * 0] = d[0];
+                top[i + nu * (nv - 1)] = d[nv - 1];
+                for (int r = 1; r < nv; ++r)
+                {
+                    for (int j = 0; j < nv - r; ++j) d[j] = MidH(d[j], d[j + 1]);
+                    bottom[i + nu * r] = d[0];
+                    top[i + nu * (nv - 1 - r)] = d[nv - 1 - r];
+                }
+            }
+        }
+        /// <summary>
+        /// The control points of the surface; the first index runs in u direction, the second in v direction. This is the internal array:
+        /// changing its entries does not update the surface.
+        /// </summary>
         public GeoPoint[,] Poles
         {
             get
@@ -3033,6 +3119,10 @@ namespace CADability.GeoObject
                 return poles;
             }
         }
+        /// <summary>
+        /// The weights of the control points, with the same indices as <see cref="Poles"/>, or null for a non-rational surface.
+        /// This is the internal array: changing its entries does not update the surface.
+        /// </summary>
         public double[,] Weights
         {
             get
@@ -3040,6 +3130,10 @@ namespace CADability.GeoObject
                 return weights;
             }
         }
+        /// <summary>
+        /// The knot vector in u direction with each knot repeated according to its multiplicity (the form the constructors which take
+        /// knots and degrees expect). A new array on each access.
+        /// </summary>
         public double[] UKnots
         {
             get
@@ -3055,6 +3149,10 @@ namespace CADability.GeoObject
                 return uknotslist.ToArray();
             }
         }
+        /// <summary>
+        /// The knot vector in v direction with each knot repeated according to its multiplicity (the form the constructors which take
+        /// knots and degrees expect). A new array on each access.
+        /// </summary>
         public double[] VKnots
         {
             get
@@ -3070,6 +3168,10 @@ namespace CADability.GeoObject
                 return vknotslist.ToArray();
             }
         }
+        /// <summary>
+        /// The polynomial degree of the surface in u direction. A degree of 1 means that the lines of constant v are straight
+        /// (see <see cref="IsRuled"/>).
+        /// </summary>
         public int UDegree
         {
             get
@@ -3077,6 +3179,10 @@ namespace CADability.GeoObject
                 return uDegree;
             }
         }
+        /// <summary>
+        /// The polynomial degree of the surface in v direction. A degree of 1 means that the lines of constant u are straight
+        /// (see <see cref="IsRuled"/>).
+        /// </summary>
         public int VDegree
         {
             get
@@ -3115,6 +3221,11 @@ namespace CADability.GeoObject
             InvalidateSecondaryData();
             Init();
         }
+        /// <summary>
+        /// Returns the whole parameter range in which the surface is defined: from the first to the last knot in u and in v. Unlike
+        /// <see cref="GetNaturalBounds(out double, out double, out double, out double)"/> it does not depend on the bounds a face has set.
+        /// </summary>
+        /// <returns>The rectangle of the parameter space covered by the knot vectors</returns>
         public BoundingRect GetMaximumExtent()
         {
             return new BoundingRect(uKnots[0], vKnots[0], uKnots[uKnots.Length - 1], vKnots[vKnots.Length - 1]);
@@ -3286,7 +3397,7 @@ namespace CADability.GeoObject
         }
         public void DebugTest()
         {
-            BoxedSurfaceEx bse = this.BoxedSurfaceEx;
+            ParallelepipedHull bse = this.ParallelepipedHull;
             double[] usteps, vsteps;
             double umin = uKnots[0];
             double umax = uKnots[uKnots.Length - 1];
@@ -3296,15 +3407,16 @@ namespace CADability.GeoObject
             DebuggerContainer dc = new DebuggerContainer();
             for (int i = 0; i < usteps.Length; i++)
             {
-                dc.Add(FixedU(usteps[i], vmin, vmax) as IGeoObject);
+                dc.Add(FixedU(usteps[i], vmin, vmax));
             }
             for (int i = 0; i < vsteps.Length; i++)
             {
-                dc.Add(FixedV(vsteps[i], umin, umax) as IGeoObject);
+                dc.Add(FixedV(vsteps[i], umin, umax));
             }
         }
 #endif
         #region ISurfaceImpl Overrides
+        /// <inheritdoc/>
         public override ISurface GetNonPeriodicSurface(ICurve[] orientedCurves)
         {
             BoundingRect ext = BoundingRect.EmptyBoundingRect;
@@ -3318,7 +3430,11 @@ namespace CADability.GeoObject
                 ext.Top += vSpan * 1e-4;
             }
             BoundingRect ext1 = ext;
-            ext1.InflateRelative(1.01);
+            // Proportional per axis: ext is a uv patch, whose width and height measure unrelated
+            // quantities and are often orders of magnitude apart. ext1 is only used to test whether a
+            // singularity lies inside, and an inflation tied to the sum of both would accept poles far
+            // outside the patch in whichever direction happens to be the smaller one.
+            ext1.InflateRelativeToWidthHeight(1.01);
             bool ok = false; // when there are poles, we only need to make it non-periodic, when the pole is inside the extent
             double[] us = GetUSingularities();
             double[] vs = GetVSingularities();
@@ -3383,18 +3499,10 @@ namespace CADability.GeoObject
             }
             res.InvalidateSecondaryData();
             res.Init();
-            res.usedArea = usedArea;
+            res.domain = domain;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.IsVanishingProjection (Projection, double, double, double, double)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool IsVanishingProjection(Projection p, double umin, double umax, double vmin, double vmax)
         {
             // Eine NURBS Fläche verschwindet nur dann, wenn sie in einer Richtung linear ist und das genau die Beobachtungsrichtung
@@ -3408,16 +3516,7 @@ namespace CADability.GeoObject
             // das ist ein bisschen zu einfach, es werden nur die 4 Eckpunkte überprüft
             // man müsste vermutlich für jeden Knoten überprüfen, aber wie sind die u/v Werte am Knoten
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetZMinMax (Projection, double, double, double, double, ref double, ref double)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <param name="zMin"></param>
-        /// <param name="zMax"></param>
+        /// <inheritdoc/>
         public override void GetZMinMax(Projection p, double umin, double umax, double vmin, double vmax, ref double zMin, ref double zMax)
         {
             // zuerst die Eckpunkte einschließen
@@ -3434,10 +3533,7 @@ namespace CADability.GeoObject
                 if (pp.z > zMax) zMax = pp.z;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ISurface Clone()
         {
             NurbsSurface res = new NurbsSurface(poles, weights, uKnots, vKnots, uMults, vMults, uDegree, vDegree, uPeriodic, vPeriodic);
@@ -3451,12 +3547,12 @@ namespace CADability.GeoObject
                 res.uMinRestrict = uMinRestrict;
                 res.uMaxRestrict = uMaxRestrict;
             }
+            // the clone is the same surface, so it can take over the hull instead of building it again. Only when it is asked
+            // for, because most clones never need one
+            res.hullOfOriginal = parallelepipedHull ?? hullOfOriginal;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Modify (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
+        /// <inheritdoc/>
         public override void Modify(ModOp m)
         {
             for (int i = 0; i < poles.GetLength(0); i++)
@@ -3469,11 +3565,7 @@ namespace CADability.GeoObject
             InvalidateSecondaryData();
             Init();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.PointAt (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint PointAt(GeoPoint2D uv)
         {
             if (nubs == null && nurbs == null) Init(); // manchmal nötig, da währen des deserialisierens nich nicht initialisiert
@@ -3484,13 +3576,15 @@ namespace CADability.GeoObject
             //if (uv.y > vKnots[vKnots.Length - 1]) uv.y = vKnots[vKnots.Length - 1];
             if (IsUPeriodic && UPeriod > 0)
             {
+                uv.x = Periodic.Near(uv.x, uKnots[0], UPeriod);
                 while (uv.x < uKnots[0]) uv.x += UPeriod;
-                while (uv.x > uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
+                while (uv.x >= uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
             }
             if (IsVPeriodic && VPeriod > 0)
             {
+                uv.y = Periodic.Near(uv.y, vKnots[0], VPeriod);
                 while (uv.y < vKnots[0]) uv.y += VPeriod;
-                while (uv.y > vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
+                while (uv.y >= vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
             }
             if (nubs != null)
             {
@@ -3501,25 +3595,21 @@ namespace CADability.GeoObject
                 return (GeoPoint)nurbs.SurfacePoint(uv.x, uv.y);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.DerivationAt (GeoPoint2D, out GeoPoint, out GeoVector, out GeoVector)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <param name="location"></param>
-        /// <param name="du"></param>
-        /// <param name="dv"></param>
-        public override void DerivationAt(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv)
+        /// <inheritdoc/>
+        public override void DerivativeAt(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv)
         {
             if (nubs == null && nurbs == null) Init(); // sometimes necessary
             if (IsUPeriodic && UPeriod > 0)
             {
+                uv.x = Periodic.Near(uv.x, uKnots[0], UPeriod);
                 while (uv.x < uKnots[0]) uv.x += UPeriod;
-                while (uv.x > uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
+                while (uv.x >= uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
             }
             if (IsVPeriodic && VPeriod > 0)
             {
+                uv.y = Periodic.Near(uv.y, vKnots[0], VPeriod);
                 while (uv.y < vKnots[0]) uv.y += VPeriod;
-                while (uv.y > vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
+                while (uv.y >= vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
             }
             if (nubs != null)
             {
@@ -3536,8 +3626,9 @@ namespace CADability.GeoObject
                 dv = (GeoVector)der[0, 1];
             }
 
-            // base.DerivationAt(uv, out location, out du, out dv);
+            // base.DerivativeAt(uv, out location, out du, out dv);
         }
+        /// <inheritdoc/>
         public override double VPeriod
         {
             get
@@ -3546,6 +3637,7 @@ namespace CADability.GeoObject
                 return vKnots[vKnots.Length - 1] - vKnots[0]; // das muss so sein, sonst macht periodisch keinen Sinn, oder?
             }
         }
+        /// <inheritdoc/>
         public override double UPeriod
         {
             get
@@ -3555,10 +3647,103 @@ namespace CADability.GeoObject
             }
         }
         /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.UDirection (GeoPoint2D)"/>
+        /// <see cref="UDirection"/> and <see cref="VDirection"/> together, with the same values: both come from one
+        /// evaluation of the first derivatives, which each of them makes on its own. For the Newton iteration of
+        /// <see cref="ParallelepipedHull"/>, which needs both at every step.
         /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        internal void UVDirections(GeoPoint2D uv, out GeoVector du, out GeoVector dv)
+        {
+            PointAndDirections(uv, out _, out du, out dv);
+        }
+        /// <summary>
+        /// <see cref="PointAt"/> and <see cref="UVDirections"/> from the same single evaluation, i.e. what
+        /// <see cref="DerivativeAt"/> returns, without the arrays it allocates.
+        /// </summary>
+        internal void PointAndDirections(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv)
+        {
+            if (nubs == null && nurbs == null) Init();
+            if (IsUPeriodic && UPeriod > 0)
+            {
+                uv.x = Periodic.Near(uv.x, uKnots[0], UPeriod);
+                while (uv.x < uKnots[0]) uv.x += UPeriod;
+                while (uv.x >= uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
+            }
+            if (IsVPeriodic && VPeriod > 0)
+            {
+                uv.y = Periodic.Near(uv.y, vKnots[0], VPeriod);
+                while (uv.y < vKnots[0]) uv.y += VPeriod;
+                while (uv.y >= vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
+            }
+            if (nubs != null)
+            {
+                nubs.SurfaceDeriv1(uv.x, uv.y, out GeoPoint pnt, out GeoPoint derivu, out GeoPoint derivv);
+                location = pnt;
+                du = derivu.ToVector();
+                dv = derivv.ToVector();
+            }
+            else
+            {
+                nurbs.SurfaceDeriv1(uv.x, uv.y, out GeoPointH pnt, out GeoPointH derivu, out GeoPointH derivv);
+                location = (GeoPoint)pnt;
+                du = (GeoVector)derivu;
+                dv = (GeoVector)derivv;
+            }
+        }
+        /// <summary>
+        /// The creases of the surface: the inner knots in u and in v, where the surface has a kink, i.e. the tangent across the knot
+        /// changes its direction. Only a knot with at least the multiplicity of the degree can be one (a C0 joint), and it is one
+        /// only where the pieces really meet at an angle: surfaces made of Bezier pieces which join smoothly have such knots as
+        /// well. A Newton iteration must not cross a crease, see ParallelepipedHull.PositionOfWithCreases.
+        /// </summary>
+        /// <param name="uCreases">Receives the u values of the creases along v, ascending, inside the natural bounds.</param>
+        /// <param name="vCreases">Receives the v values of the creases along u, ascending, inside the natural bounds.</param>
+        internal void GetCreases(out double[] uCreases, out double[] vCreases)
+        {
+            GetNaturalBounds(out double umin, out double umax, out double vmin, out double vmax);
+            uCreases = FindCreases(uKnots, uMults, uDegree, umin, umax, vKnots, vmin, vmax, true);
+            vCreases = FindCreases(vKnots, vMults, vDegree, vmin, vmax, uKnots, umin, umax, false);
+        }
+        private double[] FindCreases(double[] knots, int[] mults, int degree, double min, double max, double[] otherKnots, double otherMin, double otherMax, bool inU)
+        {
+            List<double> res = null;
+            double prec = (max - min) * 1e-6;
+            for (int i = 1; i < knots.Length - 1; i++)
+            {
+                if (mults[i] < degree || knots[i] <= min + prec || knots[i] >= max - prec) continue;
+                // The tangents on both sides of the knot, in the middle of each span of the other direction: a kink that exists
+                // somewhere in a span exists in all of it but at single points.
+                double before = knots[i] - (knots[i] - knots[i - 1]) * 1e-10;
+                double after = knots[i] + (knots[i + 1] - knots[i]) * 1e-10;
+                bool isCrease = false;
+                for (int j = 0; j < otherKnots.Length - 1 && !isCrease; j++)
+                {
+                    double other = (Math.Max(otherKnots[j], otherMin) + Math.Min(otherKnots[j + 1], otherMax)) / 2.0;
+                    if (other <= otherMin || other >= otherMax) continue;
+                    GeoVector dirBefore, dirAfter;
+                    if (inU)
+                    {
+                        UVDirections(new GeoPoint2D(before, other), out dirBefore, out _);
+                        UVDirections(new GeoPoint2D(after, other), out dirAfter, out _);
+                    }
+                    else
+                    {
+                        UVDirections(new GeoPoint2D(other, before), out _, out dirBefore);
+                        UVDirections(new GeoPoint2D(other, after), out _, out dirAfter);
+                    }
+                    double l = dirBefore.Length * dirAfter.Length;
+                    if (l == 0.0) continue; // a singularity
+                    // an angle of 1e-3 and less is no obstacle for the Newton iteration
+                    isCrease = (dirBefore ^ dirAfter).Length > 1e-3 * l || dirBefore * dirAfter < 0.0;
+                }
+                if (isCrease)
+                {
+                    if (res == null) res = new List<double>();
+                    res.Add(knots[i]);
+                }
+            }
+            return res == null ? Array.Empty<double>() : res.ToArray();
+        }
+        /// <inheritdoc/>
         public override GeoVector UDirection(GeoPoint2D uv)
         {
             if (nubs == null && nurbs == null) Init(); // manchmal nötig, da währen des deserialisierens nich nicht initialisiert
@@ -3569,13 +3754,15 @@ namespace CADability.GeoObject
             //if (uv.y > vKnots[vKnots.Length - 1]) uv.y = vKnots[vKnots.Length - 1];
             if (IsUPeriodic && UPeriod > 0)
             {
+                uv.x = Periodic.Near(uv.x, uKnots[0], UPeriod);
                 while (uv.x < uKnots[0]) uv.x += UPeriod;
-                while (uv.x > uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
+                while (uv.x >= uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
             }
             if (IsVPeriodic && VPeriod > 0)
             {
+                uv.y = Periodic.Near(uv.y, vKnots[0], VPeriod);
                 while (uv.y < vKnots[0]) uv.y += VPeriod;
-                while (uv.y > vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
+                while (uv.y >= vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
             }
             if (nubs != null)
             {
@@ -3590,11 +3777,7 @@ namespace CADability.GeoObject
                 return (GeoVector)derivu;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.VDirection (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector VDirection(GeoPoint2D uv)
         {
             if (nubs == null && nurbs == null) Init(); // manchmal nötig, da währen des deserialisierens nich nicht initialisiert
@@ -3605,13 +3788,15 @@ namespace CADability.GeoObject
             //if (uv.y > vKnots[vKnots.Length - 1]) uv.y = vKnots[vKnots.Length - 1];
             if (IsUPeriodic && UPeriod > 0)
             {
+                uv.x = Periodic.Near(uv.x, uKnots[0], UPeriod);
                 while (uv.x < uKnots[0]) uv.x += UPeriod;
-                while (uv.x > uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
+                while (uv.x >= uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
             }
             if (IsVPeriodic && VPeriod > 0)
             {
+                uv.y = Periodic.Near(uv.y, vKnots[0], VPeriod);
                 while (uv.y < vKnots[0]) uv.y += VPeriod;
-                while (uv.y > vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
+                while (uv.y >= vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
             }
             if (nubs != null)
             {
@@ -3626,23 +3811,21 @@ namespace CADability.GeoObject
                 return (GeoVector)derivv;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetNormal (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector GetNormal(GeoPoint2D uv)
         {
             if (nubs == null && nurbs == null) Init(); // should always be initialized here, but who knows
             if (IsUPeriodic && UPeriod > 0)
             {
+                uv.x = Periodic.Near(uv.x, uKnots[0], UPeriod);
                 while (uv.x < uKnots[0]) uv.x += UPeriod;
-                while (uv.x > uKnots[uKnots.Length - 1]) uv.x -= UPeriod;
+                while (uv.x >= uKnots[uKnots.Length - 1]) uv.x -= UPeriod; // >= added because exact last knot returns 0
             }
             if (IsVPeriodic && VPeriod > 0)
             {
+                uv.y = Periodic.Near(uv.y, vKnots[0], VPeriod);
                 while (uv.y < vKnots[0]) uv.y += VPeriod;
-                while (uv.y > vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
+                while (uv.y >= vKnots[vKnots.Length - 1]) uv.y -= VPeriod;
             }
             if (nubs != null)
             {
@@ -3729,10 +3912,7 @@ namespace CADability.GeoObject
                 return normal;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.ReverseOrientation ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ModOp2D ReverseOrientation()
         {   // die U-Richtung umdrehen, dann ist die Oberfläche andersrum orientiert
             int unum = poles.GetLength(0);
@@ -3771,43 +3951,20 @@ namespace CADability.GeoObject
                 uMinRestrict = tmp;
             }
             InvalidateSecondaryData();
-            // Init is fiddeling around with the knots, inserting extra knots when periodic. But here we already are ok with the knots
-            // so we pretend not to be periodic and reset it afterwards
-            bool wasUPeriodic = uPeriodic;
-            bool wasVPeriodic = vPeriodic;
-            if (uMults[0] > UDegree && vMults[0] > VDegree && uMults[uMults.Length - 1] > UDegree && vMults[vMults.Length - 1] > VDegree)
-            {
-                uPeriodic = vPeriodic = false;
-            }
             Init();
-            uPeriodic = wasUPeriodic;
-            vPeriodic = wasVPeriodic;
             return new ModOp2D(-1, 0, umove, 0, 1, 0);
 
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Make3dCurve (ICurve2D)"/>
-        /// </summary>
-        /// <param name="curve2d"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve Make3dCurve(CADability.Curve2D.ICurve2D curve2d)
         {
+            if (nubs == null && nurbs == null) Init(); // made on demand, see FixedU
             if (curve2d is Curve2DAspect)
             {
                 ICurve res = (curve2d as Curve2DAspect).Get3DCurve(this);
                 if (res != null) return res;
             }
-            if (curve2d is ProjectedCurve pc)
-            {
-                if (pc.Surface is NurbsSurface)
-                {
-                    BoundingRect otherBounds = new BoundingRect(PositionOf(pc.Surface.PointAt(pc.StartPoint)), PositionOf(pc.Surface.PointAt(pc.EndPoint)));
-                    if (pc.Surface.SameGeometry(pc.GetExtent(), this, otherBounds, Precision.eps, out ModOp2D notneeded))
-                    {
-                        return pc.Curve3DFromParams; // if trimmed or reversed still returns the correct 3d curve (but trimmed and/or reversed)
-                    }
-                }
-            }
+            if (Curve3dOfProjected<NurbsSurface>(curve2d) is ICurve onThisSurface) return onThisSurface;
             if (curve2d is Line2D)
             {
                 Line2D l2d = curve2d as Line2D;
@@ -3818,7 +3975,8 @@ namespace CADability.GeoObject
                     double xx = l2d.StartPoint.x;
                     if (IsUPeriodic)
                     {
-                        while (xx > uKnots[uKnots.Length - 1]) xx -= this.UPeriod;
+                        xx = Periodic.Near(xx, uKnots[uKnots.Length - 1], this.UPeriod);
+                        while (xx >= uKnots[uKnots.Length - 1]) xx -= this.UPeriod;
                         while (xx < uKnots[0]) xx += this.UPeriod;
                     }
                     if (nurbs != null)
@@ -3840,6 +3998,8 @@ namespace CADability.GeoObject
                     double y1 = l2d.EndPoint.y;
                     if (this.IsVPeriodic)
                     {
+                        y0 = Periodic.Near(y0, vKnots[vKnots.Length - 1], this.VPeriod);
+                        y1 = Periodic.Near(y1, vKnots[vKnots.Length - 1], this.VPeriod);
                         while (y0 > vKnots[vKnots.Length - 1]) y0 -= this.VPeriod;
                         while (y1 > vKnots[vKnots.Length - 1]) y1 -= this.VPeriod;
                         while (y0 < vKnots[0]) y0 += this.VPeriod;
@@ -3856,7 +4016,8 @@ namespace CADability.GeoObject
                             for (int i = 0; i < npoles; i++)
                             {
                                 double y = y0 + i * d;
-                                while (y > vKnots[vKnots.Length - 1]) y -= this.VPeriod;
+                                y = Periodic.Near(y, vKnots[vKnots.Length - 1], this.VPeriod);
+                                while (y >= vKnots[vKnots.Length - 1]) y -= this.VPeriod;
                                 while (y < vKnots[0]) y += this.VPeriod;
                                 tp[i] = this.PointAt(new GeoPoint2D(l2d.StartPoint.x, y));
                             }
@@ -3866,7 +4027,8 @@ namespace CADability.GeoObject
                         else
                         {   // force inside the valid area
                             double ym = (l2d.StartPoint.y + l2d.EndPoint.y) / 2.0;
-                            while (ym > vKnots[vKnots.Length - 1]) ym -= this.VPeriod;
+                            ym = Periodic.Near(ym, vKnots[vKnots.Length - 1], this.VPeriod);
+                            while (ym >= vKnots[vKnots.Length - 1]) ym -= this.VPeriod;
                             while (ym < vKnots[0]) ym += this.VPeriod;
                             double dy = ym - (l2d.StartPoint.y + l2d.EndPoint.y) / 2.0;
                             y0 = Math.Min(Math.Max(l2d.StartPoint.y + dy, vKnots[0]), vKnots[vKnots.Length - 1]);
@@ -3904,6 +4066,7 @@ namespace CADability.GeoObject
                     double yy = l2d.StartPoint.y;
                     if (IsVPeriodic)
                     {
+                        yy = Periodic.Near(yy, vKnots[vKnots.Length - 1], this.VPeriod);
                         while (yy > vKnots[vKnots.Length - 1]) yy -= this.VPeriod;
                         while (yy < vKnots[0]) yy += this.VPeriod;
                     }
@@ -3932,6 +4095,8 @@ namespace CADability.GeoObject
                         double x1 = l2d.EndPoint.x;
                         if (this.IsUPeriodic)
                         {
+                            x0 = Periodic.Near(x0, uKnots[uKnots.Length - 1], this.UPeriod);
+                            x1 = Periodic.Near(x1, uKnots[uKnots.Length - 1], this.UPeriod);
                             while (x0 > uKnots[uKnots.Length - 1]) x0 -= this.UPeriod;
                             while (x1 > uKnots[uKnots.Length - 1]) x1 -= this.UPeriod;
                             while (x0 < uKnots[0]) x0 += this.UPeriod;
@@ -3948,6 +4113,7 @@ namespace CADability.GeoObject
                                 for (int i = 0; i < npoles; i++)
                                 {
                                     double x = x0 + i * d;
+                                    x = Periodic.Near(x, uKnots[uKnots.Length - 1], this.UPeriod);
                                     while (x > uKnots[uKnots.Length - 1]) x -= this.UPeriod;
                                     while (x < uKnots[0]) x += this.UPeriod;
                                     tp[i] = this.PointAt(new GeoPoint2D(x, l2d.StartPoint.y));
@@ -3958,8 +4124,9 @@ namespace CADability.GeoObject
                             else
                             {   // force inside the valid area
                                 double xm = (l2d.StartPoint.x + l2d.EndPoint.x) / 2.0;
+                                xm = Periodic.Near(xm, uKnots[uKnots.Length - 1], this.UPeriod);
                                 while (xm > uKnots[uKnots.Length - 1]) xm -= this.UPeriod;
-                                while (xm > uKnots[uKnots.Length - 1]) xm -= this.UPeriod;
+                                while (xm < uKnots[0]) xm += this.UPeriod;
                                 double dx = xm - (l2d.StartPoint.x + l2d.EndPoint.x) / 2.0;
                                 x0 = Math.Min(Math.Max(l2d.StartPoint.x + dx, uKnots[0]), uKnots[uKnots.Length - 1]);
                                 x1 = Math.Min(Math.Max(l2d.EndPoint.x + dx, uKnots[0]), uKnots[uKnots.Length - 1]);
@@ -4121,15 +4288,7 @@ namespace CADability.GeoObject
             if (b1 < b2) return toTest > b1 && toTest < b2;
             else return toTest < b1 && toTest > b2;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetSafeParameterSteps (double, double, double, double, out double[], out double[])"/>
-        /// </summary>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <param name="intu"></param>
-        /// <param name="intv"></param>
+        /// <inheritdoc/>
         public override void GetSafeParameterSteps(double umin, double umax, double vmin, double vmax, out double[] intu, out double[] intv)
         {
             // An den "Wendepunkten" muss geteilt werden.
@@ -4199,11 +4358,12 @@ namespace CADability.GeoObject
             intu = uSteps.ToArray();
             intv = vSteps.ToArray();
         }
-        public override BoundingCube GetPatchExtent(BoundingRect uvPatch, bool rough)
+        /// <inheritdoc/>
+        public override BoundingBox GetPatchExtent(BoundingRect uvPatch, bool rough)
         {
-            if (rough && uvPatch.Left == UKnots[0] && uvPatch.Right == UKnots[UKnots.Length - 1] && uvPatch.Bottom == VKnots[0] && uvPatch.Top == VKnots[VKnots.Length - 1])
-            {   // die Pole geben eine Hülle vor
-                BoundingCube res = BoundingCube.EmptyBoundingCube;
+            if (rough && uvPatch.Left <= uKnots[0] && uvPatch.Right >= uKnots[uKnots.Length - 1] && uvPatch.Bottom <= vKnots[0] && uvPatch.Top >= vKnots[vKnots.Length - 1])
+            {   // whole domain: all poles provide a hull, no need to look at the individual spans
+                BoundingBox res = BoundingBox.Empty;
                 for (int i = 0; i < poles.GetLength(0); i++)
                 {
                     for (int j = 0; j < poles.GetLength(1); j++)
@@ -4213,12 +4373,9 @@ namespace CADability.GeoObject
                 }
                 return res;
             }
-            return base.GetPatchExtent(uvPatch, rough);
+            return GetPatchExtentBySpans(uvPatch, rough);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.CopyData (ISurface)"/>
-        /// </summary>
-        /// <param name="CopyFrom"></param>
+        /// <inheritdoc/>
         public override void CopyData(ISurface CopyFrom)
         {
             NurbsSurface cc = CopyFrom as NurbsSurface;
@@ -4243,6 +4400,7 @@ namespace CADability.GeoObject
                 Init();
             }
         }
+        /// <inheritdoc/>
         public override bool IsUPeriodic
         {
             get
@@ -4250,6 +4408,7 @@ namespace CADability.GeoObject
                 return uPeriodic;
             }
         }
+        /// <inheritdoc/>
         public override bool IsVPeriodic
         {
             get
@@ -4257,10 +4416,7 @@ namespace CADability.GeoObject
                 return vPeriodic;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetUSingularities ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double[] GetUSingularities()
         {
             // we only look for singularities at the Endpoints of the u/v mesh. In theory there could be singularities in between,
@@ -4303,10 +4459,7 @@ namespace CADability.GeoObject
             uSingularities = new WeakReference(us);
             return us;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetVSingularities ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double[] GetVSingularities()
         {
             double[] vs = null;
@@ -4347,16 +4500,7 @@ namespace CADability.GeoObject
             vSingularities = new WeakReference(vs);
             return vs;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetPlaneIntersection (PlaneSurface, double, double, double, double, double)"/>
-        /// </summary>
-        /// <param name="pl"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IDualSurfaceCurve[] GetPlaneIntersection(PlaneSurface pl, double umin, double umax, double vmin, double vmax, double precision)
         {   // das muss später nach ISurfaceImpl...
 #if DEBUG
@@ -4370,28 +4514,17 @@ namespace CADability.GeoObject
                 dc.Add(FixedV(vKnots[i]));
             }
 #endif
-            IDualSurfaceCurve[] res = BoxedSurfaceEx.GetPlaneIntersection(pl, umin, umax, vmin, vmax, precision);
+            IDualSurfaceCurve[] res = ParallelepipedHull.GetPlaneIntersection(pl, umin, umax, vmin, vmax, precision);
             //IDualSurfaceCurve[] res = boxedSurface.GetPlaneIntersection(pl, umin, umax, vmin, vmax, precision);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetLineIntersection (GeoPoint, GeoVector)"/>
-        /// </summary>
-        /// <param name="startPoint"></param>
-        /// <param name="direction"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D[] GetLineIntersection(GeoPoint startPoint, GeoVector direction)
         {
-            GeoPoint2D[] res = BoxedSurfaceEx.GetLineIntersection(startPoint, direction);
+            GeoPoint2D[] res = ParallelepipedHull.GetLineIntersection(startPoint, direction);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetNaturalBounds (out double, out double, out double, out double)"/>
-        /// </summary>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
+        /// <inheritdoc/>
         public override void GetNaturalBounds(out double umin, out double umax, out double vmin, out double vmax)
         {
             umin = uKnots[0];
@@ -4411,18 +4544,12 @@ namespace CADability.GeoObject
                 vmax = vMaxRestrict;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetSaveUSteps ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         protected override double[] GetSaveUSteps()
         {
             return uKnots;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetSaveVSteps ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         protected override double[] GetSaveVSteps()
         {
             return vKnots;
@@ -4435,10 +4562,7 @@ namespace CADability.GeoObject
                 v = u = double.MaxValue;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetExtrema ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D[] GetExtrema()
         {
             List<GeoPoint2D> res = new List<GeoPoint2D>();
@@ -4449,7 +4573,7 @@ namespace CADability.GeoObject
             double[] vs = GetVSingularities();
             foreach (GeoVector dir in GeoVector.MainAxis)
             {
-                Dictionary<Pair<int, int>, UVPair> mesh = new Dictionary<Pair<int, int>, UVPair>();
+                Dictionary<(int UInd, int VInd), UVPair> mesh = new();
                 // Dieses Dictinary enthält als key den Index einer Masche, als value den u und v Wert, bei dem sich ein Maximum befindet
                 // Möglicherweise wird der u bzw v Wert auch einmal überschrieben, das sollte aber keine Rolle spielen
                 for (int i = 0; i < vKnots.Length; ++i)
@@ -4479,18 +4603,18 @@ namespace CADability.GeoObject
                         }
                         if (ui >= 0)
                         {
-                            if (!mesh.ContainsKey(new Pair<int, int>(ui, i)))
+                            if (!mesh.ContainsKey((ui, i)))
                             {
-                                mesh[new Pair<int, int>(ui, i)] = new UVPair();
+                                mesh[(ui, i)] = new UVPair();
                             }
-                            mesh[new Pair<int, int>(ui, i)].u = u;
+                            mesh[(ui, i)].u = u;
                             if (i > 0)
                             {
-                                if (!mesh.ContainsKey(new Pair<int, int>(ui, i - 1)))
+                                if (!mesh.ContainsKey((ui, i - 1)))
                                 {
-                                    mesh[new Pair<int, int>(ui, i - 1)] = new UVPair();
+                                    mesh[(ui, i - 1)] = new UVPair();
                                 }
-                                mesh[new Pair<int, int>(ui, i - 1)].u = u;
+                                mesh[(ui, i - 1)].u = u;
                             }
                         }
                     }
@@ -4522,27 +4646,27 @@ namespace CADability.GeoObject
                         }
                         if (vi >= 0)
                         {
-                            if (mesh.ContainsKey(new Pair<int, int>(i, vi)))
+                            if (mesh.ContainsKey((i, vi)))
                             {   // wenns noch keinen Eintrag mit festem v gibt, interessiert auch kein u-Eintrag
-                                mesh[new Pair<int, int>(i, vi)].v = v;
+                                mesh[(i, vi)].v = v;
                             }
                             if (i > 0)
                             {
-                                if (mesh.ContainsKey(new Pair<int, int>(i - 1, vi)))
+                                if (mesh.ContainsKey((i - 1, vi)))
                                 {
-                                    mesh[new Pair<int, int>(i - 1, vi)].v = v;
+                                    mesh[(i - 1, vi)].v = v;
                                 }
                             }
                         }
                     }
                 }
-                foreach (KeyValuePair<Pair<int, int>, UVPair> kv in mesh)
+                foreach (KeyValuePair<(int UInd, int VInd), UVPair> kv in mesh)
                 {
                     if (kv.Value.v != double.MaxValue)
                     {
                         // Iterieren um ein Maximum in der Masche zu finden
                         GeoPoint2D extr;
-                        if (FindExtremum(dir, uKnots[kv.Key.First], uKnots[kv.Key.First + 1], vKnots[kv.Key.Second], vKnots[kv.Key.Second + 1], kv.Value.u, kv.Value.v, out extr))
+                        if (FindExtremum(dir, uKnots[kv.Key.UInd], uKnots[kv.Key.UInd + 1], vKnots[kv.Key.VInd], vKnots[kv.Key.VInd + 1], kv.Value.u, kv.Value.v, out extr))
                         {
                             res.Add(extr);
                         }
@@ -4551,15 +4675,10 @@ namespace CADability.GeoObject
             }
             return res.ToArray();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.HitTest (BoundingCube, out GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="cube"></param>
-        /// <param name="uv"></param>
-        /// <returns></returns>
-        public override bool HitTest(BoundingCube cube, out GeoPoint2D uv)
+        /// <inheritdoc/>
+        public override bool HitTest(BoundingBox cube, out GeoPoint2D uv)
         {
-            return BoxedSurfaceEx.HitTest(cube, out uv);
+            return ParallelepipedHull.HitTest(cube, out uv);
         }
         private bool FindExtremum(GeoVector dir, double umin, double umax, double vmin, double vmax, double u, double v, out GeoPoint2D extr)
         {   // u und v liegen innerhalb der Masche umin,vmin...umax,vmax
@@ -4660,15 +4779,7 @@ namespace CADability.GeoObject
 //            GeoPoint dbg = PointAt(extr);
 //            return true;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.SameGeometry (BoundingRect, ISurface, BoundingRect, double, out ModOp2D)"/>
-        /// </summary>
-        /// <param name="thisBounds"></param>
-        /// <param name="other"></param>
-        /// <param name="otherBounds"></param>
-        /// <param name="precision"></param>
-        /// <param name="firstToSecond"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool SameGeometry(BoundingRect thisBounds, ISurface other, BoundingRect otherBounds, double precision, out ModOp2D firstToSecond)
         {
             // man müsste zuerst kanonische Formen probieren, denn ebene Flächen und extrusions oder rotationsflächen
@@ -4773,17 +4884,11 @@ namespace CADability.GeoObject
             // vielleicht liegt getrimmte Fläche oder so vor
             return base.SameGeometry(thisBounds, other, otherBounds, precision, out firstToSecond);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Intersect (BoundingRect, ISurface, BoundingRect)"/>
-        /// </summary>
-        /// <param name="thisBounds"></param>
-        /// <param name="other"></param>
-        /// <param name="otherBounds"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve[] Intersect(BoundingRect thisBounds, ISurface other, BoundingRect otherBounds)
         {
             // testweise:
-            IDualSurfaceCurve[] dsc = BoxedSurfaceEx.GetSurfaceIntersection(other, otherBounds.Left, otherBounds.Right, otherBounds.Bottom, otherBounds.Top, Precision.eps);
+            IDualSurfaceCurve[] dsc = ParallelepipedHull.GetSurfaceIntersection(other, otherBounds.Left, otherBounds.Right, otherBounds.Bottom, otherBounds.Top, Precision.eps);
             ICurve[] res = new ICurve[dsc.Length];
             for (int i = 0; i < res.Length; i++)
             {
@@ -4791,15 +4896,8 @@ namespace CADability.GeoObject
             }
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Intersect (ICurve, BoundingRect, out GeoPoint[], out GeoPoint2D[], out double[])"/>
-        /// </summary>
-        /// <param name="curve"></param>
-        /// <param name="uvExtent"></param>
-        /// <param name="ips"></param>
-        /// <param name="uvOnFaces"></param>
-        /// <param name="uOnCurve3Ds"></param>
-        public override void Intersect(ICurve curve, BoundingRect uvExtent, out GeoPoint[] ips, out GeoPoint2D[] uvOnFaces, out double[] uOnCurve3Ds)
+        /// <inheritdoc/>
+        protected override void GetCurveIntersectionCandidates(ICurve curve, BoundingRect uvExtent, out GeoPoint[] ips, out GeoPoint2D[] uvOnFaces, out double[] uOnCurve3Ds)
         {
             //// Problemfall: tangentiale Kurve, sehr nahe am Rand der Fläche
             //// führt bei BoxedSurface zu großen Problemen
@@ -4867,7 +4965,7 @@ namespace CADability.GeoObject
                 List<double> luOnCurve3Ds = new List<double>();
                 ExplicitPCurve3D ec3d = (curve as IExplicitPCurve3D).GetExplicitPCurve3D();
                 // uKnots, vKnots sind die einfachen
-                double prec = BoxedSurfaceEx.GetRawExtent().Size * 1e-7;
+                double prec = ParallelepipedHull.GetRawExtent().Size * 1e-7;
                 if (implicitSurface == null)
                 {
                     implicitSurface = new CADability.ImplicitPSurface[uKnots.Length - 1, vKnots.Length - 1];
@@ -4923,19 +5021,10 @@ namespace CADability.GeoObject
                 }
             }
             */
-            base.Intersect(curve, uvExtent, out ips, out uvOnFaces, out uOnCurve3Ds);
+            base.GetCurveIntersectionCandidates(curve, uvExtent, out ips, out uvOnFaces, out uOnCurve3Ds);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Derivation2At (GeoPoint2D, out GeoPoint, out GeoVector, out GeoVector, out GeoVector, out GeoVector, out GeoVector)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <param name="location"></param>
-        /// <param name="du"></param>
-        /// <param name="dv"></param>
-        /// <param name="duu"></param>
-        /// <param name="dvv"></param>
-        /// <param name="duv"></param>
-        public override void Derivation2At(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv)
+        /// <inheritdoc/>
+        public override void Derivative2At(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv)
         {
             if (nubs == null && nurbs == null) Init();
             if (nubs != null)
@@ -4960,11 +5049,7 @@ namespace CADability.GeoObject
             }
             else throw new ApplicationException("NURBS not initialized"); // sollte nie vorkommen, beruhigt den compiler
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.HasDiscontinuousDerivative (out ICurve2D[])"/>
-        /// </summary>
-        /// <param name="discontinuities"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HasDiscontinuousDerivative(out ICurve2D[] discontinuities)
         {
             if (uDegree > 1 && vDegree > 1)
@@ -4996,6 +5081,7 @@ namespace CADability.GeoObject
             discontinuities = dsc.ToArray();
             return discontinuities.Length > 0;
         }
+        /// <inheritdoc/>
         public override CADability.GeoObject.RuledSurfaceMode IsRuled
         {
             get
@@ -5007,6 +5093,7 @@ namespace CADability.GeoObject
                 return RuledSurfaceMode.notRuled;
             }
         }
+        /// <inheritdoc/>
         public override ICurve2D GetProjectedCurve(ICurve curve, double precision)
         {
             if (hasSimpleSurface && simpleSurface is PlaneSurface)
@@ -5157,6 +5244,7 @@ namespace CADability.GeoObject
                         double sx = vtx[0].x;
                         for (int i = 1; i < vtx.Length; i++)
                         {
+                            vtx[i].x = Periodic.Near(vtx[i].x, vtx[i - 1].x, UPeriod);
                             while (Math.Abs(vtx[i].x - vtx[i - 1].x) > UPeriod / 2)
                             {
                                 if (vtx[i].x > vtx[i - 1].x) vtx[i].x -= UPeriod;
@@ -5179,6 +5267,7 @@ namespace CADability.GeoObject
                         double sy = vtx[0].y;
                         for (int i = 1; i < vtx.Length; i++)
                         {
+                            vtx[i].y = Periodic.Near(vtx[i].y, vtx[i - 1].y, VPeriod);
                             while (Math.Abs(vtx[i].y - vtx[i - 1].y) > VPeriod / 2)
                             {
                                 if (vtx[i].y > vtx[i - 1].y) vtx[i].y -= VPeriod;
@@ -5214,6 +5303,7 @@ namespace CADability.GeoObject
             }
             return base.GetProjectedCurve(curve, precision);
         }
+        /// <inheritdoc/>
         public override double MaxDist(GeoPoint2D sp, GeoPoint2D ep, out GeoPoint2D mp)
         {
             if (hasSimpleSurface)
@@ -5224,6 +5314,7 @@ namespace CADability.GeoObject
             }
             return base.MaxDist(sp, ep, out mp);
         }
+        /// <inheritdoc/>
         public override ISurface GetOffsetSurface(double offset)
         {
             // Idee: finde die Parameter, die den Polen am besten entsprechen und verschiebe die Pole
@@ -5272,6 +5363,11 @@ namespace CADability.GeoObject
         #endregion
         #region ISerializable Members
         // constructor for serialization
+        /// <summary>
+        /// Constructor for the legacy binary deserialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// </summary>
+        /// <param name="info">The serialized data</param>
+        /// <param name="context">The source of the deserialization</param>
         protected NurbsSurface(SerializationInfo info, StreamingContext context)
         {
             poles = (GeoPoint[,])info.GetValue("Poles", typeof(GeoPoint[,]));
@@ -5320,6 +5416,7 @@ namespace CADability.GeoObject
         }
 
         #endregion
+        /// <inheritdoc/>
         public override IPropertyEntry GetPropertyEntry(IFrame frame)
         {
             // to implement:
@@ -5338,6 +5435,10 @@ namespace CADability.GeoObject
             return null;
         }
 
+        /// <summary>
+        /// True when the surface is rational, i.e. it has weights and at least one of them differs from 1 (e.g. a surface built from exact
+        /// circles). A non-rational surface is evaluated with the faster non-rational algorithm.
+        /// </summary>
         public bool isRational
         {
             get
@@ -5354,11 +5455,11 @@ namespace CADability.GeoObject
             }
         }
 
-        private BoundingCube PolesExtent
+        private BoundingBox PolesExtent
         {
             get
             {
-                BoundingCube res = BoundingCube.EmptyBoundingCube;
+                BoundingBox res = BoundingBox.Empty;
                 for (int i = 0; i < poles.GetLength(0); i++)
                 {
                     for (int j = 0; j < poles.GetLength(1); j++)
@@ -5768,6 +5869,44 @@ namespace CADability.GeoObject
             return double.MaxValue;
         }
 
+        /// <summary>
+        /// True, when a surface with this data is clamped in the u direction (<paramref name="inU"/>) or the v direction and
+        /// its first and last row of poles in this direction are the same, with the same weights up to a common factor: then
+        /// the two boundary curves of this direction are the same curve and the surface is closed, whatever its periodic
+        /// flags or the <c>u_closed</c> and <c>v_closed</c> of a STEP file say.
+        /// </summary>
+        internal static bool IsClosedByPoles(GeoPoint[,] poles, double[,] weights, int[] mults, int degree, bool inU)
+        {
+            if (mults[0] != degree + 1 || mults[mults.Length - 1] != degree + 1) return false; // the poles are not on the surface
+            int last = poles.GetLength(inU ? 0 : 1) - 1;
+            int count = poles.GetLength(inU ? 1 : 0);
+            if (last < 1) return false;
+            BoundingBox extent = BoundingBox.Empty;
+            foreach (GeoPoint p in poles) extent.MinMax(p);
+            double eps = Math.Max(Precision.eps, extent.Size * 1e-10);
+            double weightFactor = 0.0;
+            bool differentPoles = false; // a surface which is a single curve or point in this direction is not a closed one
+            for (int i = 0; i < count; i++)
+            {
+                GeoPoint first = inU ? poles[0, i] : poles[i, 0];
+                GeoPoint lastPole = inU ? poles[last, i] : poles[i, last];
+                if ((first | lastPole) > eps) return false;
+                for (int k = 1; k < last && !differentPoles; k++)
+                {
+                    if (((inU ? poles[k, i] : poles[i, k]) | first) > eps) differentPoles = true;
+                }
+                if (weights != null)
+                {
+                    double w0 = inU ? weights[0, i] : weights[i, 0];
+                    double w1 = inU ? weights[last, i] : weights[i, last];
+                    if (w0 <= 0.0 || w1 <= 0.0) return false;
+                    if (weightFactor == 0.0) weightFactor = w1 / w0;
+                    else if (Math.Abs(w1 / w0 - weightFactor) > 1e-9 * weightFactor) return false;
+                }
+            }
+            return differentPoles;
+        }
+
         int IExportStep.Export(ExportStep export, bool topLevel)
         {
             //#28884 = B_SPLINE_SURFACE_WITH_KNOTS( '', 4, 5, ( ( #58103, #58104, #58105, #58106, #58107, #58108 ), ( #58109, #58110, #58111, #58112, #58113, #58114 ), ( #58115, #58116, #58117, #58118, #58119, #58120 ), ( #58121, #58122, #58123, #58124, #58125, #58126 ), ( #58127, #58128, #58129, #58130, #58131, #58132 ) ), .UNSPECIFIED., .F., .F., .F., ( 5, 5 ), ( 6, 6 ), ( 0.000000000000000, 2.84002372450000 ), ( 0.000000000000000, 0.979961490352000 ), .UNSPECIFIED. );
@@ -5784,11 +5923,13 @@ namespace CADability.GeoObject
                     spoles.Append(n.ToString());
                 }
             }
-            string closed;
-            if (uPeriodic && vPeriodic) closed = ".T.,.T.";
-            else if (uPeriodic) closed = ".T.,.F.";
-            else if (vPeriodic) closed = ".F.,.T.";
-            else closed = ".F.,.F.";
+            // u_closed and v_closed tell whether the surface is closed, not how it is used here: a clamped surface whose first
+            // and last row of poles coincide is closed, whether it is flagged as periodic or not (e.g. the surface written for
+            // a RuledSurface between two circles). A reader relies on these flags to find the seam of a face which goes all
+            // the way around; CADability itself did not read such a face when they were .F.
+            bool uClosed = uPeriodic || IsClosedByPoles(poles, weights, uMults, uDegree, true);
+            bool vClosed = vPeriodic || IsClosedByPoles(poles, weights, vMults, vDegree, false);
+            string closed = (uClosed ? ".T." : ".F.") + "," + (vClosed ? ".T." : ".F.");
             if (isRational)
             {
                 //#1292=(

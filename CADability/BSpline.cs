@@ -1,25 +1,29 @@
-﻿using CADability.Attribute;
+using CADability.Attribute;
 using CADability.Curve2D;
+using CADability.Substitutes;
 using CADability.UserInterface;
+using MathNet.Numerics.LinearAlgebra.Double;
 using System;
 using System.Collections.Generic;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
+using System.Linq;
 using System.Runtime.Serialization;
 using System.Threading;
-using Wintellect.PowerCollections;
-using MathNet.Numerics.LinearAlgebra.Double;
 
 namespace CADability.GeoObject
 {
 
+    /// <summary>
+    /// Exception thrown when a B-spline computation fails. Currently only used by internal 2d spline computations; the
+    /// public methods of <see cref="BSpline"/> report failure by returning false instead.
+    /// </summary>
     public class BSplineException : ApplicationException
     {
+        /// <summary>
+        /// Creates the exception with a message.
+        /// </summary>
+        /// <param name="msg">Description of the failure</param>
         public BSplineException(string msg)
             : base(msg)
         {
@@ -59,11 +63,7 @@ namespace CADability.GeoObject
         // TODO: wieder wegmachen, wozu eigentlich?
         // Plane hat eine Methode aus vielen Punkten die Ebene zu finden
         private Plane? plane; // liegt in dieser Ebene, wenn spezifiziert
-#if NET_45
-        private WeakReference<ExplicitPCurve3D> explicitPCurve3D;
-#else 
         private WeakReference explicitPCurve3D;
-#endif
         // NurbsHelper Daten
         private bool nurbsHelper;
         // nur eine der 4 folgenden Variablen ist gültig, wenn nurbsHelper true ist (sonst keine)
@@ -75,8 +75,10 @@ namespace CADability.GeoObject
         private GeoPoint[] interpol; // Interpolation mit einer gewissen Genauigkeit
         private GeoVector[] interdir; // Interpolation mit einer gewissen Genauigkeit
         private double[] interparam; // die Parameter zur Interpolation
-        private BoundingCube extent;
+        private BoundingBox extent;
+        private double length = double.MinValue; // cached arc length, see ICurve.Length
         private TetraederHull tetraederHull;
+        private BSpline2D inOwnPlane; // see ICurve.PositionOf(GeoPoint)
         private GeoPoint[] approximation; // Interpolation mit der Genauigkeit der Auflösung
         private double approxPrecision; // Genauigkeit zu approximation
         private readonly object lockApproximationRecalc = new object();
@@ -120,6 +122,16 @@ namespace CADability.GeoObject
             }
         }
 
+        /// <summary>
+        /// Returns copies of the defining data of this spline with a flat knot vector: each knot is repeated according to its
+        /// multiplicity, as e.g. OpenGL evaluators and <see cref="NurbsSurface"/> expect it. See
+        /// <see cref="GetData(out int, out GeoPoint[], out double[], out double[], out int[])"/> for the form with separate
+        /// multiplicities.
+        /// </summary>
+        /// <param name="poles">The control points</param>
+        /// <param name="weights">The weight of each control point, all 1.0 for a non-rational spline</param>
+        /// <param name="knots">The flat knot vector; its length is the number of poles + <paramref name="degree"/> + 1</param>
+        /// <param name="degree">The degree of the spline</param>
         public void GetData(out GeoPoint[] poles, out double[] weights, out double[] knots, out int degree)
         {   // nur intern für OpenGL Test
             poles = (GeoPoint[])this.poles.Clone();
@@ -135,6 +147,9 @@ namespace CADability.GeoObject
             knots = lknots.ToArray();
             degree = this.degree;
         }
+        /// <summary>
+        /// true if all poles coincide, i.e. the spline degenerates to a single point.
+        /// </summary>
         public bool IsSingular
         {
             get
@@ -146,11 +161,34 @@ namespace CADability.GeoObject
                 return true;
             }
         }
+        /// <summary>
+        /// True, when all poles lie in <paramref name="pln"/> up to rounding errors, relative to the extent of the poles.
+        /// </summary>
+        private bool PolesLieIn(Plane pln)
+        {
+            BoundingBox ext = BoundingBox.Empty;
+            for (int i = 0; i < poles.Length; ++i) ext.MinMax(poles[i]);
+            double tolerance = ext.Size * 1e-10;
+            for (int i = 0; i < poles.Length; ++i)
+            {
+                if (Math.Abs(pln.Distance(poles[i])) > tolerance) return false;
+            }
+            return true;
+        }
         private void MakeNurbsHelper()
         {
             lock (bSplineLock)
             {
                 if (nurbsHelper) return; // has already been calculated
+                // Only one of the four helpers is built below, and the evaluation takes the first one it finds (the 2d
+                // ones first). A helper kept from before - Changing(this, true) keeps them for FromNurbs - would then
+                // be evaluated in the plane of the new poles: when the new poles are evaluated in 3d (see PolesLieIn
+                // below), a stale nurbs2d of the trimmed curve, given in the 2d system of the old plane, was used,
+                // and the trimmed curve was off by up to 1e-4 (the plane of almost collinear poles tilts).
+                nubs2d = null;
+                nurbs2d = null;
+                nubs3d = null;
+                nurbs3d = null;
                 // Knotenliste ist von allem anderen unabhängig
                 if (periodic)
                 {   // folgendes wurde notwendig wg. "Ele_matrice.stp". Dort gibt es Splines vom Grad 9 und periodic
@@ -197,7 +235,7 @@ namespace CADability.GeoObject
                 {
                     double dknot = knots[knots.Length - 1] - knots[0];
                     // letztlich ist es komisch, dass zwei knoten vornedran müssen
-                    //for (int i = 0; i < 1; ++i) // 
+                    //for (int i = 0; i < 1; ++i) //
                     //{
                     //    knotslist.Insert(0, knotslist[knotslist.Count - degree - i] - dknot);
                     //}
@@ -205,12 +243,12 @@ namespace CADability.GeoObject
                     //{
                     //    knotslist.Add(knotslist[2 * (degree - 1) + i] + dknot);
                     //}
-                    // neue Idee: 
+                    // neue Idee:
                     // 1. es werden immer "degree" poles hinten angehängt
                     // 2. der 1. Knoten muss immer degree+1 mal vorkommen ( siehe STEP/piece0: dort sind alle Knoten 4-fach
                     //    bei degree=5 und FindSpan muss immer eine Stelle finden, an der es gerade wechselt
                     // 3. es werden soviele Knoten hinten angehängt, dass "knotslist.Length-degree-1 ==  poles.length" gilt
-                    //for (int i = 0; i < 1; ++i) // 
+                    //for (int i = 0; i < 1; ++i) //
                     //{
                     //    knotslist.Insert(0, knotslist[knotslist.Count - degree - i] - dknot);
                     //}
@@ -227,9 +265,11 @@ namespace CADability.GeoObject
                     }
                 }
                 // PlanarState.UnderDetermined makes sometimes problems
-                if ((this as ICurve).GetPlanarState() == PlanarState.Planar || (this as ICurve).GetPlanarState() == PlanarState.UnderDetermined)
-                {   // in Wirklichkeit ein 2d spline, nur im Raum gelegen
-                    if ((this as ICurve).GetPlanarState() == PlanarState.UnderDetermined)
+                PlanarState planarState = (this as ICurve).GetPlanarState();
+                bool evaluateIn2d = planarState == PlanarState.Planar || planarState == PlanarState.UnderDetermined;
+                if (evaluateIn2d)
+                {
+                    if (planarState == PlanarState.UnderDetermined)
                     {
                         if (plane == null) plane = getPlane();
                         //GeoVector nrm = poles[poles.Length - 1] - poles[0];
@@ -237,6 +277,14 @@ namespace CADability.GeoObject
                         //Plane tmp = new Plane(poles[0], nrm);
                         //this.plane = new Plane(tmp.Location, tmp.DirectionX, tmp.Normal);
                     }
+                    // A curve counts as planar when its poles are within Precision.eps of a plane, but evaluating it in
+                    // that plane moves every point by up to that distance, while PointAtParam returns the unprojected
+                    // poles at the ends: the curve would jump there. So only a curve which really lies in the plane is
+                    // evaluated in 2d. Periodic splines are padded differently in 3d and keep the 2d evaluation.
+                    if (!periodic && plane.HasValue && !PolesLieIn(plane.Value)) evaluateIn2d = false;
+                }
+                if (evaluateIn2d)
+                {   // really a 2d spline, only placed in space
                     if (weights == null)
                     {
                         GeoPoint2D[] npoles;
@@ -364,7 +412,7 @@ namespace CADability.GeoObject
         private void MakeInterpol()
         {   // die Interpolation geht mindestens durch die Knotenpunkte
             // die Abweichung von der Kurve wird erstmal auf ein Verhältnis zur Gesamtgröße festgelegt
-            BoundingCube ext = new BoundingCube(poles);
+            BoundingBox ext = new BoundingBox(poles);
             double maxError = Math.Max(ext.Size / 100.0, Precision.eps * 100); // testweise 1/100 der gesamten Ausdehnung
             // Ein Problem bleibt bestehen. Der Fehlertest in der Mitte des Segments ist unsicher, denn bei einer
             // Art Wendepunkt kann das Segment die Sehne schneiden und so fälschlicherweise einen zu kleinen
@@ -458,7 +506,7 @@ namespace CADability.GeoObject
                 //bool ok = false;
                 //if (sa >= 0 && sm >= 0) ok = sm <= sa;
                 //if (sa < 0 && sm < 0) ok = sm >= sa;
-                // Die Frage ist, wie groß ist der Fehler. Man kann nicht einfach in der Mitte testen, 
+                // Die Frage ist, wie groß ist der Fehler. Man kann nicht einfach in der Mitte testen,
                 // da der Verlauf der Kurve nicht bekannt ist, insbesondere ein Wendepunkt kann zu Fehlern
                 // führen. So testen wir hier jeweils noch die 1/4 und 3/4 Punkte um einigerm´ßen sicher
                 // zu gehen
@@ -486,42 +534,269 @@ namespace CADability.GeoObject
         // auch überspringen und IGeoObjectImpl als Basis nehmen. Hier also erstmal
         // die quick-and-dirty Implementierung.
         #region polymorph construction
+        /// <summary>
+        /// Signature of the <see cref="Constructor"/> hook: creates a new, still undefined <see cref="BSpline"/> or an object of
+        /// a class derived from it.
+        /// </summary>
+        /// <returns>The newly created spline</returns>
         public delegate BSpline ConstructionDelegate();
+        /// <summary>
+        /// Optional hook for polymorphic construction. When set, <see cref="Construct"/> calls this delegate instead of creating
+        /// a plain <see cref="BSpline"/>, so that an application can have its own derived class instantiated wherever CADability
+        /// creates a spline.
+        /// </summary>
         public static ConstructionDelegate Constructor;
+        /// <summary>
+        /// Creates a new spline. This is the only way to create one, the constructor is protected. The returned spline has no
+        /// data yet; define it with one of the <see cref="ThroughPoints(GeoPoint[], int, bool, double[])"/> methods, with
+        /// <see cref="SetData(int, GeoPoint[], double[], double[], int[], bool)"/> or with <see cref="Approximate(GeoPoint[], double)"/>.
+        /// </summary>
+        /// <returns>A new <see cref="BSpline"/>, or an object of the derived class provided by <see cref="Constructor"/></returns>
         public static BSpline Construct()
         {
             if (Constructor != null) return Constructor();
             return new BSpline();
         }
+        /// <summary>
+        /// Signature of the handlers of the <see cref="Constructed"/> event.
+        /// </summary>
+        /// <param name="justConstructed">The spline that has just been created</param>
         public delegate void ConstructedDelegate(BSpline justConstructed);
+        /// <summary>
+        /// Raised from the constructor whenever a new spline is created, i.e. for every <see cref="Construct"/> call, every clone
+        /// and every spline read from a file. The handler gets the new object; when it comes from <see cref="Construct"/>, it has no data yet.
+        /// </summary>
         public static event ConstructedDelegate Constructed;
         #endregion
+        /// <summary>
+        /// Creates a spline without data and raises <see cref="Constructed"/>. Protected: use <see cref="Construct"/> to create a
+        /// spline.
+        /// </summary>
         protected BSpline()
             : base()
         {
             if (Constructed != null) Constructed(this);
-            extent = BoundingCube.EmptyBoundingCube;
+            extent = BoundingBox.Empty;
         }
-        private void InvalidateSecondaryData()
+        /// <summary>
+        /// Approximates the provided <paramref name="curve"/> by a cubic BSpline which interpolates the curve at
+        /// adaptively chosen parameters. The deviation is checked at three positions of each interval between two
+        /// interpolation parameters (the middle and the inner Gauss-Lobatto points, no simple fractions of the interval),
+        /// and an interval that deviates more than <paramref name="precision"/> is split
+        /// into as many parts as the error order of cubic interpolation (h^4) predicts to be necessary. This is repeated
+        /// until the deviation is less than <paramref name="precision"/> everywhere or <paramref name="maxCount"/>
+        /// points are used, where the intervals with the largest deviation are refined first. Every curve point is
+        /// calculated only once.
+        /// <para>
+        /// The parameter of the resulting BSpline is the parameter of the provided function, i.e. it runs from
+        /// <paramref name="minPar"/> to <paramref name="maxPar"/>. <paramref name="precision"/> bounds the geometric
+        /// distance between the curve and the spline, the distance between the points with the same parameter may be
+        /// larger where it is mostly tangential.
+        /// </para>
+        /// </summary>
+        /// <param name="curve">the curve to approximate, in terms of a parameter to point function</param>
+        /// <param name="precision">the maximum deviation, 0.0: a small fraction of the extent of the curve</param>
+        /// <param name="minPar">the parameter where the curve starts</param>
+        /// <param name="maxPar">the parameter where the curve ends, must be greater than <paramref name="minPar"/></param>
+        /// <param name="maxCount">the maximum number of points to use</param>
+        /// <returns>the approximating BSpline, null if the parameter range is invalid or the interpolation fails</returns>
+        public static BSpline Approximate(Func<double, GeoPoint> curve, double precision = 0.0, double minPar = 0, double maxPar = 1, int maxCount = 1000)
+        {
+            if (curve == null || !(maxPar > minPar)) return null; // an empty parameter range, the loops below would not terminate
+            double range = maxPar - minPar;
+            // Internally all positions are normalized to 0...1. The curve points are cached by position: all intervals
+            // are checked again in every round, and the curve is not evaluated again in those which were not split.
+            const int initialIntervals = 8;
+            const double minInterval = 1.0 / (1L << 40); // don't split intervals any further (e.g. at a kink of the curve)
+            const int maxSplit = 16; // the h^4 prediction is not reliable at kinks or with very large deviations
+            // Where the deviation is checked within an interval: the middle and the inner Gauss-Lobatto points
+            // (1 -/+ 1/sqrt(5))/2. They are deliberately no simple fractions: with the quarter points, all positions
+            // ever looked at in the first round were multiples of 1/32 of the range, and a curve which repeats with
+            // such a period (sixteen full waves) is on the first spline at all of them: a line was found to be precise.
+            double[] checkPositions = new double[] { 0.5 - 0.5 / Math.Sqrt(5.0), 0.5, 0.5 + 0.5 / Math.Sqrt(5.0) };
+            double Par(double s) => s == 1.0 ? maxPar : minPar + s * range;
+            Dictionary<double, GeoPoint> samples = new Dictionary<double, GeoPoint>();
+            GeoPoint Sample(double s)
+            {
+                if (!samples.TryGetValue(s, out GeoPoint p)) samples[s] = p = curve(Par(s));
+                return p;
+            }
+
+            List<double> nodes = new List<double>();
+            for (int i = 0; i <= initialIntervals; i++) nodes.Add((double)i / initialIntervals);
+            if (precision <= 0.0)
+            {
+                BoundingBox ext = BoundingBox.Empty;
+                foreach (double s in nodes) ext.MinMax(Sample(s));
+                // the check positions as well (they are needed anyway): the nodes of a periodic curve may be on a line
+                for (int i = 0; i < nodes.Count - 1; i++)
+                {
+                    foreach (double q in checkPositions) ext.MinMax(Sample(nodes[i] + (nodes[i + 1] - nodes[i]) * q));
+                }
+                precision = ext.Size * 1e-6;
+                if (precision <= 0.0) precision = Precision.eps; // all points coincide
+            }
+
+            Nurbs<GeoPoint, GeoPointPole> nurbs = null;
+            // The geometric distance of the curve point p at parameter t from the spline: the foot point is searched
+            // near t, d is the distance to the spline point at t.
+            double FootPointDistance(double t, GeoPoint p, double d)
+            {
+                double u = t;
+                for (int i = 0; i < 8; i++)
+                {
+                    nurbs.CurveDeriv1(u, out GeoPoint pu, out GeoPoint du);
+                    d = Math.Min(d, pu | p);
+                    GeoVector dir = new GeoVector(du.x, du.y, du.z);
+                    double dd = dir * dir;
+                    if (dd == 0.0) break;
+                    double delta = -(dir * (pu - p)) / dd;
+                    u = Math.Max(minPar, Math.Min(maxPar, u + delta));
+                    if (Math.Abs(delta) < range * 1e-12) break;
+                }
+                return Math.Min(d, nurbs.CurvePoint(u) | p);
+            }
+            // The total angle by which the spline tangent turns within the interval sa...sb (normalized positions),
+            // estimated from the tangents at the ends and at the check positions.
+            double TangentTurning(double sa, double sb)
+            {
+                double turning = 0.0;
+                GeoVector last = GeoVector.NullVector;
+                for (int j = 0; j <= checkPositions.Length + 1; j++)
+                {
+                    double s = j == 0 ? sa : (j > checkPositions.Length ? sb : sa + (sb - sa) * checkPositions[j - 1]);
+                    nurbs.CurveDeriv1(Par(s), out GeoPoint _, out GeoPoint du);
+                    GeoVector dir = new GeoVector(du.x, du.y, du.z);
+                    if (dir.IsNullVector()) return Math.PI; // no tangent, assume the worst
+                    dir.Norm();
+                    if (j > 0) turning += Math.Acos(Math.Max(-1.0, Math.Min(1.0, last * dir)));
+                    last = dir;
+                }
+                return turning;
+            }
+
+            while (true)
+            {
+                GeoPoint[] points = new GeoPoint[nodes.Count];
+                double[] parameters = new double[nodes.Count];
+                for (int i = 0; i < nodes.Count; i++)
+                {
+                    points[i] = Sample(nodes[i]);
+                    parameters[i] = Par(nodes[i]);
+                }
+                try
+                {
+                    nurbs = new Nurbs<GeoPoint, GeoPointPole>(points, parameters, 3);
+                }
+                catch (NurbsException)
+                {
+                    break; // keep the last usable result, if any
+                }
+                // All intervals are checked in every round, not only the new ones: interpolation is not local, so
+                // adding points changes the spline in the neighbouring intervals as well. The curve points of the
+                // unchanged intervals are cached, so re-checking them only costs spline evaluations.
+                List<(int index, double error)> failed = new List<(int index, double error)>();
+                for (int i = 0; i < nodes.Count - 1; i++)
+                {
+                    double sa = nodes[i], sb = nodes[i + 1];
+                    if (sb - sa <= minInterval) continue;
+                    // The distance between the spline point and the curve point with the same parameter (the parametric
+                    // deviation) is an upper bound of the geometric deviation. Between two nodes it is a smooth bump,
+                    // which is sampled well enough by the three check positions.
+                    double parametric = 0.0, maxSin = 0.0;
+                    foreach (double q in checkPositions)
+                    {
+                        double s = sa + (sb - sa) * q;
+                        GeoPoint p = Sample(s);
+                        double d = nurbs.CurvePoint(Par(s)) | p;
+                        parametric = Math.Max(parametric, d);
+                        if (d > precision) maxSin = Math.Max(maxSin, FootPointDistance(Par(s), p, d) / d);
+                    }
+                    double error = parametric;
+                    if (parametric > precision)
+                    {   // The parametric deviation may be mostly tangential (the spline runs with a slightly different
+                        // speed), then the geometric deviation, which is only its part perpendicular to the spline, is
+                        // much smaller. It is |deviation|*sin(angle between deviation and tangent). But this sine is only
+                        // known at the check positions, and where the tangent turns quickly (e.g. at the vertex of a
+                        // sharp peak) the deviation becomes perpendicular in between. The sine cannot grow by more than
+                        // the turning of the tangent within the interval, which gives a reliable bound.
+                        error = parametric * Math.Min(1.0, maxSin + TangentTurning(sa, sb));
+                    }
+                    if (error > precision) failed.Add((i, error));
+                }
+                int budget = maxCount - nodes.Count;
+                if (failed.Count == 0 || budget <= 0) break;
+
+                // The error of cubic interpolation decreases with h^4, so splitting an interval with error e into k parts
+                // leaves about e/k^4. Aiming exactly at the precision (not below) keeps the number of points small, an
+                // interval that still fails is simply split again in the next round. The intervals with the largest error
+                // are served first, in case the budget doesn't suffice for all.
+                failed.Sort((a, b) => b.error.CompareTo(a.error));
+                // When the budget doesn't suffice for the predicted number of parts, the largest number of parts is reduced:
+                // many intervals split into a few parts each are better than a few intervals split into many.
+                int Parts(double error, int cap) => Math.Max(2, Math.Min(cap, (int)Math.Ceiling(Math.Pow(error / precision, 0.25))));
+                int maxParts = maxSplit;
+                while (maxParts > 2 && failed.Sum(f => Parts(f.error, maxParts) - 1) > budget) maxParts--;
+                Dictionary<int, int> splitInto = new Dictionary<int, int>();
+                foreach ((int index, double error) in failed)
+                {
+                    int k = Parts(error, maxParts);
+                    k = Math.Min(k, budget + 1);
+                    if (k < 2) break; // budget exhausted
+                    splitInto[index] = k;
+                    budget -= k - 1;
+                }
+                if (splitInto.Count == 0) break;
+                List<double> refined = new List<double>(maxCount);
+                for (int i = 0; i < nodes.Count - 1; i++)
+                {
+                    refined.Add(nodes[i]);
+                    if (splitInto.TryGetValue(i, out int k))
+                    {
+                        double sa = nodes[i], sb = nodes[i + 1];
+                        for (int j = 1; j < k; j++) refined.Add(sa + (sb - sa) * j / k);
+                    }
+                }
+                refined.Add(nodes[nodes.Count - 1]);
+                nodes = refined;
+            }
+            if (nurbs == null) return null;
+            BSpline bsp = BSpline.Construct();
+            bsp.FromNurbs(nurbs, minPar, maxPar);
+            return bsp;
+        }
+        /// <summary>
+        /// Discards everything that is derived from the poles, weights and knots. Every cached value must be reset
+        /// here, otherwise it describes the curve as it was before the change.
+        /// </summary>
+        /// <param name="keepNurbs">keep the four NURBS helpers: FromNurbs sets one of them as the new definition of
+        /// the curve and builds the poles from it (see <see cref="Changing(BSpline, bool)"/>)</param>
+        private void InvalidateSecondaryData(bool keepNurbs = false)
         {
             lock (bSplineLock)
             {
                 nurbsHelper = false;
-                nubs3d = null;
-                nurbs3d = null;
-                nubs2d = null;
-                nurbs2d = null;
+                if (!keepNurbs)
+                {
+                    nubs3d = null;
+                    nurbs3d = null;
+                    nubs2d = null;
+                    nurbs2d = null;
+                }
+                explicitPCurve3D = null;
                 plane = null;
                 interpol = null;
                 interdir = null;
                 interparam = null;
                 approximation = null;
-                extent = BoundingCube.EmptyBoundingCube;
+                extent = BoundingBox.Empty;
+                length = double.MinValue;
                 tetraederHull = null;
+                inOwnPlane = null;
                 extrema = null;
             }
         }
-        private TetraederHull TetraederHull
+        internal TetraederHull TetraederHull
         {   // alle Kurven sollte zusätzlich ein Interface implementieren ITetraederHull, die genau diese Property überschreibt
             // dann kann man immer ungeachtet der Kurvenart auf die Hülle zugreifen
             get
@@ -541,23 +816,9 @@ namespace CADability.GeoObject
             private BSpline bSpline;
             public Changing(BSpline bSpline, bool keepNurbs)
                 : base(bSpline, "CopyGeometry", bSpline.Clone())
-            {
-                lock (bSpline)
-                {
-                    bSpline.nurbsHelper = false;
-                    bSpline.plane = null;
-                    bSpline.interpol = null;
-                    bSpline.interdir = null;
-                    bSpline.interparam = null;
-                    if (!keepNurbs)
-                    {
-                        bSpline.nubs3d = null;
-                        bSpline.nurbs3d = null;
-                        bSpline.nubs2d = null;
-                        bSpline.nurbs2d = null;
-                    }
-                    this.bSpline = bSpline;
-                }
+            {   // all derived data must go, also with keepNurbs: a trimmed curve kept its old extent, hull and extrema
+                bSpline.InvalidateSecondaryData(keepNurbs);
+                this.bSpline = bSpline;
             }
             public Changing(BSpline bSpline)
                 : base(bSpline, "CopyGeometry", bSpline.Clone())
@@ -598,6 +859,7 @@ namespace CADability.GeoObject
         /// <param name="points">List of points to pass through</param>
         /// <param name="maxDegree">maximum degree for the BSpline. Must be between 3 an 25</param>
         /// <param name="closed">true if the resulting BSpline should be closed</param>
+        /// <param name="throughPointKnots">Optional parameter values for the through points. If null, they are calculated from the distances of the points</param>
         /// <returns>success</returns>
         public bool ThroughPoints(GeoPoint[] points, int maxDegree, bool closed, double[] throughPointKnots = null)
         {
@@ -708,12 +970,26 @@ namespace CADability.GeoObject
         //				SetOcasBuddy(edg.GetGeneralEdge());
         //				FireDidChange(ce);
         //				return true;
-        //			} 
+        //			}
         //			catch (OpenCascade.Exception)
         //			{
         //				return false;
         //			}
         //		}
+        /// <summary>
+        /// Makes this spline interpolate the given points with prescribed tangents: the spline passes through
+        /// <paramref name="points"/>[i] with the tangent direction <paramref name="directions"/>[i] (the directions should be
+        /// unit vectors). Previous data is discarded; the points are remembered as through points (see
+        /// <see cref="ThroughPoint"/>) and all weights are 1. The degree is <paramref name="maxDegree"/>, limited to 2·n-1 for n
+        /// points; degrees 2 and 3 give the best results, high degrees behave badly near the ends. The change is undoable and
+        /// raises the change events.
+        /// </summary>
+        /// <param name="points">The points to interpolate, at least two</param>
+        /// <param name="directions">The tangent direction at each point, same length as <paramref name="points"/></param>
+        /// <param name="maxDegree">The degree of the spline</param>
+        /// <param name="closed">true for a closed (periodic) spline</param>
+        /// <returns>true on success, false when there are less than two points or the interpolation fails; the spline is then
+        /// unchanged</returns>
         public bool ThroughPoints(GeoPoint[] points, GeoVector[] directions, int maxDegree, bool closed)
         {
             try
@@ -805,10 +1081,6 @@ namespace CADability.GeoObject
                 return false;
             }
         }
-        public bool ThroughPoints(Plane p, GeoPoint2D[] points, GeoVector2D[] directions, int maxDegree, bool closed)
-        {
-            return false;
-        }
         // not a good implementaion:
         //public BSpline Extend(double atStart=0.1, double atEnd=0.1)
         //{
@@ -855,14 +1127,26 @@ namespace CADability.GeoObject
                 throughPoints3d = null; // Durchgangspunkte werden ungültig!
             }
         }
+        /// <summary>
+        /// Returns the control point (pole) with the given index.
+        /// </summary>
+        /// <param name="Index">Index of the pole, 0 to <see cref="PoleCount"/>-1</param>
+        /// <returns>The pole</returns>
         public GeoPoint GetPole(int Index)
         {
             return poles[Index];
         }
+        /// <summary>
+        /// The number of control points (poles).
+        /// </summary>
         public int PoleCount
         {
             get { return poles.Length; }
         }
+        /// <summary>
+        /// The control points (poles) of this spline. The returned array is the internal one and must not be modified; use
+        /// <see cref="SetPole"/> or <see cref="SetData(int, GeoPoint[], double[], double[], int[], bool)"/> to change the poles.
+        /// </summary>
         public GeoPoint[] Poles
         {
             get
@@ -870,6 +1154,11 @@ namespace CADability.GeoObject
                 return poles;
             }
         }
+        /// <summary>
+        /// The distinct knot values in ascending order; <see cref="Multiplicities"/> says how often each of them is repeated in
+        /// the flat knot vector. The curve parameter (as used by <see cref="PointAtParam"/> and <see cref="TrimParam"/>) runs
+        /// from the first to the last knot. The returned array is the internal one and must not be modified.
+        /// </summary>
         public double[] Knots
         {
             get
@@ -877,6 +1166,10 @@ namespace CADability.GeoObject
                 return knots;
             }
         }
+        /// <summary>
+        /// The multiplicity of each entry of <see cref="Knots"/>. For a non-periodic spline the sum of all multiplicities is
+        /// <see cref="PoleCount"/> + <see cref="Degree"/> + 1. The returned array is the internal one and must not be modified.
+        /// </summary>
         public int[] Multiplicities
         {
             get
@@ -884,6 +1177,10 @@ namespace CADability.GeoObject
                 return multiplicities;
             }
         }
+        /// <summary>
+        /// The weight of each pole, same length as <see cref="Poles"/>; all 1.0 for a non-rational spline (see
+        /// <see cref="HasWeights"/>). The returned array is the internal one and must not be modified.
+        /// </summary>
         public double[] Weights
         {
             get
@@ -891,7 +1188,21 @@ namespace CADability.GeoObject
                 return weights;
             }
         }
+        /// <summary>
+        /// The polynomial degree of the spline: 1 for a spline that is a polyline through its poles, 3 for the usual cubic
+        /// spline.
+        /// </summary>
         public int Degree { get => degree; }
+        /// <summary>
+        /// Returns copies of the defining NURBS data of this spline: degree, poles, weights, distinct knots and their
+        /// multiplicities. The same data can be passed to
+        /// <see cref="SetData(int, GeoPoint[], double[], double[], int[], bool)"/> to define another spline.
+        /// </summary>
+        /// <param name="degree">The degree of the spline</param>
+        /// <param name="poles">The control points</param>
+        /// <param name="weights">The weight of each control point, all 1.0 for a non-rational spline</param>
+        /// <param name="knots">The distinct knot values in ascending order</param>
+        /// <param name="multiplicities">The multiplicity of each knot</param>
         public void GetData(out int degree, out GeoPoint[] poles, out double[] weights, out double[] knots, out int[] multiplicities)
         {
             degree = this.degree;
@@ -900,15 +1211,58 @@ namespace CADability.GeoObject
             knots = (double[])this.knots.Clone();
             multiplicities = (int[])this.multiplicities.Clone();
         }
+        /// <summary>
+        /// true if this spline was defined by points it passes through (<see cref="ThroughPoints(GeoPoint[], int, bool, double[])"/>,
+        /// <see cref="Approximate(GeoPoint[], double)"/>) and those points are still valid. They become invalid when the poles are changed directly
+        /// (<see cref="SetPole"/>, <see cref="SetData(int, GeoPoint[], double[], double[], int[], bool)"/>). Only when this is
+        /// true, <see cref="ThroughPoint"/>, <see cref="GetThroughPoint"/> and <see cref="SetThroughPoint"/> may be used.
+        /// </summary>
         public bool ThroughPoints3dExist
         {
             get { return throughPoints3d != null; }
         }
+        /// <summary>
+        /// Defines this spline directly by its NURBS data, using the whole range from the first to the last knot. See
+        /// <see cref="SetData(int, GeoPoint[], double[], double[], int[], bool, double, double)"/> for the details.
+        /// </summary>
+        /// <param name="degree">The degree of the spline</param>
+        /// <param name="poles">The control points</param>
+        /// <param name="weights">The weight of each control point, or null for a non-rational spline</param>
+        /// <param name="knots">The distinct knot values in ascending order, or the flat knot vector when
+        /// <paramref name="multiplicities"/> is null</param>
+        /// <param name="multiplicities">The multiplicity of each knot, or null when <paramref name="knots"/> is a flat knot
+        /// vector</param>
+        /// <param name="periodic">true for a closed (periodic) spline</param>
+        /// <returns>true if the data is consistent, false otherwise</returns>
         public bool SetData(int degree, GeoPoint[] poles, double[] weights, double[] knots, int[] multiplicities, bool periodic)
         {
             return SetData(degree, poles, weights, knots, multiplicities, periodic, knots[0], knots[knots.Length - 1]);
 
         }
+        /// <summary>
+        /// Defines this spline directly by its NURBS data, e.g. when importing from a file. The data is checked and completed
+        /// where possible: null or wrongly sized <paramref name="weights"/> are replaced by weights of 1.0; when
+        /// <paramref name="multiplicities"/> is null or does not match <paramref name="knots"/>, <paramref name="knots"/> is
+        /// taken as a flat knot vector and the multiplicities are counted from it; for a non-periodic spline the first and last
+        /// multiplicities are raised or the end poles are duplicated so that the number of poles equals the sum of the
+        /// multiplicities minus <paramref name="degree"/> minus 1. If <paramref name="startParam"/> and
+        /// <paramref name="endParam"/> lie inside the knot range, the spline is trimmed to that range afterwards. Through points
+        /// of a previous definition are discarded. This is a low level setter: it does not raise the change events and is not
+        /// recorded for undo.
+        /// </summary>
+        /// <param name="degree">The degree of the spline</param>
+        /// <param name="poles">The control points</param>
+        /// <param name="weights">The weight of each control point, or null for a non-rational spline</param>
+        /// <param name="knots">The distinct knot values in ascending order, or the flat knot vector when
+        /// <paramref name="multiplicities"/> is null</param>
+        /// <param name="multiplicities">The multiplicity of each knot, or null when <paramref name="knots"/> is a flat knot
+        /// vector</param>
+        /// <param name="periodic">true for a closed (periodic) spline</param>
+        /// <param name="startParam">Parameter where the curve starts, at least the first knot</param>
+        /// <param name="endParam">Parameter where the curve ends, at most the last knot</param>
+        /// <returns>true if the data is consistent (number of poles = sum of multiplicities - degree - 1 after the completion),
+        /// false otherwise; the data is set in either case</returns>
+        /// <exception cref="ApplicationException">when the knots are not in ascending order</exception>
         public bool SetData(int degree, GeoPoint[] poles, double[] weights, double[] knots, int[] multiplicities, bool periodic, double startParam, double endParam)
         {
             for (int i = 1; i < knots.Length; ++i)
@@ -921,7 +1275,7 @@ namespace CADability.GeoObject
             //-	the Poles and Weights arrays have the same dimension and this dimension is greater than or equal to 2,
             //-	the Knots and Multiplicities arrays have the same dimension and this dimension is greater than or equal to 2,
             //-	the knots sequence is in ascending order, i.e. Knots(i) is less than Knots(i+1),
-            //-	the multiplicity coefficients are in the range 1 to Degree.  However, on a non-periodic curve, the first and last multiplicities 
+            //-	the multiplicity coefficients are in the range 1 to Degree.  However, on a non-periodic curve, the first and last multiplicities
             //  may be Degree + 1 (this is recommended if you want the curve to start and finish on the first and last poles),
             //-	on a periodic curve the first and last multiplicities must be the same,
             //-	on a non-periodic curve, the number of poles is equal to the sum of the multiplicity coefficients, minus Degree, minus 1,
@@ -1066,6 +1420,13 @@ namespace CADability.GeoObject
             }
             return true;
         }
+        /// <summary>
+        /// Moves one of the through points and recomputes the spline through the modified points with the same degree and
+        /// closedness (see <see cref="ThroughPoints(GeoPoint[], int, bool, double[])"/>). Only valid when
+        /// <see cref="ThroughPoints3dExist"/> is true. The change is undoable and raises the change events.
+        /// </summary>
+        /// <param name="Index">Index of the through point, 0 to <see cref="ThroughPointCount"/>-1</param>
+        /// <param name="NewValue">New position of that point</param>
         public void SetThroughPoint(int Index, GeoPoint NewValue)
         {
             GeoPoint[] copy = (GeoPoint[])throughPoints3d.Clone();
@@ -1089,14 +1450,25 @@ namespace CADability.GeoObject
             //					throughPoints3d[Index] = NewValue;
             //					RecalcFromEdge(edg);
             //				}
-            //			} 
+            //			}
             //			catch (OpenCascade.Exception)
             //			{
             //			}
         }
+        /// <summary>
+        /// Makes this spline a cubic spline through a subset of the given points, chosen so that none of the given points is
+        /// farther than <paramref name="precision"/> from the spline: starting with the first and the last point (and the middle
+        /// one for a closed polygon), points are added where the deviation is too large, until the tolerance is met. If the first
+        /// and the last point coincide (within a tenth of the precision), the spline is closed. Used to simplify polylines and
+        /// splines with many poles, see <see cref="Polyline.ApproximateByBSpline"/> and <see cref="ReducePoles"/>. Raises the
+        /// change events.
+        /// </summary>
+        /// <param name="vertex">The points to approximate, in order</param>
+        /// <param name="precision">Maximum allowed distance of the points from the spline</param>
+        /// <returns>true on success, false when there are too few points (less than 2, or less than 3 for a closed polygon)</returns>
         public bool Approximate(GeoPoint[] vertex, double precision)
         {
-            Set<int> selectedPoints = new Set<int>();
+            HashSet<int> selectedPoints = new HashSet<int>();
             selectedPoints.Add(0);
             selectedPoints.Add(vertex.Length - 1);
             bool closed = (vertex[0] | vertex[vertex.Length - 1]) < precision / 10.0;
@@ -1109,7 +1481,7 @@ namespace CADability.GeoObject
                 int i = 0;
                 int[] indices = selectedPoints.ToArray();
                 Array.Sort(indices);
-                foreach (int k in indices) // Set<T>: The items are enumerated in sorted order. Stimmt aber nicht!
+                foreach (int k in indices) // HashSet<T>: The items are enumerated in sorted order. Stimmt aber nicht!
                 {
                     tp[i] = vertex[k];
                     ++i;
@@ -1157,6 +1529,13 @@ namespace CADability.GeoObject
             }
             return false; // darf nicht drankommen
         }
+        /// <summary>
+        /// Replaces this spline by an approximation with (usually) fewer poles: a cubic spline through a subset of its through
+        /// points, or of its knot points (<see cref="KnotPoints"/>) when it has no through points, that deviates less than
+        /// <paramref name="precision"/> from those points (see <see cref="Approximate(GeoPoint[], double)"/>). Useful for splines with many poles,
+        /// e.g. from imported data.
+        /// </summary>
+        /// <param name="precision">Maximum allowed distance of the original through or knot points from the new spline</param>
         public void ReducePoles(double precision)
         {
             GeoPoint[] vertices;
@@ -1183,10 +1562,18 @@ namespace CADability.GeoObject
             }
             return res;
         }
+        /// <summary>
+        /// Returns the through point with the given index. Only valid when <see cref="ThroughPoints3dExist"/> is true.
+        /// </summary>
+        /// <param name="Index">Index of the through point, 0 to <see cref="ThroughPointCount"/>-1</param>
+        /// <returns>The through point</returns>
         public GeoPoint GetThroughPoint(int Index)
         {
             return throughPoints3d[Index];
         }
+        /// <summary>
+        /// The number of through points, 0 when the spline has none (see <see cref="ThroughPoints3dExist"/>).
+        /// </summary>
         public int ThroughPointCount
         {
             get
@@ -1195,6 +1582,12 @@ namespace CADability.GeoObject
                 return throughPoints3d.Length;
             }
         }
+        /// <summary>
+        /// The points this spline was defined to pass through (see <see cref="ThroughPoints(GeoPoint[], int, bool, double[])"/>),
+        /// or null when it was defined otherwise or the through points were invalidated (see
+        /// <see cref="ThroughPoints3dExist"/>). The returned array is the internal one and must not be modified; use
+        /// <see cref="SetThroughPoint"/> to move a point.
+        /// </summary>
         public GeoPoint[] ThroughPoint
         {
             get
@@ -1202,6 +1595,10 @@ namespace CADability.GeoObject
                 return throughPoints3d;
             }
         }
+        /// <summary>
+        /// The points of the curve at the knot values (<see cref="PointAtParam"/> of each entry of <see cref="Knots"/>), i.e. the
+        /// junctions of the polynomial segments of the spline.
+        /// </summary>
         public GeoPoint[] KnotPoints
         {
             get
@@ -1214,14 +1611,24 @@ namespace CADability.GeoObject
                 return res;
             }
         }
-        public bool IsClosed
+        /// <summary>
+        /// true for a periodic spline: its knot vector wraps around, so the curve closes on itself smoothly. Setting it makes
+        /// the spline periodic or clamped: when through points exist, the spline is recomputed through them; otherwise through
+        /// points are derived from the curve first. If that fails, the knot multiplicities are adapted directly. The change is
+        /// undoable and raises the change events.
+        /// <para>
+        /// This is not the same as being closed. A clamped spline whose end point equals its start point is closed but not
+        /// periodic; <see cref="ICurve.IsClosed"/> answers whether the curve ends where it starts.
+        /// </para>
+        /// </summary>
+        public bool IsPeriodic
         {
             get { return periodic; }
             set
             {
                 if (periodic != value)
                 {
-                    using (new Changing(this, "IsClosed"))
+                    using (new Changing(this, "IsPeriodic"))
                     {
                         bool done = false;
                         if (ThroughPoints3dExist)
@@ -1229,30 +1636,30 @@ namespace CADability.GeoObject
                             done = ThroughPoints((GeoPoint[])throughPoints3d.Clone(), this.degree, value);
                         }
                         else
-                        {   // öffnen macht ja nur Sinn, wenn Throughpoints vorhanden waren, wo sonst sollte man öffnen
+                        {   // opening only makes sense with through points: where else should the spline be opened
                             done = ThroughPoints(CreateThroughPoints(), this.degree, value);
                         }
                         if (!done)
                         {
                             if (multiplicities.Length > 1)
-                            {	// ob das so ganz allgemein gilt, muss noch überprüft werden, 
-                                // die Bedinungen sind so:
-                                // 1.	the multiplicity coefficients are in the range 1 to Degree.  
-                                // However, on a non-periodic curve, the first and last multiplicities may be 
-                                // Degree + 1 (this is recommended if you want the curve to start 
+                            {	// whether this holds in general still has to be checked;
+                                // the conditions are:
+                                // 1.	the multiplicity coefficients are in the range 1 to Degree.
+                                // However, on a non-periodic curve, the first and last multiplicities may be
+                                // Degree + 1 (this is recommended if you want the curve to start
                                 // and finish on the first and last poles),
                                 // 2.	on a periodic curve the first and last multiplicities must be the same,
-                                // 3.	on a non-periodic curve, the number of poles is equal to the sum of the 
+                                // 3.	on a non-periodic curve, the number of poles is equal to the sum of the
                                 // multiplicity coefficients, minus Degree, minus 1,
-                                // 4.	on a periodic curve, the number of poles is equal to the sum of knot 
-                                // multiplicities, excluding the last knot.							
+                                // 4.	on a periodic curve, the number of poles is equal to the sum of knot
+                                // multiplicities, excluding the last knot.
                                 if (value)
-                                {	// es wird geschlossen
-                                    // 1. Bedingung
+                                {	// made periodic
+                                    // condition 1
                                     if (multiplicities[0] >= degree) multiplicities[0] = degree - 1;
-                                    // 2. Bedingung:
+                                    // condition 2:
                                     multiplicities[multiplicities.Length - 1] = multiplicities[0];
-                                    // 4. Bedingung:
+                                    // condition 4:
                                     int sum = 0;
                                     for (int i = 0; i < multiplicities.Length - 1; ++i) sum += multiplicities[i];
                                     int j = 1;
@@ -1264,7 +1671,7 @@ namespace CADability.GeoObject
                                             --multiplicities[j];
                                         }
                                         if (sum > poles.Length)
-                                        {	// symmetrisch am anderen Ende
+                                        {	// the same at the other end
                                             if (multiplicities[multiplicities.Length - 1 - j] > 1)
                                             {
                                                 --sum;
@@ -1279,25 +1686,25 @@ namespace CADability.GeoObject
                                         ++sum;
                                         ++multiplicities[j];
                                         if (sum < poles.Length - 1)
-                                        {	// symmetrisch am anderen Ende
+                                        {	// the same at the other end
                                             ++sum;
                                             ++multiplicities[multiplicities.Length - j];
                                         }
                                         ++j;
                                         if (j > multiplicities.Length / 2) j = 1;
                                     }
-                                    // 2. Bedingung (schon oben)
+                                    // condition 2 (as above)
                                     multiplicities[multiplicities.Length - 1] = multiplicities[0];
                                 }
                                 else
-                                {	// es wird geöffnet
-                                    // die 3. Bedingung muss erfüllt werden
+                                {	// made non-periodic
+                                    // condition 3 must hold
                                     int sum = 0;
                                     for (int i = 0; i < multiplicities.Length; ++i) sum += multiplicities[i];
-                                    // 3.	on a non-periodic curve, the number of poles is equal to the sum of the 
+                                    // 3.	on a non-periodic curve, the number of poles is equal to the sum of the
                                     // multiplicity coefficients, minus Degree, minus 1,
                                     int dif = poles.Length - (sum - degree - 1);
-                                    int j = 0; // zuerst die beiden äußeren erhöhen
+                                    int j = 0; // first increase the two outer ones
                                     while (dif > 0)
                                     {
                                         --dif;
@@ -1308,7 +1715,7 @@ namespace CADability.GeoObject
                                             ++multiplicities[multiplicities.Length - 1 - j];
                                         }
                                         ++j;
-                                        if (j > multiplicities.Length / 2) j = 1; // nicht mehr auf die beiden äußeren
+                                        if (j > multiplicities.Length / 2) j = 1; // no longer the two outer ones
                                     }
                                     j = 1;
                                     while (dif < 0)
@@ -1346,6 +1753,7 @@ namespace CADability.GeoObject
         }
         internal void FromNurbs(Nurbs<GeoPoint, GeoPointPole> nbs, double startParam, double endParam)
         {
+            this.InvalidateSecondaryData();
             nubs3d = nbs;
             FromNurbs(Plane.XYPlane);
             this.startParam = startParam;
@@ -1353,18 +1761,11 @@ namespace CADability.GeoObject
         }
         internal void FromNurbs(Nurbs<GeoPointH, GeoPointHPole> nbs, double startParam, double endParam)
         {
+            this.InvalidateSecondaryData();
             nurbs3d = nbs;
-            FromNurbs(Plane.XYPlane);
+            FromNurbs(Plane.Invalid);
             this.startParam = startParam;
             this.endParam = endParam;
-        }
-        private void FromNurbs(BSpline toCopy)
-        {
-            if (toCopy.nubs3d != null) nubs3d = toCopy.nubs3d;
-            if (toCopy.nurbs3d != null) nurbs3d = toCopy.nurbs3d;
-            FromNurbs(Plane.XYPlane);
-            startParam = toCopy.startParam; ;
-            endParam = toCopy.endParam;
         }
         private void FromNurbs(Plane pl)
         {
@@ -1373,6 +1774,7 @@ namespace CADability.GeoObject
             interdir = null;
             interparam = null;
             throughPoints3d = null;
+            length = double.MinValue;
 
             if (nubs3d != null)
             {
@@ -1499,7 +1901,7 @@ namespace CADability.GeoObject
                 this.periodic = false; // woher nehmen?
                 this.startParam = knots[0];
                 this.endParam = knots[knots.Length - 1];
-                nurbs3d.InitDeriv1();
+                nubs2d.InitDeriv1();
             }
             else if (nurbs2d != null)
             {
@@ -1572,6 +1974,13 @@ namespace CADability.GeoObject
         #endregion
         private enum DisplayMode { showThroughPoints = 0x01, showPoles = 0x02 };
         private DisplayMode displayMode;
+        /// <summary>
+        /// Controls whether the through points and the poles (the control polygon) are displayed together with the curve, e.g.
+        /// while the spline is being constructed interactively. This is a display setting only: it does not change the geometry
+        /// and is not saved with the object.
+        /// </summary>
+        /// <param name="showThroughPoints">true to display the through points</param>
+        /// <param name="showPoles">true to display the poles</param>
         public void ShowPoints(bool showThroughPoints, bool showPoles)
         {
             displayMode = (DisplayMode)0;
@@ -1585,10 +1994,7 @@ namespace CADability.GeoObject
             }
         }
         #region IGeoObject Members
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Modify (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
+        /// <inheritdoc/>
         public override void Modify(ModOp m)
         {
             using (new Changing(this, "ModifyInverse", m))
@@ -1606,10 +2012,7 @@ namespace CADability.GeoObject
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IGeoObject Clone()
         {
             if (poles == null) return null; // es kommt ein Clone von einem noch nicht fertig initialisierten BSpline
@@ -1625,15 +2028,13 @@ namespace CADability.GeoObject
             res.endParam = this.endParam;
             res.maxDegree = this.maxDegree;
             if (this.throughPoints3d != null) res.throughPoints3d = (GeoPoint[])this.throughPoints3d.Clone();
+            if (this.throughPointsParam != null) res.throughPointsParam = (double[])this.throughPointsParam.Clone();
             if (this.direction3D != null) res.direction3D = (GeoVector[])this.direction3D.Clone();
             res.CopyAttributes(this);
             --res.isChanging;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.CopyGeometry (IGeoObject)"/>
-        /// </summary>
-        /// <param name="ToCopyFrom"></param>
+        /// <inheritdoc/>
         public override void CopyGeometry(IGeoObject ToCopyFrom)
         {
             using (new Changing(this))
@@ -1652,27 +2053,17 @@ namespace CADability.GeoObject
                 if (cpy.direction3D != null) direction3D = (GeoVector[])cpy.direction3D.Clone();
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetShowProperties (IFrame)"/>
-        /// </summary>
-        /// <param name="Frame"></param>
-        /// <returns></returns>
-        public override IPropertyEntry GetShowProperties(IFrame Frame)
+        /// <inheritdoc/>
+        public override IPropertyEntry GetPropertyEntry(IFrame Frame)
         {
             return new ShowPropertyBSpline(this, Frame);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.CopyAttributes (IGeoObject)"/>
-        /// </summary>
-        /// <param name="ToCopyFrom"></param>
+        /// <inheritdoc/>
         public override void CopyAttributes(IGeoObject ToCopyFrom)
         {
             base.CopyAttributes(ToCopyFrom);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.FindSnapPoint (SnapPointFinder)"/>
-        /// </summary>
-        /// <param name="spf"></param>
+        /// <inheritdoc/>
         public override void FindSnapPoint(SnapPointFinder spf)
         {
             if (!spf.Accept(this)) return;
@@ -1740,19 +2131,16 @@ namespace CADability.GeoObject
                 }
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetBoundingCube ()"/>
-        /// </summary>
-        /// <returns></returns>
-        public override BoundingCube GetBoundingCube()
+        /// <inheritdoc/>
+        public override BoundingBox GetBoundingBox()
         {
             if (extent.IsEmpty && poles != null)
             {
-                extent = BoundingCube.EmptyBoundingCube;
+                extent = BoundingBox.Empty;
                 double[] extx = (this as ICurve).GetExtrema(GeoVector.XAxis);
                 double[] exty = (this as ICurve).GetExtrema(GeoVector.YAxis);
                 double[] extz = (this as ICurve).GetExtrema(GeoVector.ZAxis);
-                BoundingCube res = BoundingCube.EmptyBoundingCube;
+                BoundingBox res = BoundingBox.Empty;
                 for (int i = 0; i < extx.Length; ++i)
                 {
                     extent.MinMax((this as ICurve).PointAt(extx[i]));
@@ -1781,12 +2169,20 @@ namespace CADability.GeoObject
             }
             return extent;
         }
-        public delegate bool PaintTo3DDelegate(BSpline toPaint, IPaintTo3D paintTo3D);
-        public static PaintTo3DDelegate OnPaintTo3D;
         /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3D (IPaintTo3D)"/>
+        /// Signature of the <see cref="OnPaintTo3D"/> hook. The handler returns true when it has painted the spline itself, false
+        /// to let the default painting in <see cref="PaintTo3D(IPaintTo3D)"/> proceed.
         /// </summary>
-        /// <param name="paintTo3D"></param>
+        /// <param name="toPaint">The spline to paint</param>
+        /// <param name="paintTo3D">The paint interface to paint to</param>
+        /// <returns>true if the painting is done, false for the default painting</returns>
+        public delegate bool PaintTo3DDelegate(BSpline toPaint, IPaintTo3D paintTo3D);
+        /// <summary>
+        /// Static hook called at the beginning of <see cref="PaintTo3D(IPaintTo3D)"/> for every spline. Set it to replace or
+        /// extend the way splines are displayed; when the handler returns true, the default painting is skipped.
+        /// </summary>
+        public static PaintTo3DDelegate OnPaintTo3D;
+        /// <inheritdoc/>
         public override void PaintTo3D(IPaintTo3D paintTo3D)
         {
             if (poles == null) return; // gibts noch nicht
@@ -1795,8 +2191,9 @@ namespace CADability.GeoObject
             {
                 if (colorDef != null) paintTo3D.SetColor(colorDef.Color);
             }
-            if (lineWidth != null) paintTo3D.SetLineWidth(lineWidth);
-            if (linePattern != null) paintTo3D.SetLinePattern(linePattern);
+            // always set both, null included: an object without line width or pattern must not keep those of the object painted before
+            paintTo3D.SetLineWidth(lineWidth);
+            paintTo3D.SetLinePattern(linePattern);
             try
             {
                 GeoPoint[] points = GetCashedApproximation(paintTo3D.Precision);
@@ -1804,24 +2201,17 @@ namespace CADability.GeoObject
             }
             catch (ApplicationException) { }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PrepareDisplayList (double)"/>
-        /// </summary>
-        /// <param name="precision"></param>
+        /// <inheritdoc/>
         public override void PrepareDisplayList(double precision)
         {
             GetCashedApproximation(precision);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetQuadTreeItem (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IQuadTreeInsertableZ GetQuadTreeItem(Projection projection, ExtentPrecision extentPrecision)
         {
             return new QuadTreeBSpline(this, (this as ICurve).GetProjectedCurve(projection.ProjectionPlane) as BSpline2D, projection);
         }
+        /// <inheritdoc/>
         public override Style.EDefaultFor PreferredStyle
         {
             get
@@ -1831,55 +2221,29 @@ namespace CADability.GeoObject
         }
         #endregion
         #region IOctTreeInsertable members
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (double)"/>
-        /// </summary>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override BoundingCube GetExtent(double precision)
+        /// <inheritdoc/>
+        public override BoundingBox GetExtent(double precision)
         {
-            return GetBoundingCube();
+            return GetBoundingBox();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (ref BoundingCube, double)"/>
-        /// </summary>
-        /// <param name="cube"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override bool HitTest(ref BoundingCube cube, double precision)
+        /// <inheritdoc/>
+        public override bool HitTest(ref BoundingBox cube, double precision)
         {
             return this.TetraederHull.HitTest(cube);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection, BoundingRect, bool)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="rect"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection projection, BoundingRect rect, bool onlyInside)
         {
             ICurve2D c2d = (this as ICurve).GetProjectedCurve(projection.ProjectionPlane);
             if (onlyInside) return c2d.GetExtent() <= rect;
             else return c2d.HitTest(ref rect, false);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection.PickArea, bool)"/>
-        /// </summary>
-        /// <param name="area"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection.PickArea area, bool onlyInside)
         {
             return this.TetraederHull.HitTest(area, onlyInside);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Position (GeoPoint, GeoVector, double)"/>
-        /// </summary>
-        /// <param name="fromHere"></param>
-        /// <param name="direction"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double Position(GeoPoint fromHere, GeoVector direction, double precision)
         {
             if ((this as ICurve).GetPlanarState() == PlanarState.Planar)
@@ -1981,14 +2345,15 @@ namespace CADability.GeoObject
                         break;
                 }
             }
-            extent = BoundingCube.EmptyBoundingCube;
+            extent = BoundingBox.Empty;
             if (Constructed != null) Constructed(this);
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public override void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             base.GetObjectData(info, context);
@@ -2128,6 +2493,10 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// The derivative at the start. Where it vanishes (coinciding first poles) it says nothing about the direction,
+        /// and the unit vector of the tangent there is returned instead, like <see cref="BSpline2D.StartDirection"/>.
+        /// </summary>
         GeoVector ICurve.StartDirection
         {
             get
@@ -2135,9 +2504,13 @@ namespace CADability.GeoObject
                 GeoPoint p;
                 GeoVector v;
                 PointDirAtParam(startParam, out p, out v);
-                return v;
+                return v.Length > NegligibleDerivative() ? v : TangentInside(startParam + 1e-8 * (endParam - startParam), v);
             }
         }
+        /// <summary>
+        /// The derivative at the end. Where it vanishes (coinciding last poles) it says nothing about the direction,
+        /// and the unit vector of the tangent there is returned instead, like <see cref="BSpline2D.EndDirection"/>.
+        /// </summary>
         GeoVector ICurve.EndDirection
         {
             get
@@ -2145,8 +2518,24 @@ namespace CADability.GeoObject
                 GeoPoint p;
                 GeoVector v;
                 PointDirAtParam(endParam, out p, out v);
-                return v;
+                return v.Length > NegligibleDerivative() ? v : TangentInside(endParam - 1e-8 * (endParam - startParam), v);
             }
+        }
+        /// <summary>
+        /// The length below which a first derivative counts as vanished, see <see cref="BSpline2D"/>.
+        /// </summary>
+        private double NegligibleDerivative()
+        {
+            return 1e-9 * CADability.GeoPoint.Distance(poles) / (endParam - startParam);
+        }
+        /// <summary>
+        /// The unit vector of the derivative at <paramref name="par"/>, close to an end point where the derivative
+        /// vanishes, or <paramref name="fallback"/>, when that vanishes as well.
+        /// </summary>
+        private GeoVector TangentInside(double par, GeoVector fallback)
+        {
+            PointDirAtParam(par, out _, out GeoVector v);
+            return v.IsNullVector() ? fallback : v.Normalized;
         }
         GeoVector ICurve.DirectionAt(double Position)
         {
@@ -2159,11 +2548,55 @@ namespace CADability.GeoObject
         {
             return PointAtParam(startParam + Position * (endParam - startParam));
         }
+        /// <summary>
+        /// Improves a position of the point of the curve closest to <paramref name="p"/> with a few Newton steps. A step
+        /// is only taken when it brings the point closer, so the result is never worse than <paramref name="position"/>.
+        /// </summary>
+        private double RefinePosition(GeoPoint p, double position)
+        {
+            double par = startParam + position * (endParam - startParam);
+            PointDirAtParam(par, out GeoPoint point, out GeoVector deriv);
+            double dist = point | p;
+            for (int i = 0; i < 8 && dist > 0.0; i++)
+            {
+                double d2 = deriv * deriv;
+                if (d2 == 0.0) break;
+                double next = Math.Max(startParam, Math.Min(endParam, par + ((p - point) * deriv) / d2));
+                PointDirAtParam(next, out GeoPoint nextPoint, out GeoVector nextDeriv);
+                double nextDist = nextPoint | p;
+                if (nextDist >= dist) break;
+                par = next;
+                point = nextPoint;
+                deriv = nextDeriv;
+                dist = nextDist;
+            }
+            return (par - startParam) / (endParam - startParam);
+        }
+        /// <summary>
+        /// Whether two consecutive poles coincide, which makes the derivative vanish where the curve passes through
+        /// them, see <see cref="ICurve.PositionOf(GeoPoint)"/>.
+        /// </summary>
+        private bool HasCoincidingPoles()
+        {
+            for (int i = 1; i < poles.Length; i++)
+            {
+                if ((poles[i] | poles[i - 1]) < Precision.eps) return true;
+            }
+            return false;
+        }
         double ICurve.PositionOf(GeoPoint p, Plane pl)
         {
             BSpline2D bsp2d = (this as ICurve).GetProjectedCurve(pl) as BSpline2D;
             return bsp2d.PositionOf(pl.Project(p));
         }
+        /// <summary>
+        /// Returns the position on the curve (0 at the start point, 1 at the end point, as used by <see cref="ICurve.PointAt"/>)
+        /// of the through point with the given index. The positions are only known for splines created by
+        /// <see cref="ThroughPoints(GeoPoint[], int, bool, double[])"/>, which records the parameters of its through points;
+        /// for all other splines 0.0 is returned.
+        /// </summary>
+        /// <param name="ind">Index of the through point</param>
+        /// <returns>The position of that point on the curve, or 0.0 when unknown</returns>
         public double PositionOfThroughPoint(int ind)
         {
             if (throughPointsParam != null) return (throughPointsParam[ind] - startParam) / (endParam - startParam);
@@ -2254,6 +2687,21 @@ namespace CADability.GeoObject
         }
         double ICurve.PositionOf(GeoPoint p)
         {
+            if (HasCoincidingPoles() && (this as ICurve).GetPlanarState() == PlanarState.Planar)
+            {
+                // The tetrahedron hull relies on the tangents at its base points and may fail where the derivative
+                // vanishes (coinciding poles, issue 173). The projection of a planar spline to its plane has the same
+                // parametrization (see GetProjectedCurve), the point of the curve closest to p is the one closest to
+                // the projection of p, and BSpline2D handles these points.
+                Plane pl = (this as ICurve).GetPlane();
+                BSpline2D c2d = inOwnPlane;
+                if (c2d == null) inOwnPlane = c2d = (this as ICurve).GetProjectedCurve(pl) as BSpline2D;
+                if (c2d != null)
+                {
+                    double pos = c2d.PositionOf(pl.Project(p));
+                    if (!double.IsNaN(pos) && pos != double.MaxValue) return RefinePosition(p, pos);
+                }
+            }
             double tpos = TetraederHull.PositionOf(p);
             if (tpos != double.MaxValue) return tpos;
             if (this.IsSingular)
@@ -2412,23 +2860,47 @@ namespace CADability.GeoObject
             if (sp == ep) return this.Clone() as BSpline;
             return TrimParam(sp, ep);
         }
+        /// <summary>
+        /// The arc length of this curve, the integral of |C'(u)| over the parameter interval.
+        /// <para>
+        /// This used to take one of two routes, and both measured a polygon rather than the curve. A planar
+        /// spline was projected into its plane and the 2d curve was asked - which is exact now that
+        /// <see cref="Curve2D.BSpline2D.Length"/> integrates, but the branch also returned 0.0 for a planar
+        /// spline whose projection failed. A non planar spline was approximated by lines and the polygon
+        /// through them measured, which comes out short: a helix of two turns measured 131.658 against a
+        /// true 131.876.
+        /// </para>
+        /// <para>
+        /// Integrating the speed covers both cases the same way. The knots go in as break points because
+        /// |C'(u)| is only continuous across them, not smooth, and a quadrature rule spanning such a kink
+        /// would not converge - see <see cref="ArcLength.FromSpeed"/>.
+        /// </para>
+        /// </summary>
         double ICurve.Length
         {
             get
             {
-                if ((this as ICurve).GetPlanarState() == PlanarState.Planar)
+                if (length > 0) return length; // computed before and nothing changed since
+                try
                 {
-                    Plane pl = (this as ICurve).GetPlane();
-                    ICurve2D c2d = (this as ICurve).GetProjectedCurve(pl);
-                    if (c2d == null)
+                    double res = ArcLength.FromSpeed(u =>
                     {
-                        c2d = (this as ICurve).GetProjectedCurve(pl);
-                        return 0.0;
+                        PointDirAtParam(u, out GeoPoint _, out GeoVector dir);
+                        return dir.Length;
+                    }, startParam, endParam, knots);
+                    if (!double.IsNaN(res) && !double.IsInfinity(res))
+                    {
+                        length = res;
+                        return length;
                     }
-                    return c2d.Length;
                 }
-                ICurve aprox = (this as ICurve).Approximate(true, Math.Max(GetBoundingCube().Size / 1000, Precision.eps));
-                return aprox.Length;
+                catch (Exception e)
+                {
+                    if (e is ThreadAbortException) throw (e);
+                }
+                ICurve aprox = (this as ICurve).Approximate(true, Math.Max(GetBoundingBox().Size / 1000, Precision.eps));
+                length = aprox.Length; // last resort: the polygon through an approximation
+                return length;
             }
         }
         private void MakeStartEndKnotsClean()
@@ -2551,7 +3023,7 @@ namespace CADability.GeoObject
                 interdir = null;
                 interparam = null;
 
-                this.SetData(degree, newpoles, newweights, knots1.ToArray(), mults1.ToArray(), IsClosed);
+                this.SetData(degree, newpoles, newweights, knots1.ToArray(), mults1.ToArray(), periodic);
             }
         }
         private int FindIndex(double u)
@@ -2793,6 +3265,9 @@ namespace CADability.GeoObject
         ICurve[] ICurve.Split(double Position1, double Position2)
         {
             if (Math.Abs(Position1 - Position2) < Precision.eps) return new ICurve[0];
+            // Doubling poles and knots below builds a periodic spline, which is only valid for a periodic one: for
+            // clamped knots the middle knot gets multiplicity 2 * degree + 1 (issue 409).
+            if (!periodic) return SplitClampedClosed(Position1, Position2);
             GeoPoint[] newPoles = new GeoPoint[poles.Length * 2 - 1];
             double[] newWeights = new double[weights.Length * 2 - 1];
             double[] newKnots = new double[knots.Length * 2 - 1];
@@ -2827,6 +3302,76 @@ namespace CADability.GeoObject
             return new ICurve[] { part1, tmp as ICurve };
 
         }
+        /// <summary>
+        /// <see cref="ICurve.Split(double, double)"/> of a spline that is closed but not periodic: the part from the smaller
+        /// to the greater position, and the part from the greater position across the seam (end and start point) to the
+        /// smaller one, joined from the two pieces on either side of the seam. An open spline cannot be split like this
+        /// (no parts, as for an open <see cref="Polyline"/>).
+        /// </summary>
+        private ICurve[] SplitClampedClosed(double position1, double position2)
+        {
+            if (!(this as ICurve).IsClosed) return new ICurve[0];
+            if (position1 > position2)
+            {
+                double tmp = position1;
+                position1 = position2;
+                position2 = tmp;
+            }
+            position1 = Math.Max(0.0, position1);
+            position2 = Math.Min(1.0, position2);
+            double span = endParam - startParam;
+            double par1 = startParam + position1 * span;
+            double par2 = startParam + position2 * span;
+            double negligible = span * 1e-10;
+            BSpline inside = TrimParam(par1, par2);
+            BSpline across;
+            if (par1 - startParam <= negligible) across = TrimParam(par2, endParam);
+            else if (endParam - par2 <= negligible) across = TrimParam(startParam, par1);
+            else across = JoinClamped(TrimParam(par2, endParam), TrimParam(startParam, par1));
+            if (inside == null || across == null) return new ICurve[0];
+            inside.CopyAttributes(this);
+            across.CopyAttributes(this);
+            return new ICurve[] { inside, across };
+        }
+        /// <summary>
+        /// The clamped spline that runs along <paramref name="first"/> and then along <paramref name="second"/>, which must
+        /// start where <paramref name="first"/> ends and have the same degree. The joint is a knot of multiplicity degree,
+        /// so the curve is only continuous there, which is exact for any two pieces. The weights of
+        /// <paramref name="second"/> are scaled so that both pieces have the same weight at the shared pole; scaling all
+        /// weights of a piece does not change its curve. Null when the pieces do not fit.
+        /// </summary>
+        private static BSpline JoinClamped(BSpline first, BSpline second)
+        {
+            if (first == null || second == null || first.degree != second.degree || first.periodic || second.periodic) return null;
+            int degree = first.degree;
+            bool rational = first.HasWeights || second.HasWeights;
+            List<GeoPoint> poles = new List<GeoPoint>(first.poles);
+            List<double> weights = new List<double>();
+            if (rational)
+            {
+                for (int i = 0; i < first.poles.Length; i++) weights.Add(first.weights != null ? first.weights[i] : 1.0);
+            }
+            double firstLastWeight = rational ? weights[weights.Count - 1] : 1.0;
+            double secondFirstWeight = rational && second.weights != null ? second.weights[0] : 1.0;
+            double scale = secondFirstWeight != 0.0 ? firstLastWeight / secondFirstWeight : 1.0;
+            for (int i = 1; i < second.poles.Length; i++)
+            {
+                poles.Add(second.poles[i]);
+                if (rational) weights.Add((second.weights != null ? second.weights[i] : 1.0) * scale);
+            }
+            List<double> knots = new List<double>(first.knots);
+            List<int> multiplicities = new List<int>(first.multiplicities);
+            multiplicities[multiplicities.Count - 1] = degree;
+            double shift = first.knots[first.knots.Length - 1] - second.knots[0];
+            for (int i = 1; i < second.knots.Length; i++)
+            {
+                knots.Add(second.knots[i] + shift);
+                multiplicities.Add(second.multiplicities[i]);
+            }
+            BSpline res = BSpline.Construct();
+            if (!res.SetData(degree, poles.ToArray(), rational ? weights.ToArray() : null, knots.ToArray(), multiplicities.ToArray(), false)) return null;
+            return res;
+        }
         void ICurve.Trim(double StartPos, double EndPos)
         {
             Plane pln = getPlane(); // we need this for FromNurbs
@@ -2855,10 +3400,13 @@ namespace CADability.GeoObject
             }
             else
             {
-                ICurve[] parts = (this as ICurve).Split(EndPos, StartPos); // liefert als 2. den Übergang über "0"
+                ICurve[] parts = (this as ICurve).Split(EndPos, StartPos); // the second part runs across the seam
+                if (parts.Length < 2 || !(parts[1] is BSpline across)) return; // an open curve has no seam to trim across
                 using (new Changing(this, true))
                 {
-                    FromNurbs(parts[1] as BSpline);
+                    // copied through its data: FromNurbs(BSpline) takes only the 3d nurbs helpers and only when they exist,
+                    // so a planar spline (2d helpers) kept its old helper and the trimmed curve was wrong
+                    SetData(across.degree, across.poles, across.weights, across.knots, across.multiplicities, across.periodic, across.startParam, across.endParam);
                 }
             }
         }
@@ -2866,6 +3414,93 @@ namespace CADability.GeoObject
         {
             return (this as ICurve).GetPlane();
         }
+        /// <summary>
+        /// The parameters of the inner knots where the curve has a corner: knots where the first derivative vanishes,
+        /// typically because poles coincide (issue 173), and knots with a multiplicity of at least the degree, which
+        /// leaves the curve only continuous, when the tangents of the two sides differ there or the derivative vanishes
+        /// on one side. Two Bézier segments that meet smoothly, the usual form of DXF and STEP splines, are no corner.
+        /// </summary>
+        internal List<double> CornerParameters()
+        {
+            List<double> res = new List<double>();
+            double negligible = NegligibleDerivative();
+            // close to a side where the derivative vanishes, the derivative is about singularOffset times smaller than
+            // elsewhere, so this threshold is far from both (as in BSpline2D.CornerKnots)
+            double singularOffset = (endParam - startParam) * 1e-8;
+            double vanishingSide = 1e5 * negligible;
+            for (int i = 0; i < knots.Length; i++)
+            {
+                if (knots[i] <= startParam || knots[i] >= endParam) continue;
+                PointDirAtParam(knots[i], out _, out GeoVector dir);
+                if (dir.Length <= negligible)
+                {
+                    res.Add(knots[i]);
+                    continue;
+                }
+                if (multiplicities[i] < degree) continue; // the tangent is continuous there
+                PointDirAtParam(knots[i] - singularOffset, out _, out GeoVector dirBefore);
+                PointDirAtParam(knots[i] + singularOffset, out _, out GeoVector dirAfter);
+                bool vanishes = dirBefore.Length <= vanishingSide || dirAfter.Length <= vanishingSide;
+                if (vanishes || !Precision.SameDirection(dirBefore, dirAfter, false) || dirBefore * dirAfter <= 0.0) res.Add(knots[i]);
+            }
+            return res;
+        }
+        /// <summary>
+        /// This curve split at its corners (see <see cref="CornerParameters"/>) into exact pieces, which are smooth
+        /// inside. Pieces that are straight are lines. A surface made from a curve, e.g. by extruding or rotating it,
+        /// needs this: a kink inside a face makes its normal undefined there. Without corners the result is this curve
+        /// alone.
+        /// </summary>
+        internal ICurve[] SplitAtCorners()
+        {
+            List<double> corners = CornerParameters();
+            if (corners.Count == 0) return new ICurve[] { this };
+            List<ICurve> parts = new List<ICurve>();
+            List<double> bounds = new List<double> { startParam };
+            bounds.AddRange(corners);
+            bounds.Add(endParam);
+            for (int i = 0; i < bounds.Count - 1; i++)
+            {
+                BSpline part = TrimParam(bounds[i], bounds[i + 1]);
+                if (part == null || GeoPoint.Distance(part.Poles) <= Precision.eps || (part as ICurve).Length <= Precision.eps) continue;
+                ICurve piece = (ICurve)StraightPieceAsLine(part) ?? part;
+                (piece as IGeoObject).CopyAttributes(this);
+                parts.Add(piece);
+            }
+            return parts.Count > 0 ? parts.ToArray() : new ICurve[] { this };
+        }
+        /// <summary>
+        /// A line, if <paramref name="part"/> is a straight piece: all poles on the line through the first and the last
+        /// one, in this order. A spline only moves back and forth along its line when its poles do (variation
+        /// diminishing property), so then it is exactly this line. Otherwise null.
+        /// </summary>
+        private static Line StraightPieceAsLine(BSpline part)
+        {
+            GeoPoint[] partPoles = part.Poles;
+            GeoPoint sp = partPoles[0], ep = partPoles[partPoles.Length - 1];
+            GeoVector dir = ep - sp;
+            if (dir.Length <= Precision.eps) return null;
+            double last = 0.0;
+            for (int i = 0; i < partPoles.Length; i++)
+            {
+                if (Geometry.DistPL(partPoles[i], sp, dir) > Precision.eps) return null;
+                double position = (partPoles[i] - sp) * dir / (dir * dir);
+                if (position < last - 1e-9) return null;
+                last = position;
+            }
+            Line line = Line.Construct();
+            line.SetTwoPoints(sp, ep);
+            return line;
+        }
+        /// <summary>
+        /// Returns a new spline that is the part of this spline between the two parameters. The parameters are given in the
+        /// parameter space of the knots (see <see cref="Knots"/>, <see cref="PointAtParam"/>), not as positions in [0, 1] like
+        /// <see cref="ICurve.Trim"/> expects them. If <paramref name="spar"/> is greater than <paramref name="epar"/>, the result
+        /// is reversed. This spline is not changed; only the geometry is copied, not the attributes.
+        /// </summary>
+        /// <param name="spar">Parameter where the new spline starts</param>
+        /// <param name="epar">Parameter where the new spline ends</param>
+        /// <returns>The trimmed spline</returns>
         public BSpline TrimParam(double spar, double epar)
         {
             BSpline clone = BSpline.Construct();
@@ -2893,11 +3528,18 @@ namespace CADability.GeoObject
             clone.Modify(m);
             return (ICurve)clone;
         }
+        /// <summary>
+        /// True when the curve ends where it starts: a periodic spline (<see cref="IsPeriodic"/>), or a clamped one whose end
+        /// point equals its start point. A spline without data yet (<see cref="Construct"/> before <see cref="ThroughPoints(GeoPoint[], int, bool, double[])"/>
+        /// or <see cref="SetData(int, GeoPoint[], double[], double[], int[], bool)"/>) is not evaluated.
+        /// </summary>
         bool ICurve.IsClosed
         {
             get
             {
-                return IsClosed;
+                if (periodic) return true;
+                if (poles == null || poles.Length < 2 || knots == null) return false;
+                return Precision.IsEqual((this as ICurve).StartPoint, (this as ICurve).EndPoint);
             }
         }
         PlanarState ICurve.GetPlanarState()
@@ -3021,21 +3663,23 @@ namespace CADability.GeoObject
             if (poles == null || poles.Length == 0) return null;
             GeoPoint2D[] poles2d = new GeoPoint2D[poles.Length];
             for (int i = 0; i < poles.Length; ++i) poles2d[i] = p.Project(poles[i]);
-            // gehe hier zunächst mal davon aus, dass der 2d BSpline mit den selben Parametern
-            // gemacht wird wie der 3d BSpline, lediglich die Punkte werden in die Ebene projiziert.
-            // Stimmt das?
-            // Ja, das scheint zu stimmen, steht jedenfalls so im NURBS Buch für affine Transformationen
-            // zumindest, wenn keine identischen poles entstehen. Dann benimmt sich der 2d BSpline nämlich blöde, DirectionAt kann 0 werden
-            bool identicalPoles = false;
+            // A parallel projection is an affine map, and a NURBS curve is invariant under affine maps (The NURBS
+            // Book): the 2d spline with the projected poles and the same weights and knots IS the projected curve,
+            // even with the same parametrization. That still holds where poles coincide after the projection (or
+            // already did before). The derivative vanishes there, which BSpline2D takes care of. These splines
+            // used to be replaced by a spline through some points of the curve, which can be far off: at a corner
+            // modelled by coinciding poles it rounds the corner and overshoots next to it (issue 173).
+            // Only when all poles coincide the projection is a single point, there is nothing to make a spline from.
+            bool allPolesIdentical = true;
             for (int i = 0; i < poles.Length - 1; i++)
             {
-                if (Precision.IsEqual(poles2d[i], poles2d[i + 1]))
+                if (!Precision.IsEqual(poles2d[i], poles2d[i + 1]))
                 {
-                    identicalPoles = true;
+                    allPolesIdentical = false;
                     break;
                 }
             }
-            if (!identicalPoles)
+            if (!allPolesIdentical)
             {
                 BSpline2D bsp2d = new BSpline2D(poles2d, weights, knots, multiplicities, degree, false, startParam, endParam);
                 // closed auf false gesetzt, damit nicht initperiodic drankommt
@@ -3103,14 +3747,6 @@ namespace CADability.GeoObject
                 {
                     return null; // kommt vor, wenn nicht genügend poles gefunden werden
                 }
-            }
-        }
-        string ICurve.Description
-        {
-            get
-            {
-                // TODO:  Add BSpline.Description getter implementation
-                return null;
             }
         }
         bool ICurve.IsComposed
@@ -3238,8 +3874,16 @@ namespace CADability.GeoObject
             }
         }
 
+        /// <summary>
+        /// Returns a copy of this closed spline that starts and ends at <paramref name="pos"/> (a position in [0, 1]) and
+        /// runs through the same points in the same direction. This spline is not changed. The caller must make sure that
+        /// start and end point are equal.
+        /// </summary>
         internal BSpline SetCyclicalStartPoint(double pos)
         {
+            // A periodic spline keeps an extended knot vector in its nurbs helper, so splitting it yields parts that do not
+            // fit together below. The clamped copy of the full range is the same curve and splits correctly.
+            if (periodic) return TrimParam(startParam, endParam).SetCyclicalStartPoint(pos);
             double par = startParam + pos * (endParam - startParam);
             BSpline[] parts = SplitParam(par);
             List<GeoPoint> tp = new List<GeoPoint>();
@@ -3386,7 +4030,7 @@ namespace CADability.GeoObject
         }
         double ICurve.PositionAtLength(double position)
         {   // sehr ineffizient:
-            ICurve aprox = (this as ICurve).Approximate(true, GetBoundingCube().Size / 1000);
+            ICurve aprox = (this as ICurve).Approximate(true, GetBoundingBox().Size / 1000);
             GeoPoint p = aprox.PointAt(aprox.PositionAtLength(aprox.Length / (this as ICurve).Length * position));
             return (this as ICurve).PositionOf(p);
         }
@@ -3402,11 +4046,11 @@ namespace CADability.GeoObject
         {
             return false;
         }
-        BoundingCube ICurve.GetExtent()
+        BoundingBox ICurve.GetExtent()
         {
             return GetExtent(0.0);
         }
-        bool ICurve.HitTest(BoundingCube cube)
+        bool ICurve.HitTest(BoundingBox cube)
         {
             return this.TetraederHull.HitTest(cube);
         }
@@ -3509,55 +4153,87 @@ namespace CADability.GeoObject
         bool ICurve.TryPointDeriv2At(double position, out GeoPoint point, out GeoVector deriv1, out GeoVector deriv2)
         {
             double param = startParam + position * (endParam - startParam);
-            if (nubs3d != null)
+            // The nurbs routines differentiate by the KNOT parameter, while this method is asked for the
+            // derivatives by the normalized position, as ICurve.DirectionAt is. Chain rule: the first
+            // derivative scales with the length of the knot range, the second with its square. Without this
+            // the values were too small by that factor - invisible for a spline whose knots happen to run
+            // from 0 to 1, which is what ThroughPoints produces, and wrong by 4 for the nine pole circle,
+            // whose knots run from 0 to 4.
+            double toPosition = endParam - startParam;
+            lock (bSplineLock)
             {
-                GeoPoint ndir1, ndir2;
-                nubs3d.CurveDeriv2(param, out point, out ndir1, out ndir2);
-                deriv1 = ndir1.ToVector();
-                deriv2 = ndir2.ToVector();
+                // Same shape as PointDirAtParam, and for the same two reasons. The nurbs helper is built
+                // lazily, and this method used to read those fields without asking for it - on a spline that
+                // had not been evaluated yet all four are null. And which of them is set has to be TESTED:
+                // the 2d branches were reached through a bare else, so a planar RATIONAL spline, where only
+                // nurbs2d is set, ran into plane being null. Together that made the method throw on a fresh
+                // rational planar spline and work on the same spline after any call to PointAt.
+                if (!nurbsHelper) MakeNurbsHelper();
+                if (plane.HasValue && (nubs2d != null | nurbs2d != null))
+                {
+                    if (nubs2d != null)
+                    {
+                        GeoPoint2D ndir1, ndir2, point2d;
+                        nubs2d.KeepDeriv2(); // see there: otherwise every call sets up the second derivative anew
+                        nubs2d.CurveDeriv2(param, out point2d, out ndir1, out ndir2);
+                        point = plane.Value.ToGlobal(point2d);
+                        deriv1 = toPosition * plane.Value.ToGlobal(ndir1.ToVector());
+                        deriv2 = toPosition * toPosition * plane.Value.ToGlobal(ndir2.ToVector());
+                        return true;
+                    }
+                    else
+                    {
+                        GeoPoint2DH ndir1, ndir2, point2d;
+                        nurbs2d.KeepDeriv2(); // see there: otherwise every call sets up the second derivative anew
+                        nurbs2d.CurveDeriv2(param, out point2d, out ndir1, out ndir2);
+                        point = plane.Value.ToGlobal((GeoPoint2D)point2d);
+                        deriv1 = toPosition * plane.Value.ToGlobal((GeoVector2D)ndir1);
+                        deriv2 = toPosition * toPosition * plane.Value.ToGlobal((GeoVector2D)ndir2);
+                        return true;
+                    }
+                }
+                if (nubs3d != null)
+                {
+                    GeoPoint ndir1, ndir2;
+                    nubs3d.KeepDeriv2(); // see there: otherwise every call sets up the second derivative anew
+                    nubs3d.CurveDeriv2(param, out point, out ndir1, out ndir2);
+                    deriv1 = toPosition * ndir1.ToVector();
+                    deriv2 = toPosition * toPosition * ndir2.ToVector();
+                    return true;
+                }
+                if (nurbs3d != null)
+                {
+                    GeoPointH npoint, ndir1, ndir2;
+                    nurbs3d.KeepDeriv2(); // see there: otherwise every call sets up the second derivative anew
+                    nurbs3d.CurveDeriv2(param, out npoint, out ndir1, out ndir2);
+                    point = npoint;
+                    deriv1 = toPosition * (GeoVector)ndir1;
+                    deriv2 = toPosition * toPosition * (GeoVector)ndir2;
+                    return true;
+                }
+                // nothing to evaluate with. The callers all have a numerical fallback for this.
+                point = (poles != null && poles.Length > 0) ? poles[0] : GeoPoint.Origin;
+                deriv1 = deriv2 = GeoVector.NullVector;
+                return false;
             }
-            else if (nurbs3d != null)
-            {
-                GeoPointH npoint, ndir1, ndir2;
-                nurbs3d.CurveDeriv2(param, out npoint, out ndir1, out ndir2);
-                point = npoint;
-                deriv1 = (GeoVector)ndir1;
-                deriv2 = (GeoVector)ndir2;
-            }
-            else if (nubs2d != null)
-            {
-                GeoPoint2D ndir1, ndir2, point2d;
-                nubs2d.CurveDeriv2(param, out point2d, out ndir1, out ndir2);
-                deriv1 = plane.Value.ToGlobal(ndir1.ToVector());
-                deriv2 = plane.Value.ToGlobal(ndir2.ToVector());
-                point = plane.Value.ToGlobal(point2d);
-            }
-            else
-            {
-                GeoPoint2DH ndir1, ndir2, point2d;
-                nurbs2d.CurveDeriv2(param, out point2d, out ndir1, out ndir2);
-                deriv1 = plane.Value.ToGlobal((GeoVector2D)ndir1);
-                deriv2 = plane.Value.ToGlobal((GeoVector2D)ndir2);
-                point = plane.Value.ToGlobal((GeoPoint2D)point2d);
-            }
-            return true;
         }
         #endregion
         #region IOcasEdge Members
         #endregion
         #region IColorDef Members
         private ColorDef colorDef;
+        /// <summary>
+        /// The color of this spline, null if it has none of its own. Setting it is an undoable attribute change that raises the
+        /// change events; a "color from parent" value is resolved against the <see cref="Block"/> that owns this object.
+        /// </summary>
         public ColorDef ColorDef
         {
-            get
-            {
-                return colorDef;
-            }
+            get => colorDef;
             set
             {
-                using (new ChangingAttribute(this, "ColorDef", colorDef))
+                using (ChangingAttribute.Create(this, colorDef))
                 {
-                    colorDef = value;
+                    colorDef = ColorDefForOwner(value);
                 }
             }
         }
@@ -3572,15 +4248,16 @@ namespace CADability.GeoObject
         #endregion
         #region ILineWidth Members
         private LineWidth lineWidth;
+        /// <summary>
+        /// The line width used to display this spline, null for the default. Setting it is an undoable attribute change that
+        /// raises the change events.
+        /// </summary>
         public LineWidth LineWidth
         {
-            get
-            {
-                return lineWidth;
-            }
+            get => lineWidth;
             set
             {
-                using (new ChangingAttribute(this, "LineWidth", lineWidth))
+                using (ChangingAttribute.Create(this, lineWidth))
                 {
                     lineWidth = value;
                 }
@@ -3589,15 +4266,16 @@ namespace CADability.GeoObject
         #endregion
         #region ILinePattern Members
         private LinePattern linePattern;
+        /// <summary>
+        /// The line pattern (dashes) used to display this spline, null for a solid line. Setting it is an undoable attribute
+        /// change that raises the change events.
+        /// </summary>
         public LinePattern LinePattern
         {
-            get
-            {
-                return linePattern;
-            }
+            get => linePattern;
             set
             {
-                using (new ChangingAttribute(this, "LinePattern", linePattern))
+                using (ChangingAttribute.Create(this, linePattern))
                 {
                     linePattern = value;
                 }
@@ -3885,11 +4563,18 @@ namespace CADability.GeoObject
             }
             return 0;
         }
-        internal BoundingCube GetIntervalExtent(double pmin, double pmax)
+        internal BoundingBox GetIntervalExtent(double pmin, double pmax)
         {   // liefert die Ausdehnung eines Abschnitts der Kurve in 3D
-            BoundingCube res = BoundingCube.EmptyBoundingCube;
+            BoundingBox res = BoundingBox.Empty;
             res.MinMax(PointAtParam(pmin));
             res.MinMax(PointAtParam(pmax));
+            if (!nurbsHelper) MakeNurbsHelper();
+            if (degree <= 3 && (nubs3d != null || (nubs2d != null && plane.HasValue)))
+            {   // non rational and degree <= 3: the extrema can be computed directly (quadratic formula)
+                // instead of the approximating bisection of TetraederHull.GetExtrema
+                AddSpanExtremaExact(pmin, pmax, ref res);
+                return res;
+            }
             foreach (GeoVector dir in GeoVector.MainAxis)
             {
                 double[] par = (this as ICurve).GetExtrema(dir);
@@ -3901,9 +4586,106 @@ namespace CADability.GeoObject
             }
             return res;
         }
+        /// <summary>
+        /// Adds the extrema of the curve in the main axis directions on the knot interval [pmin, pmax] to res.
+        /// Only for non rational curves of degree &lt;= 3: on each knot span the curve is a single polynomial
+        /// segment, so the derivative of each coordinate is a polynomial of degree &lt;= 2 in the local Bézier
+        /// parameter, whose roots are found directly with the quadratic formula. In contrast to the
+        /// TetraederHull based ICurve.GetExtrema this is exact and complete (extrema without a sign change of
+        /// the derivative at the tetraeder base points cannot be missed) and needs no iteration.
+        /// </summary>
+        private void AddSpanExtremaExact(double pmin, double pmax, ref BoundingBox res)
+        {
+            for (int i = 0; i < knots.Length - 1; ++i)
+            {
+                if (knots[i + 1] <= pmin || knots[i] >= pmax) continue;
+                // knots inside the interval are candidates, too: at knots with reduced continuity an extremum
+                // does not need a vanishing derivative
+                if (knots[i] > pmin) res.MinMax(PointAtParam(knots[i]));
+                if (knots[i + 1] < pmax) res.MinMax(PointAtParam(knots[i + 1]));
+                if (degree < 2) continue; // linear segments have no inner extrema
+                GeoPoint[] bez; // the Bézier poles of this knot span
+                double k0, k1;
+                if (nubs3d != null)
+                {
+                    bez = nubs3d.GetSpanBezier(0.5 * (knots[i] + knots[i + 1]), out k0, out k1);
+                }
+                else
+                {
+                    GeoPoint2D[] bez2d = nubs2d.GetSpanBezier(0.5 * (knots[i] + knots[i + 1]), out k0, out k1);
+                    bez = new GeoPoint[bez2d.Length];
+                    for (int j = 0; j < bez.Length; ++j) bez[j] = plane.Value.ToGlobal(bez2d[j]);
+                }
+                for (int axis = 0; axis < 3; ++axis)
+                {
+                    // derivative of this coordinate in Bernstein form; the constant factor degree/(k1-k0)
+                    // is irrelevant for the roots
+                    double t1 = 0.0, t2 = 0.0;
+                    int cnt;
+                    if (degree == 3)
+                    {
+                        double d0 = Component(bez[1], axis) - Component(bez[0], axis);
+                        double d1 = Component(bez[2], axis) - Component(bez[1], axis);
+                        double d2 = Component(bez[3], axis) - Component(bez[2], axis);
+                        // d0*(1-t)² + 2*d1*t*(1-t) + d2*t² == 0 in monomial form:
+                        cnt = SolveQuadratic(d0 - 2 * d1 + d2, 2 * (d1 - d0), d0, out t1, out t2);
+                    }
+                    else
+                    {   // degree == 2: the derivative is linear
+                        double d0 = Component(bez[1], axis) - Component(bez[0], axis);
+                        double d1 = Component(bez[2], axis) - Component(bez[1], axis);
+                        t2 = 0.0;
+                        if (d0 == d1) cnt = 0; // constant derivative: no inner extremum
+                        else
+                        {
+                            t1 = d0 / (d0 - d1);
+                            cnt = 1;
+                        }
+                    }
+                    for (int k = 0; k < cnt; ++k)
+                    {
+                        double t = (k == 0) ? t1 : t2;
+                        if (t > 0.0 && t < 1.0)
+                        {
+                            double p = k0 + t * (k1 - k0);
+                            if (p > pmin && p < pmax) res.MinMax(PointAtParam(p));
+                        }
+                    }
+                }
+            }
+        }
+        private static double Component(GeoPoint p, int axis)
+        {
+            return (axis == 0) ? p.x : (axis == 1) ? p.y : p.z;
+        }
+        /// <summary>
+        /// Real roots of a*t² + b*t + c == 0. Numerically stable (the second root is computed as c/q to avoid
+        /// cancellation) and scale invariant (no absolute epsilon: a tiny leading coefficient simply produces
+        /// a root far outside any interval of interest). Returns the number of roots (0, 1 or 2).
+        /// </summary>
+        private static int SolveQuadratic(double a, double b, double c, out double t1, out double t2)
+        {
+            t1 = t2 = 0.0;
+            if (a == 0.0)
+            {
+                if (b == 0.0) return 0;
+                t1 = -c / b;
+                return 1;
+            }
+            double disc = b * b - 4.0 * a * c;
+            if (disc < 0.0) return 0;
+            double sq = Math.Sqrt(disc);
+            double q = (b >= 0.0) ? -0.5 * (b + sq) : -0.5 * (b - sq);
+            t1 = q / a;
+            if (q != 0.0) t2 = c / q;
+            else t2 = t1; // b == 0 && c == 0: double root at 0
+            if (t1 == t2) return 1;
+            return 2;
+        }
 
         ExplicitPCurve3D IExplicitPCurve3D.GetExplicitPCurve3D()
         {
+            if (!nurbsHelper) MakeNurbsHelper();
             ExplicitPCurve3D res = null;
             //if (explicitPCurve3D != null && explicitPCurve3D.TryGetTarget(out res))
             if (explicitPCurve3D != null && explicitPCurve3D.IsAlive)
@@ -4001,11 +4783,16 @@ namespace CADability.GeoObject
             return res;
         }
 
+        /// <inheritdoc/>
         public override BoundingRect GetExtent(Projection projection, ExtentPrecision extentPrecision)
         {
             return (this as ICurve).GetProjectedCurve(projection.ProjectionPlane).GetExtent();
         }
 
+        /// <summary>
+        /// true if this spline is rational, i.e. at least one weight differs from 1.0. Non-rational splines can be exported in
+        /// simpler forms (e.g. without the rational flag in DXF, as a plain B_SPLINE_CURVE_WITH_KNOTS in STEP).
+        /// </summary>
         public bool HasWeights
         {
             get
@@ -4063,6 +4850,11 @@ namespace CADability.GeoObject
                 return bsp;
             }
 
+        }
+        /// <inheritdoc/>
+        public IReadOnlyList<GeoVector> PointAndDerivativesAt(double position, int grad)
+        {
+            return GeneralCurve.PointAndDerivativesAt(this, position, grad);
         }
 #if DEBUG
         internal Polyline DebugSegments

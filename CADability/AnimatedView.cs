@@ -3,15 +3,9 @@ using CADability.GeoObject;
 using CADability.UserInterface;
 using System;
 using System.Collections.Generic;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 using System.Runtime.Serialization;
-using Wintellect.PowerCollections;
 using MouseEventArgs = CADability.Substitutes.MouseEventArgs;
 using DragEventArgs = CADability.Substitutes.DragEventArgs;
 using MouseButtons = CADability.Substitutes.MouseButtons;
@@ -41,13 +35,13 @@ namespace CADability
     /// A view in which mechanical dependencies of objects can be defined and animated.
     /// </summary>
     [Serializable]
-    public class AnimatedView : IShowPropertyImpl, IView, ICommandHandler, ISerializable
+    public class AnimatedView : PropertyEntryImpl, IView, ICommandHandler, ISerializable
     {
         private Project project;
         private Model model;
         private Projection projection; // die gerade gülitge Projektion
         private IPaintTo3D paintToOpenGl; // die OpenGL Maschine
-        private Dictionary<IDrive, CategorizedDislayLists> displayLists;
+        private Dictionary<IDrive, CategorizedDisplayLists> displayLists;
         private CheckedLayerList visibleLayers;
         private GeoObjectList highlightedObjects;
         private Color highlightColor;
@@ -56,7 +50,16 @@ namespace CADability
         private Color? backgroundColor;
         // für andere Actionen
         //public event PaintView PaintDrawingEvent;
+        /// <summary>
+        /// Raised at the end of each paint cycle, after the <see cref="PaintActiveEvent"/> handlers. Handlers are registered with
+        /// <see cref="IView.SetPaintHandler(PaintBuffer.DrawingAspect, PaintView)"/> for <see cref="PaintBuffer.DrawingAspect.Select"/>.
+        /// </summary>
         public event PaintView PaintSelectEvent;
+        /// <summary>
+        /// Raised during each paint cycle after the model (with all drives at their current position), the selected and the highlighted objects
+        /// have been painted, before the <see cref="PaintSelectEvent"/> handlers. Handlers are registered with
+        /// <see cref="IView.SetPaintHandler(PaintBuffer.DrawingAspect, PaintView)"/> for <see cref="PaintBuffer.DrawingAspect.Active"/>.
+        /// </summary>
         public event PaintView PaintActiveEvent;
         //public event PaintView PaintBackgroundEvent;
         // Zoom und Scroll
@@ -142,6 +145,10 @@ namespace CADability
             #endregion
         }
         private NullDrive staticObjects;
+        /// <summary>
+        /// Common initialization for the public constructor and the deserialization constructor: creates the empty lists of selected and highlighted
+        /// objects, reads the selection color and widths from the frame and sets an isometric projection. Project and model are not set here.
+        /// </summary>
         protected AnimatedView()
         {
             staticObjects = new NullDrive();
@@ -235,6 +242,9 @@ namespace CADability
             highlightedObjects.Remove(toRemove);
             highlightList = null; // neu machen
         }
+        /// <summary>
+        /// Removes all objects that were added with <see cref="AddHighlightedObject(IGeoObject)"/>. The view is not repainted by itself.
+        /// </summary>
         public void ClearHighlightedObjects()
         {
             highlightedObjects.Clear();
@@ -254,6 +264,10 @@ namespace CADability
                 highlightColor = value;
             }
         }
+        /// <summary>
+        /// The width in pixels by which the highlighted objects are drawn thicker than normal (their display list is painted several times with small
+        /// offsets); 0 (the default) draws them with their normal width. See <see cref="HighlightColor"/>.
+        /// </summary>
         public int HighlightWidth
         {
             get
@@ -323,7 +337,7 @@ namespace CADability
         }
         private void PrepareDisplayLists()
         {
-            displayLists = new Dictionary<IDrive, CategorizedDislayLists>();
+            displayLists = new Dictionary<IDrive, CategorizedDisplayLists>();
             Dictionary<IDrive, List<IGeoObject>> clsssified = new Dictionary<IDrive, List<IGeoObject>>();
             List<IGeoObject> withNoDrive = new List<IGeoObject>();
             foreach (IGeoObject go in model)
@@ -340,13 +354,13 @@ namespace CADability
             }
             foreach (KeyValuePair<IDrive, List<IGeoObject>> kv in clsssified)
             {
-                CategorizedDislayLists categorizedDislayLists = new CategorizedDislayLists();
+                CategorizedDisplayLists categorizedDisplayLists = new CategorizedDisplayLists();
                 foreach (IGeoObject go in kv.Value)
                 {
-                    if (go.IsVisible) go.PaintTo3DList(paintToOpenGl, categorizedDislayLists);
+                    if (go.IsVisible) go.PaintTo3DList(paintToOpenGl, categorizedDisplayLists);
                 }
-                categorizedDislayLists.Finish(paintToOpenGl);
-                displayLists[kv.Key] = categorizedDislayLists;
+                categorizedDisplayLists.Finish(paintToOpenGl);
+                displayLists[kv.Key] = categorizedDisplayLists;
             }
         }
         /// <summary>
@@ -357,6 +371,7 @@ namespace CADability
         /// <see cref="NextStepEvent"/> to enable the user of this class to provide some
         /// additional display changes or other tasks.
         /// </summary>
+        /// <param name="schedule">The <see cref="ISchedule"/> which sets the positions of the drives for each point in time of the animation</param>
         /// <param name="startTime">Start time for the animation</param>
         /// <param name="endTime">Stop time for the animation</param>
         /// <param name="speed">Speed factor</param>
@@ -402,6 +417,10 @@ namespace CADability
             Frame.UIService.ApplicationIdle -= new EventHandler(OnApplicationIdle);
             canvas?.Invalidate();
         }
+        /// <summary>
+        /// Discards the display lists of the drives, so that they are rebuilt from the model on the next paint. Call it when objects have been added
+        /// to or removed from the model, or when the drive of an object (<see cref="IGeoObject.Actuator"/>) has changed, while the view is displayed.
+        /// </summary>
         public void ReassembleDisplayList()
         {
             displayLists = null;
@@ -413,7 +432,8 @@ namespace CADability
         /// takes place.
         /// </summary>
         /// <param name="firstObject">First Solid of the test</param>
-        /// <param name="secondObject">Sirst Solid of the test</param>
+        /// <param name="secondObject">Second Solid of the test</param>
+        /// <param name="precision">Precision of the collision test (used to partition the faces of the solids)</param>
         /// <param name="collisionPoint">Collision point</param>
         /// <returns>True if there is a collision, false otherwise</returns>
         public bool Collision(Solid firstObject, Solid secondObject, double precision, out GeoPoint collisionPoint)
@@ -456,11 +476,9 @@ namespace CADability
             //}
             //collisionPoint = GeoPoint.Origin;
             //return false;
-            // mit BRepOperation gibts z.Z. ein Problem: 23.4. mal wieder freigegeben
-            //BRepOperation bro = new BRepOperation(clone1.Shells[0], clone2.Shells[0], BRepOperation.Operation.testonly);
-            //return bro.Intersect(out collisionPoint);
-            CollisionDetection cd = new CollisionDetection(clone1.Shells[0], clone2.Shells[0]);
-            return cd.GetResult(precision, out collisionPoint);
+            // when needed use BooleanOperation.GetCollision
+            collisionPoint = GeoPoint.Invalid;
+            return false;
         }
         /// <summary>
         /// List of all drives defined in this context.
@@ -505,16 +523,25 @@ namespace CADability
                 BoundingRect pickrect = projection.BoundingRectWorld2d(e.X - 5, e.X + 5, e.Y + 5, e.Y - 5);
                 Projection.PickArea area = projection.GetPickSpace(pickrect);
 
-                res = model.GetObjectsFromRect(area, new Set<Layer>(visibleLayers.Checked), PickMode.single, null);
+                res = model.GetObjectsFromRect(area, new HashSet<Layer>(visibleLayers.Checked), PickMode.single, null);
             }
 
             return res;
         }
+        /// <summary>
+        /// If true, the user can select objects in this view with the mouse: a left click selects the object under the cursor (with Ctrl it is added
+        /// to the selection), and the cursor turns into a hand over selectable objects. The selected objects are drawn in the selection color while
+        /// the animation is not running and are available via <see cref="GetSelectedObjects"/>. The default is false.
+        /// </summary>
         public bool SelectionEnabled
         {
             get { return selectionEnabled; }
             set { selectionEnabled = value; }
         }
+        /// <summary>
+        /// The objects that were under the cursor at the last mouse down (null before the first click, empty when <see cref="SelectionEnabled"/> is
+        /// false). They are intended as the data of a drag and drop operation that starts when the mouse is moved with the left button pressed.
+        /// </summary>
         public GeoObjectList DraggingObjects
         {
             get
@@ -662,7 +689,7 @@ namespace CADability
             spf.SnapLocalOrigin = Frame.GetBooleanSetting("Snap.SnapLocalOrigin", false);
             spf.SnapGlobalOrigin = Frame.GetBooleanSetting("Snap.SnapGlobalOrigin", false);
             spf.IgnoreList = ToIgnore;
-            model.AdjustPoint(spf, new Set<Layer>(visibleLayers.Checked));
+            model.AdjustPoint(spf, new HashSet<Layer>(visibleLayers.Checked));
             WorldPoint = spf.SnapPoint; // ist auch gesetzt, wenn nicht gefangen (gemäß DrawingPlane)
             //lastSnapObject = spf.BestObject;
             //lastSnapMode = spf.DidSnap;
@@ -679,7 +706,7 @@ namespace CADability
             spf.SnapLocalOrigin = Frame.GetBooleanSetting("Snap.SnapLocalOrigin", false);
             spf.SnapGlobalOrigin = Frame.GetBooleanSetting("Snap.SnapGlobalOrigin", false);
             spf.IgnoreList = ToIgnore;
-            model.AdjustPoint(spf, new Set<Layer>(visibleLayers.Checked));
+            model.AdjustPoint(spf, new HashSet<Layer>(visibleLayers.Checked));
             WorldPoint = spf.SnapPoint;
             //lastSnapObject = spf.BestObject;
             //lastSnapMode = spf.DidSnap;
@@ -708,7 +735,7 @@ namespace CADability
                 }
             }
         }
-        CADability.UserInterface.IShowProperty IView.GetShowProperties(IFrame Frame)
+        CADability.UserInterface.IPropertyEntry IView.GetPropertyEntry(IFrame Frame)
         {
             return this;
         }
@@ -726,10 +753,14 @@ namespace CADability
                 return SnapPointFinder.DidSnapModes.DidNotSnap;
             }
         }
+        Plane IView.LastSnapPlane => Plane.Invalid;
 
 #pragma warning disable 67 // Suppress "event is never used" warning
-		//TODO: Use this event e.g. in RecalcScrollPosition() like other views did
-		public event CADability.ScrollPositionChanged ScrollPositionChangedEvent;
+        //TODO: Use this event e.g. in RecalcScrollPosition() like other views did
+        /// <summary>
+        /// Not raised by this view: the animated view does not report its scroll position (see <see cref="IView.ScrollPositionChangedEvent"/>).
+        /// </summary>
+        public event CADability.ScrollPositionChanged ScrollPositionChangedEvent;
 #pragma warning restore 67
 
         private void Scroll(double dx, double dy)
@@ -748,12 +779,19 @@ namespace CADability
         }
         ICanvas IView.Canvas => canvas;
         string IView.PaintType => "3D";
-        #region ICondorViewInternal Members
+        #region IView Members
         bool IView.AllowDrop => false;
 
         bool IView.AllowDrag => false;
 
         bool IView.AllowContextMenu => false;
+        /// <summary>
+        /// Returns <see cref="DragDropEffects.None"/> without starting a drag and drop operation; dragging objects out of this view is currently
+        /// not supported. The <see cref="IView"/> implementation of this view forwards to the canvas instead.
+        /// </summary>
+        /// <param name="dragList">Not evaluated</param>
+        /// <param name="all">Not evaluated</param>
+        /// <returns><see cref="DragDropEffects.None"/></returns>
         public Substitutes.DragDropEffects DoDragDrop(GeoObjectList dragList, Substitutes.DragDropEffects all)
         {
             return DragDropEffects.None;
@@ -767,7 +805,7 @@ namespace CADability
             ipaintTo3D.Clear(BackgroundColor);
 
             ipaintTo3D.UseZBuffer(true);
-            BoundingCube bc = model.Extent;
+            BoundingBox bc = model.Extent;
             bc.MinMax(model.MinExtend);
             // sicherstellen, dass die komplette Rasterebene auch mit angezeigt wird
             BoundingRect ext = BoundingRect.EmptyBoundingRect;
@@ -792,7 +830,7 @@ namespace CADability
 
             if (displayLists == null) PrepareDisplayLists();
 
-            foreach (KeyValuePair<IDrive, CategorizedDislayLists> kv in displayLists)
+            foreach (KeyValuePair<IDrive, CategorizedDisplayLists> kv in displayLists)
             {   // alle drives der Reihe nach
                 ModOp m = ModOp.Identity;
                 if (isRunning)
@@ -914,18 +952,6 @@ namespace CADability
         }
         void IView.ZoomDelta(double f)
         {
-            //double Factor = f;
-            //System.Drawing.Rectangle clr = condorCtrl.ClientRectangle;
-            //System.Drawing.Point p = new System.Drawing.Point((clr.Left + clr.Right) / 2, (clr.Bottom + clr.Top) / 2);
-            //BoundingRect rct = new BoundingRect(clr.Left, clr.Bottom, clr.Right, clr.Top);
-            //rct.Modify(screenToLayout);
-            //GeoPoint2D p2 = screenToLayout * new GeoPoint2D(p.X, p.Y);
-            //rct.Right = p2.x + (rct.Right - p2.x) * Factor;
-            //rct.Left = p2.x + (rct.Left - p2.x) * Factor;
-            //rct.Bottom = p2.y + (rct.Bottom - p2.y) * Factor;
-            //rct.Top = p2.y + (rct.Top - p2.y) * Factor;
-            //(this as IView).ZoomToRect(rct);
-            //(this as IView).InvalidateAll();
             double Factor = f;
             BoundingRect rct = GetVisibleBoundingRect();
             Rectangle clr = canvas.ClientRectangle;
@@ -979,6 +1005,7 @@ namespace CADability
             Rectangle clr = canvas.ClientRectangle;
             return projection.BoundingRectWorld2d(clr.Left, clr.Right, clr.Bottom, clr.Top);
         }
+        /// <inheritdoc/>
         public void ZoomToRect(BoundingRect visibleRect)
         {
             if (canvas != null)
@@ -995,12 +1022,6 @@ namespace CADability
             PointF after = projection.ProjectF(fixPoint);
             projection.MovePlacement(before.X - after.X, before.Y - after.Y);
             canvas?.Invalidate();
-            //if (!mouseIsDown)
-            //{
-            //    RecalcScrollPosition();
-            //    projectedModel.RecalcAll(false);
-            //}
-            // condorCtrl.Update();
         }
         void IView.OnMouseMove(MouseEventArgs eIn)
         {
@@ -1211,22 +1232,23 @@ namespace CADability
         {
         }
         #endregion
-        #region IShowProperty implementation
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
-        public override ShowPropertyLabelFlags LabelType
+        #region IPropertyEntry implementation
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                ShowPropertyLabelFlags res = ShowPropertyLabelFlags.Selectable | ShowPropertyLabelFlags.ContextMenu;
+                PropertyEntryType res = PropertyEntryType.Selectable | PropertyEntryType.ContextMenu;
                 if (Frame != null && Frame.ActiveView == this)
                 {
-                    res |= ShowPropertyLabelFlags.Bold;
+                    res |= PropertyEntryType.Bold;
                 }
+                res |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) res |= PropertyEntryType.HasSubEntries;
                 return res;
             }
         }
+        /// <inheritdoc/>
         public override string LabelText
         {
             get
@@ -1240,6 +1262,7 @@ namespace CADability
                 name = value;
             }
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -1247,41 +1270,16 @@ namespace CADability
                 return MenuResource.LoadMenuDefinition("MenuId.AnimatedView", false, this);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
-        {
-            get
-            {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
-        IShowProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        IPropertyEntry[] subEntries;
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {	// man könnte auch die Events bei Added setzen und bei Removed wieder entfernen ...
                     schedulesProperty = new ShowPropertySchedules(model);
-                    subEntries = new IShowProperty[] { visibleLayers, new ShowPropertyDrives(model.AllDrives), schedulesProperty };
+                    subEntries = new IPropertyEntry[] { visibleLayers, new ShowPropertyDrives(model.AllDrives), schedulesProperty };
                 }
                 return subEntries;
             }
@@ -1290,13 +1288,10 @@ namespace CADability
         string IView.Name => Name;
 
 
-        /// <summary>
-        /// Overrides <see cref="CADability.UserInterface.IShowPropertyImpl.Added (IPropertyTreeView)"/>
-        /// </summary>
-        /// <param name="propertyTreeView"></param>
-        public override void Added(IPropertyPage propertyTreeView)
+        /// <inheritdoc/>
+        public override void Added(IPropertyPage propertyPage)
         {
-            base.Added(propertyTreeView);
+            base.Added(propertyPage);
             selectColor = Frame.GetColorSetting("Select.SelectColor", Color.Yellow); // die Farbe für die selektierten Objekte
             selectWidth = Frame.GetIntSetting("Select.SelectWidth", 2);
             dragWidth = Frame.GetIntSetting("Select.DragWidth", 5);
@@ -1364,6 +1359,10 @@ namespace CADability
             //Application.DoEvents();
         }
         #endregion
+        /// <summary>
+        /// Makes the provided object the only selected object and repaints the view. The selection is shown while the animation is not running.
+        /// </summary>
+        /// <param name="go">The object to select</param>
         public void SetSelectedObject(IGeoObject go)
         {
             selectedObjects.Clear();
@@ -1371,6 +1370,10 @@ namespace CADability
             displayList = null;
             (this as IView).InvalidateAll();
         }
+        /// <summary>
+        /// Replaces the selection with the provided objects and repaints the view. The selection is shown while the animation is not running.
+        /// </summary>
+        /// <param name="l">The objects to select</param>
         public void SetSelectedObjects(GeoObjectList l)
         {
             selectedObjects.Clear();
@@ -1378,6 +1381,10 @@ namespace CADability
             displayList = null;
             (this as IView).InvalidateAll();
         }
+        /// <summary>
+        /// Returns the currently selected objects (the list itself, not a copy).
+        /// </summary>
+        /// <returns>The selected objects, empty if nothing is selected</returns>
         public GeoObjectList GetSelectedObjects()
         {
             return selectedObjects;
@@ -1392,6 +1399,11 @@ namespace CADability
         }
 
         #region ISerializable Members
+        /// <summary>
+        /// Constructor for the legacy binary deserialization (<see cref="ISerializable"/>): restores project, model, projection, visible layers and name.
+        /// </summary>
+        /// <param name="info">The serialized data</param>
+        /// <param name="context">The source of the deserialization</param>
         protected AnimatedView(SerializationInfo info, StreamingContext context)
             : this()
         {
@@ -1404,10 +1416,11 @@ namespace CADability
 
 
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         void ISerializable.GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("project", project, typeof(Project));

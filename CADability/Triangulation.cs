@@ -4,7 +4,6 @@ using CADability.UserInterface;
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using Wintellect.PowerCollections;
 
 namespace CADability
 {
@@ -77,17 +76,17 @@ namespace CADability
             }
             #endregion
         }
-        class TraingleInQuadTree : IQuadTreeInsertable
+        class TriangleInQuadTree : IQuadTreeInsertable
         {
             public GeoPoint2D p1, p2, p3;
             Triangle tr;
-            public TraingleInQuadTree(int i1, int i2, int i3, List<Vertex> vertex)
+            public TriangleInQuadTree(int i1, int i2, int i3, List<Vertex> vertex)
             {
                 p1 = vertex[i1].p2d;
                 p2 = vertex[i2].p2d;
                 p3 = vertex[i3].p2d;
             }
-            public TraingleInQuadTree(Triangle tr, List<Vertex> vertex)
+            public TriangleInQuadTree(Triangle tr, List<Vertex> vertex)
             {
                 this.tr = tr;
                 p1 = vertex[tr.v1].p2d;
@@ -325,7 +324,7 @@ namespace CADability
         List<Triangle> triangle;
         List<Vertex> vertex;
         List<Edge> edges; // anfängliche Liste der Kanten
-        List<Pair<Edge, Edge>> edgepairs;
+        List<(Edge Edge1, Edge Edge2)> edgepairs;
         QuadTree<VertexInQuadTree> vertexQuadTree;
         QuadTree<EdgeInQuadTree> edgequadtree;
         GeoPoint2D[] polygonWithHoles;
@@ -334,7 +333,7 @@ namespace CADability
         bool preferHorizontal, preferVertical;
         public bool innerIntersection; // true, when the provided polyline intersect themselves (which they should not)
 #if DEBUG
-        static public int trcount;
+        [ThreadStatic] static public int trcount; // numbers the triangles of one triangulation, which runs on one thread
 #endif
 
 #if DEBUG
@@ -389,7 +388,7 @@ namespace CADability
             this.maxDeflection = maxDeflection;
             this.maxBending = maxBending;
             triangle = new List<Triangle>();
-            edgepairs = new List<Pair<Edge, Edge>>();
+            edgepairs = new();
             List<GeoPoint2D> lPolygonWithHoles = new List<GeoPoint2D>();
             for (int i = 0; i < points.Length; ++i)
             {
@@ -464,7 +463,7 @@ namespace CADability
                 extent.MinMax(vertex[edges[i].v2].p2d);
             }
             edgequadtree = new QuadTree<EdgeInQuadTree>(extent * 1.1);
-            edgequadtree.MaxDeepth = -1; // nutzt auch nicht viel
+            edgequadtree.MaxDepth = -1; // nutzt auch nicht viel
             for (int i = 0; i < edges.Count; ++i)
             {
                 Edge e = edges[i];
@@ -545,7 +544,7 @@ namespace CADability
                 connected = new List<ConnectionTree>();
             }
             /// <summary>
-            /// Liefert alle Items, also auch die der untergeordneten Äste
+            /// Returns this node and all nodes of the subordinate branches (the whole subtree, depth first).
             /// </summary>
             public IEnumerable<ConnectionTree> Items
             {
@@ -578,7 +577,7 @@ namespace CADability
             // verboten, aber die richtige Reihenfolge wäre wichtig. Diese Fälle werden deshalb ebenfalls ausgeschlossen.
             int tc0 = System.Environment.TickCount;
             Dictionary<PolygonPair, Connection> connections = new Dictionary<PolygonPair, Connection>();
-            Dictionary<int, Set<int>> sortedConnections = new Dictionary<int, Set<int>>();
+            Dictionary<int, HashSet<int>> sortedConnections = new Dictionary<int, HashSet<int>>();
             foreach (List<EdgeInQuadTree> list in edgequadtree.AllLists)
             {   // Betrachte alle Listen im QuadTree, d.h. Linien, die nahe beieinander liegen
                 for (int i = 0; i < list.Count - 1; ++i)
@@ -617,15 +616,15 @@ namespace CADability
                                 }
                                 if (checkIt)
                                 {
-                                    Set<int> s1, s2;
+                                    HashSet<int> s1, s2;
                                     if (!sortedConnections.TryGetValue(ind.i1, out s1))
                                     {
-                                        s1 = new Set<int>();
+                                        s1 = new HashSet<int>();
                                         sortedConnections[ind.i1] = s1;
                                     }
                                     if (!sortedConnections.TryGetValue(ind.i2, out s2))
                                     {
-                                        s2 = new Set<int>();
+                                        s2 = new HashSet<int>();
                                         sortedConnections[ind.i2] = s2;
                                     }
                                     s1.Add(ind.i2);
@@ -640,10 +639,10 @@ namespace CADability
             // Hier gilt es jetzt einen Baum aufzubauen, beginnend bei 0, der jedes Polygon genau einmal enthält
             // fehlende Verbindungen zwischen Löchern müssen noch erzeugt werden
             QuadTree<Line2D> insertedConnections = new QuadTree<Line2D>(extent); // sammelt die Verbindungen, weil die sich nicht kreuzen dürfen
-            insertedConnections.MaxDeepth = -1;
-            Set<int> usedPolygons = new Set<int>();
+            insertedConnections.MaxDepth = -1;
+            HashSet<int> usedPolygons = new HashSet<int>();
             usedPolygons.Add(0);
-            Set<int> usedVertices = new Set<int>();
+            HashSet<int> usedVertices = new HashSet<int>();
             ConnectionTree start = new ConnectionTree(0);
             while (usedPolygons.Count < polygonCount)
             {
@@ -652,7 +651,7 @@ namespace CADability
                 foreach (ConnectionTree ct in start.Items)
                 {   // hier fangen wir immer wieder in der selben Reihenfolge an, das ist nicht sehr effektiv
                     // besser wäre es das zuletzt eingefügte zu bevorzugen, ist aber sschwierig
-                    Set<int> test;
+                    HashSet<int> test;
                     if (sortedConnections.TryGetValue(ct.polygonIndex, out test))
                     {
                         foreach (int j in test)
@@ -696,15 +695,15 @@ namespace CADability
                     // oder man könnte Seitenmittelpunkte als zusätzliche Punkte einführen und so das Problem beheben.
                     // mit dem "return" wird diese Insel ignoriert.
                     PolygonPair ind = new PolygonPair(used.polygon, unused.polygon);
-                    Set<int> s1, s2;
+                    HashSet<int> s1, s2;
                     if (!sortedConnections.TryGetValue(ind.i1, out s1))
                     {
-                        s1 = new Set<int>();
+                        s1 = new HashSet<int>();
                         sortedConnections[ind.i1] = s1;
                     }
                     if (!sortedConnections.TryGetValue(ind.i2, out s2))
                     {
-                        s2 = new Set<int>();
+                        s2 = new HashSet<int>();
                         sortedConnections[ind.i2] = s2;
                     }
                     s1.Add(ind.i2);
@@ -743,7 +742,7 @@ namespace CADability
                         e2.next.previous = e2;
                         edges.Add(e1);
                         edges.Add(e2);
-                        edgepairs.Add(new Pair<Edge, Edge>(e1, e2));
+                        edgepairs.Add((e1, e2));
                         edgequadtree.AddObject(new EdgeInQuadTree(vertex, e1));
                         edgequadtree.AddObject(new EdgeInQuadTree(vertex, e2));
                         insertedConnections.AddObject(new Line2D(vertex[e1.v1].p2d, vertex[e1.v2].p2d)); // die darf nicht geschnitten werden
@@ -754,7 +753,7 @@ namespace CADability
 
             int tc1 = System.Environment.TickCount - tc0;
         }
-        private void FindConnection(Set<int> usedPolygons, Set<int> usedVertices, QuadTree<Line2D> insertedConnections, out Edge used, out Edge unused)
+        private void FindConnection(HashSet<int> usedPolygons, HashSet<int> usedVertices, QuadTree<Line2D> insertedConnections, out Edge used, out Edge unused)
         {   // stelle eine gültige Verbindung her zwischen einem usedPolygon und einem welches nicht in usedPolygons ist
             // wird aufgerufen, wenn alleine aus dem Quadtree keine Verbindung herstellbar ist
             used = null; unused = null;
@@ -842,7 +841,7 @@ namespace CADability
         }
         bool TriangleContainsPoints(int v1, int v2, int v3, bool strong)
         {
-            return vertexQuadTree.Check(new TraingleInQuadTree(v1, v2, v3, vertex),
+            return vertexQuadTree.Check(new TriangleInQuadTree(v1, v2, v3, vertex),
                 delegate (VertexInQuadTree v)
                 {
                     //using (new PerformanceTick("TriangleContainsPoints"))
@@ -959,7 +958,7 @@ namespace CADability
         }
 
 
-        void InsertEdge(OrderedMultiDictionary<double, Edge> byAngle, Edge edge)
+        void InsertEdge(SortedDictionary<double, List<Edge>> byAngle, Edge edge)
         {   // wird nicht verwendet
             //double f = 1.0 - 1e-13; // liefert den nächsten double wert
             GeoVector2D v1 = vertex[edge.v2].p2d - vertex[edge.v1].p2d;
@@ -993,7 +992,8 @@ namespace CADability
             //edge.angle = -a;
             //byAngle.Add(-a, edge);
             edge.angle = d; // doch lieber spitze Winkel?
-            byAngle.Add(d, edge);
+            if (!byAngle.ContainsKey(d)) byAngle[d] = new List<Edge>();
+            byAngle[d].Add(edge);
         }
         void InsertLengthEdge(SortedList<double, Edge> sortededges, params Edge[] edges)
         {
@@ -1001,13 +1001,24 @@ namespace CADability
             {
                 Edge edge = edges[i];
                 double d = -(vertex[edge.v1].p3d | vertex[edge.v2].p3d); // negative Länge wg. sortieren
-                while (sortededges.ContainsKey(d)) d += this.maxDeflection / 1000; // d *= f; sortedlist-> multilist
+                while (sortededges.ContainsKey(d))
+                {   // the list takes each key once: move an equal length a little. Where the step is lost in the
+                    // length (or is 0), go to the next number instead of staying on the same key forever
+                    double next = d + this.maxDeflection / 1000;
+                    if (!(next > d)) next = d + Math.Abs(d) * 1e-15 + double.Epsilon;
+                    if (!(next > d)) break; // NaN or infinity: there is no other key
+                    d = next;
+                }
                 edge.length = d;
                 sortededges[d] = edge;
             }
         }
-        static int exchangetotal = 0;
-        static int exchangesuccess = 0;
+        // The number of diagonals this triangulation has checked for an exchange, a limit against exchanges that never
+        // come to an end. It belongs to this triangulation: as a static counter it was shared by all triangulations of
+        // the process (and of all threads), so that a face got no exchanges at all once the faces before it had used
+        // them up, and its triangles depended on what had been triangulated before.
+        int exchangetotal = 0;
+        int exchangesuccess = 0;
         void ExchangeDiagonalRec(Edge edge, int recDeepth)
         {
             if (recDeepth < 10 && exchangetotal < 10000)
@@ -1226,6 +1237,19 @@ namespace CADability
             //System.Diagnostics.Trace.WriteLine("Austausch: " + t1ind.ToString() + "--" + t2ind.ToString() + " gegen " + edge.v1.ToString() + "--" + edge.v2.ToString() + " (" + Geometry.DistPL(frm, freet1.p3d, freet2.p3d).ToString() + " < " + Geometry.DistPL(vm, vertex[edge.v1].p3d, vertex[edge.v2].p3d).ToString() + " )");
             // if ((freet1.p3d | freet2.p3d) >= (vertex[edge.v1].p3d | vertex[edge.v2].p3d)) return false;
             ++exchangesuccess;
+            Flip(edge, t1, t1vert, t1ind, t2, t2vert, t2ind);
+            edge.maxDist = ndist;
+            edge.posMaxDist = -1; // edge.posMaxDist wird nicht berechnet, da nicht mehr benötigt, oder?
+            return true;
+        }
+        /// <summary>
+        /// Replaces <paramref name="edge"/>, the common edge of <paramref name="t1"/> and <paramref name="t2"/>, by the other
+        /// diagonal of the quadrilateral the two triangles form, which connects <paramref name="t1ind"/> and
+        /// <paramref name="t2ind"/>, the vertices of the triangles that are not on the edge. <paramref name="t1vert"/> and
+        /// <paramref name="t2vert"/> say which corner of the triangles these vertices are.
+        /// </summary>
+        private void Flip(Edge edge, Triangle t1, int t1vert, int t1ind, Triangle t2, int t2vert, int t2ind)
+        {
             // 3. jetzt gemäß <|> die "senkrechte" edge um 90° nach links drehen "<->" und die Dreiecke updaten
             // Kante umbiegen
             // die Kanten der beiden Dreiecke können anschließend suboptimal sein
@@ -1241,8 +1265,6 @@ namespace CADability
             double dbgd = vertex[edge.v1].p2d | vertex[edge.v2].p2d;
 #endif
             edge.isOptimal = true;
-            edge.maxDist = ndist;
-            edge.posMaxDist = -1; // edge.posMaxDist wird nicht berechnet, da nicht mehr benötigt, oder?
             // nicht benötigte kante freigeben
             Edge e1 = null;
             Edge e2 = null;
@@ -1315,7 +1337,91 @@ namespace CADability
                     t2.v2 = t1ind;
                     break;
             }
+        }
+        /// <summary>
+        /// Flips <paramref name="edge"/> when the two triangles it separates are badly shaped: when their angles opposite the
+        /// edge add up to clearly more than 180° in 3D, the other diagonal of the quadrilateral gives two better shaped
+        /// triangles (the Delaunay criterion). The ear clipping of a densely sampled outline produces long and thin fans,
+        /// and splitting their edges keeps the triangles thin. A thin triangle can stay within the maximum deflection along
+        /// its edges and still cover the surface badly, so that it overlaps or folds over its neighbours, which makes the
+        /// area of the triangulation too large. The quadrilateral must be convex in 2D, so that the new triangles are valid
+        /// in the parameter space, and the new diagonal must not deviate more from the surface than the old one: a long thin
+        /// triangle along a straight line of the surface, like a line of a cone, is exact and stays.
+        /// </summary>
+        private bool FlipToDelaunay(Edge edge)
+        {
+            Triangle t1 = edge.t1;
+            Triangle t2 = edge.t2;
+            if (t1 == null || t2 == null) return false;
+            int t1vert, t2vert, t1ind, t2ind;
+            if (t1.e1 == edge) { t1vert = 3; t1ind = t1.v3; }
+            else if (t1.e2 == edge) { t1vert = 1; t1ind = t1.v1; }
+            else { t1vert = 2; t1ind = t1.v2; }
+            if (t2.e1 == edge) { t2vert = 3; t2ind = t2.v3; }
+            else if (t2.e2 == edge) { t2vert = 1; t2ind = t2.v1; }
+            else { t2vert = 2; t2ind = t2.v2; }
+            Vertex free1 = vertex[t1ind];
+            Vertex free2 = vertex[t2ind];
+            Vertex ev1 = vertex[edge.v1];
+            Vertex ev2 = vertex[edge.v2];
+            // a quadrilateral that is almost a rectangle keeps the diagonal that was chosen for the smaller deviation
+            double opposite = Angle3D(free1.p3d, ev1.p3d, ev2.p3d) + Angle3D(free2.p3d, ev1.p3d, ev2.p3d);
+            if (opposite <= 1.25 * Math.PI) return false;
+            if (!Geometry.InnerIntersection(free1.p2d, free2.p2d, ev1.p2d, ev2.p2d)) return false;
+            if (surface.MaxDist(free1.p2d, free2.p2d, out _) > surface.MaxDist(ev1.p2d, ev2.p2d, out _)) return false;
+            Flip(edge, t1, t1vert, t1ind, t2, t2vert, t2ind);
             return true;
+        }
+        /// <summary>
+        /// The angle at <paramref name="apex"/> in the triangle with the other corners <paramref name="p1"/> and <paramref name="p2"/>.
+        /// </summary>
+        private static double Angle3D(GeoPoint apex, GeoPoint p1, GeoPoint p2)
+        {
+            GeoVector a = p1 - apex;
+            GeoVector b = p2 - apex;
+            return Math.Atan2((a ^ b).Length, a * b);
+        }
+        /// <summary>
+        /// Flips those of the edges in <paramref name="toCheck"/> and of the edges of their triangles that separate badly
+        /// shaped triangles (see <see cref="FlipToDelaunay"/>), and continues with the edges of the triangles of each flipped
+        /// edge. Returns the flipped edges, which connect other vertices now.
+        /// </summary>
+        private HashSet<Edge> MakeDelaunay(IEnumerable<Edge> toCheck)
+        {
+            Queue<Edge> queue = new Queue<Edge>();
+            HashSet<Edge> queued = new HashSet<Edge>();
+            void enqueue(Edge e)
+            {
+                if (e != null && e.t1 != null && e.t2 != null && queued.Add(e)) queue.Enqueue(e);
+            }
+            void enqueueTriangle(Triangle t)
+            {
+                if (t == null) return;
+                enqueue(t.e1);
+                enqueue(t.e2);
+                enqueue(t.e3);
+            }
+            foreach (Edge e in toCheck)
+            {
+                enqueue(e);
+                enqueueTriangle(e.t1);
+                enqueueTriangle(e.t2);
+            }
+            HashSet<Edge> flipped = new HashSet<Edge>();
+            // flipping to Delaunay terminates in the plane, the limit is for curved surfaces, where the angles are in 3D
+            int limit = 10 * queue.Count + 1000;
+            while (queue.Count > 0 && limit-- > 0)
+            {
+                Edge e = queue.Dequeue();
+                queued.Remove(e);
+                if (FlipToDelaunay(e))
+                {
+                    flipped.Add(e);
+                    enqueueTriangle(e.t1);
+                    enqueueTriangle(e.t2);
+                }
+            }
+            return flipped;
         }
         private void EarClipping()
         {
@@ -1853,6 +1959,16 @@ namespace CADability
                 InsertLengthEdge(sortededges, toAdd.ToArray());
             }
         }
+        /// <summary>
+        /// The number of triangles at which <see cref="Approximate(bool)"/> stops refining, also when the precision is not reached.
+        /// </summary>
+        private const int MaxTriangles = 100000;
+        /// <summary>
+        /// True, when the refinement stopped at <see cref="MaxTriangles"/> with inner edges still more than ten times the
+        /// deflection from the surface. The refinement goes in rounds over the whole face, so the mesh is then fine in some
+        /// parts and still very coarse in others, much worse than a complete mesh of a coarser precision.
+        /// </summary>
+        public bool ReachedMaxTriangles { get; private set; }
         void Approximate(bool noFlip)
         {
             // wenn eine Fläche periodisch ist, dann darf eine Kante höchstens ein Drittel
@@ -1871,8 +1987,9 @@ namespace CADability
                     sortededges.Add(edge);
                 }
             }
+            if (!noFlip) MakeDelaunay(sortededges);
 
-            while (sortededges.Count > 0 && triangle.Count < 100000)
+            while (sortededges.Count > 0 && triangle.Count < MaxTriangles)
             {
                 foreach (Edge edge in sortededges)
                 {
@@ -1921,9 +2038,28 @@ namespace CADability
                         break; // jetzt kommen nur noch kleinere
                     }
                 }
+                if (!noFlip)
+                {   // the flipped edges connect other vertices now, their distance from the surface must be checked again
+                    HashSet<Edge> flipped = MakeDelaunay(toAdd);
+                    flipped.ExceptWith(toAdd);
+                    toAdd.AddRange(flipped);
+                }
                 // nur noch die neu entstandenen überprüfen, die anderen sind schon überprüft
                 sortededges.Clear();
                 sortededges.AddRange(toAdd);
+            }
+            if (triangle.Count >= MaxTriangles)
+            {   // stopped before all edges are close enough to the surface? Only far off edges count: a refinement that stopped
+                // in its last rounds is fine, it is the one that stopped half way which leaves triangles across the face
+                foreach (Edge edge in sortededges)
+                {
+                    if (edge.t1 == null || edge.t2 == null) continue;
+                    if (surface.MaxDist(vertex[edge.v1].p2d, vertex[edge.v2].p2d, out GeoPoint2D _) > 10.0 * maxDeflection)
+                    {
+                        ReachedMaxTriangles = true;
+                        break;
+                    }
+                }
             }
             if (!noFlip)
             {
@@ -1955,8 +2091,8 @@ namespace CADability
             {
                 for (int i = 0; i < edgepairs.Count; ++i)
                 {
-                    Edge e1 = edgepairs[i].First;
-                    Edge e2 = edgepairs[i].Second;
+                    Edge e1 = edgepairs[i].Edge1;
+                    Edge e2 = edgepairs[i].Edge2;
                     // e1 und e2 sind identisch bis auf die Richtung, sie werden jetzt zusammengefasst
                     Triangle t = e2.t1;
                     if (t == null)
@@ -2029,8 +2165,8 @@ namespace CADability
             {
                 for (int i = 0; i < edgepairs.Count; ++i)
                 {
-                    Edge e1 = edgepairs[i].First;
-                    Edge e2 = edgepairs[i].Second;
+                    Edge e1 = edgepairs[i].Edge1;
+                    Edge e2 = edgepairs[i].Edge2;
                     // e1 und e2 sind identisch bis auf die Richtung, sie werden jetzt zusammengefasst
                     Triangle t = e2.t1;
                     if (t == null)
@@ -2106,8 +2242,8 @@ namespace CADability
             {
                 for (int i = 0; i < edgepairs.Count; ++i)
                 {
-                    Edge e1 = edgepairs[i].First;
-                    Edge e2 = edgepairs[i].Second;
+                    Edge e1 = edgepairs[i].Edge1;
+                    Edge e2 = edgepairs[i].Edge2;
                     // e1 und e2 sind identisch bis auf die Richtung, sie werden jetzt zusammengefasst
                     Triangle t = e2.t1;
                     if (t == null)
@@ -2193,10 +2329,10 @@ namespace CADability
 
         private void AddInnerPoints(GeoPoint2D[] innerPoints)
         {
-            QuadTree<TraingleInQuadTree> qt = new QuadTree<TraingleInQuadTree>(extent * 1.1);
+            QuadTree<TriangleInQuadTree> qt = new QuadTree<TriangleInQuadTree>(extent * 1.1);
             for (int i = 0; i < triangle.Count; i++)
             {
-                TraingleInQuadTree tiq = new TraingleInQuadTree(triangle[i], vertex);
+                TriangleInQuadTree tiq = new TriangleInQuadTree(triangle[i], vertex);
                 qt.AddObject(tiq);
             }
             for (int i = 0; i < innerPoints.Length; i++)
@@ -2242,7 +2378,7 @@ namespace CADability
                 }
                 if (!found)
                 {   // jetzt überprüfen, ob er in einem Dreieck liegt
-                    TraingleInQuadTree[] close = qt.GetObjectsFromRect(new BoundingRect(innerPoints[i]));
+                    TriangleInQuadTree[] close = qt.GetObjectsFromRect(new BoundingRect(innerPoints[i]));
                     for (int j = 0; j < close.Length; j++)
                     {
                         if (Geometry.OnLeftSide(close[j].p1, close[j].p2, innerPoints[i]) &&
@@ -2254,9 +2390,9 @@ namespace CADability
                             if (tr.Length == 3)
                             {
                                 qt.RemoveObject(close[j]);
-                                qt.AddObject(new TraingleInQuadTree(tr[0], vertex));
-                                qt.AddObject(new TraingleInQuadTree(tr[1], vertex));
-                                qt.AddObject(new TraingleInQuadTree(tr[2], vertex));
+                                qt.AddObject(new TriangleInQuadTree(tr[0], vertex));
+                                qt.AddObject(new TriangleInQuadTree(tr[1], vertex));
+                                qt.AddObject(new TriangleInQuadTree(tr[2], vertex));
                                 break;
                             }
                         }

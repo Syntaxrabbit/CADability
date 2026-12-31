@@ -7,9 +7,10 @@ using MouseEventArgs = CADability.Substitutes.MouseEventArgs;
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Construction of a circle from two diametrically opposite points: the user picks two points, the circle has their
+    /// connecting line as diameter and lies in the active drawing plane. Centre and radius are shown as read-only values.
+    /// Menu id: "Constr.Circle.2Points".
     /// </summary>
-    /// 
 
 
     internal class ConstrCircle2Points : ConstructAction
@@ -80,6 +81,7 @@ namespace CADability.Actions
             GeoPointInput arcCenterInput = new GeoPointInput("Constr.Circle.Center");
             arcCenterInput.GetGeoPointEvent += new ConstructAction.GeoPointInput.GetGeoPointDelegate(CircleCenter);
             arcCenterInput.Optional = true;
+            arcCenterInput.canOverrideDrawingPlane= true;
             arcCenterInput.ReadOnly = true;
             LengthInput arcRadius = new LengthInput("Constr.Circle.Radius");
             arcRadius.GetLengthEvent += new ConstructAction.LengthInput.GetLengthDelegate(CircleRadius);

@@ -264,11 +264,10 @@ namespace CADability
         {
             // Aufruf der rekursiven Methode zur Approximierung.
             GeoVector2D sdir = curve.StartDirection;
-            double pos = 0.0;
-            while (sdir.Length < 1e-10)
+            // where the derivative vanishes the tangent is the direction from inside of the curve, see ApproxSplineRec
+            for (double offset = 1e-8; sdir.Length < 1e-10 && offset < 1.0; offset *= 10)
             {
-                pos += 1e-2;
-                sdir = curve.DirectionAt(pos);
+                sdir = curve.DirectionAt(offset);
             }
             approx = new Path2D((ApproxSplineRec(0.0, 1.0, curve.StartPoint, sdir).First).ToArray(), true);
         }
@@ -292,10 +291,11 @@ namespace CADability
             GeoVector2D startDir = newStartDir;
             GeoVector2D endDir = curve.DirectionAt(endPar);
             startDir.Norm();
-            while (endDir.Length < 1e-10)
+            // The derivative vanishes where a spline passes through coinciding poles. The tangent there is the
+            // direction from inside of the segment. Moving endPar instead would leave a piece of the curve out.
+            for (double offset = 1e-8; endDir.Length < 1e-10 && offset < endPar - startPar; offset *= 10)
             {
-                endPar -= 1e-2;
-                endDir = curve.DirectionAt(endPar);
+                endDir = curve.DirectionAt(endPar - offset);
             }
             endDir.Norm();
 
@@ -693,18 +693,21 @@ namespace CADability
             GeoPoint2D startPoint = newStartPoint;
             GeoPoint2D endPoint = GetCurvePoint(endPar);
 
-            if (kruemmung)
+            // The biarc from the ratio of the curvatures at both ends needs both curvatures: the curve must provide its
+            // second derivative (TryPointDeriv2At returns false when it doesn't, and its derivatives are not to be used
+            // then), and neither curvature may vanish (the end of a line, a polyline, a point of inflection) or be
+            // undefined (a vanishing first derivative). The ratio is not a positive number in all other cases, it was
+            // used all the same and made every biarc fail: the curve was then split until an arc and a line fitted, with
+            // about twice as many segments. Such a piece is fitted by the iteration below, as without "kruemmung".
+            bool counterClockLeft = true;
+            bool counterClockRight = true;
+            double quotient = double.NaN;
+            if (kruemmung
+                && curve.TryPointDeriv2At(startPar, out GeoPoint2D _, out GeoVector2D deriv1S, out GeoVector2D deriv2S)
+                && curve.TryPointDeriv2At(endPar, out GeoPoint2D _, out GeoVector2D deriv1E, out GeoVector2D deriv2E))
             {
-                // Falls die BiArcs durch das Verhältnis der Krümmungsradien von Start- und Endpunkt erzeugt werden sollen.
-                bool counterClockLeft = true;
-                bool counterClockRight = true;
-                GeoPoint2D pointS, pointE;
-                GeoVector2D deriv1S, deriv2S, deriv1E, deriv2E;
-                // Die Punkte, bzw. erste und zweite Ableitung an Start- und Endparameter werden geholt.
-                curve.TryPointDeriv2At(startPar, out pointS, out deriv1S, out deriv2S);
-                curve.TryPointDeriv2At(endPar, out pointE, out deriv1E, out deriv2E);
-                // Berechnet die Krümmung an Start- und Endpunkt. Ist diese negativ, verläuft die Kurve in dem Punkt
-                // im Uhrzeigersinn, ist sie positiv, verläuft die Kurve gegen den Uhrzeigersinn.
+                // The curvature at the start and at the end. A negative curvature means the curve turns clockwise there,
+                // a positive one counterclockwise.
                 double kruemmungStart = ((deriv1S.x * deriv2S.y) - (deriv2S.x * deriv1S.y)) / Math.Pow((deriv1S.x * deriv1S.x) + (deriv1S.y * deriv1S.y), 1.5);
                 double kruemmungEnd = ((deriv1E.x * deriv2E.y) - (deriv2E.x * deriv1E.y)) / Math.Pow((deriv1E.x * deriv1E.x) + (deriv1E.y * deriv1E.y), 1.5);
                 if (kruemmungStart < 0.0)
@@ -717,8 +720,12 @@ namespace CADability
                     counterClockRight = false;
                     kruemmungEnd = Math.Abs(kruemmungEnd);
                 }
-                // Dieser Quotient soll am Ende der Quotient zwischen den Radien der beiden Kreisbögen sein.
-                double quotient = kruemmungEnd / kruemmungStart;
+                // This quotient is to be the quotient of the radii of the two arcs.
+                quotient = kruemmungEnd / kruemmungStart;
+            }
+            if (quotient > 0.0 && !double.IsInfinity(quotient)) // false for NaN
+            {
+                // The biarc is made from the ratio of the radii of curvature at the start and at the end.
                 // Um die BiArcs auszurechnen, werden zunächst die Anfangs- und Endrichtung um 90 Grad gedreht.
                 // Danach wird eine quadratische Gleichung aufgestellt, da der Abstand der beiden Kreismittelpunkte
                 // je nachdem, ob die Kreisbögen in die selbe Richtung verlaufen, gleich der Differenz, bzw. der Summe
@@ -1778,11 +1785,10 @@ namespace CADability
             Tripel<List<ICurve>, GeoPoint, GeoVector> tempTripel;
             GeoPoint tempStartPoint = curve.StartPoint;
             GeoVector tempStartDirection = curve.StartDirection;
-            double pos = 0.0;
-            while (tempStartDirection.Length < 1e-10)
+            // where the derivative vanishes the tangent is the direction from inside of the curve, see ApproxSplineRec
+            for (double offset = 1e-8; tempStartDirection.Length < 1e-10 && offset < 1.0; offset *= 10)
             {
-                pos += 1e-2;
-                tempStartDirection = curve.DirectionAt(pos);
+                tempStartDirection = curve.DirectionAt(offset);
             }
             for (int i = 0; i < positions.Length - 1; i++)
             {
@@ -1814,10 +1820,11 @@ namespace CADability
             GeoVector startDir = newStartDir;
             GeoVector endDir = curve.DirectionAt(endPar);
             startDir.Norm();
-            while (endDir.Length < 1e-10)
+            // The derivative vanishes where a spline passes through coinciding poles. The tangent there is the
+            // direction from inside of the segment. Moving endPar instead would leave a piece of the curve out.
+            for (double offset = 1e-8; endDir.Length < 1e-10 && offset < endPar - startPar; offset *= 10)
             {
-                endPar -= 1e-2;
-                endDir = curve.DirectionAt(endPar);
+                endDir = curve.DirectionAt(endPar - offset);
             }
             endDir.Norm();
 
@@ -2617,13 +2624,14 @@ namespace CADability
         }
 
         /// <summary>
-        /// Summary of quadgl.
+        /// Computes the real solutions of the quadratic equation a*x^2 + b*x + c = 0.
         /// </summary>
-        /// <param name=a></param>
-        /// <param name=b></param>
-        /// <param name=c></param>
-        /// <param name=x></param>
-        /// <param name=y></param>
+        /// <param name="a">coefficient of x^2</param>
+        /// <param name="b">coefficient of x</param>
+        /// <param name="c">constant term</param>
+        /// <param name="x">receives the first real solution, 0.0 if there is none</param>
+        /// <param name="y">receives the second real solution (equal to x if there is only one), 0.0 if there is none</param>
+        /// <returns>number of real solutions (0, 1 or 2)</returns>
         private static int Quadgl(double a, double b, double c, out double x, out double y)
         {
             double d;

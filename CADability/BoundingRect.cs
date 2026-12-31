@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.Serialization;
+using CADability.GeoObject;
 
 namespace CADability
 {
@@ -11,12 +12,25 @@ namespace CADability
     /// BoundingRect is an axis oriented rectangle or a 2-dimensional bounding box. It is implemented as a "struct" (value type)
     /// so assignements always make a copy.
     /// </summary>
+    [JsonVersion(serializeAsStruct = true, version = 1)]
     [Serializable()]
-    public struct BoundingRect : IQuadTreeInsertable, IComparable<BoundingRect>, ISerializable, IEquatable<BoundingRect>
+    public struct BoundingRect : IQuadTreeInsertable, IComparable<BoundingRect>, ISerializable, IEquatable<BoundingRect>, IJsonSerialize
     {
+        /// <summary>
+        /// The left limit (minimum x). It is <see cref="double.MaxValue"/> for the <see cref="EmptyBoundingRect"/>.
+        /// </summary>
         public double Left;
+        /// <summary>
+        /// The right limit (maximum x). It is <see cref="double.MinValue"/> for the <see cref="EmptyBoundingRect"/>.
+        /// </summary>
         public double Right;
+        /// <summary>
+        /// The lower limit (minimum y). It is <see cref="double.MaxValue"/> for the <see cref="EmptyBoundingRect"/>.
+        /// </summary>
         public double Bottom;
+        /// <summary>
+        /// The upper limit (maximum y). It is <see cref="double.MinValue"/> for the <see cref="EmptyBoundingRect"/>.
+        /// </summary>
         public double Top;
         /// <summary>
         /// Creates a new BoundingRect with the provided center, half width and half height
@@ -111,11 +125,21 @@ namespace CADability
             Top = r.Top;
         }
         /// <summary>
-        /// Returns an empty BoundingRect which is convenient as a start for the <see cref="MinMax"/> method.
-		/// </summary>
-		static public BoundingRect EmptyBoundingRect = new BoundingRect(System.Double.MaxValue, System.Double.MaxValue, System.Double.MinValue, System.Double.MinValue);
-        static public BoundingRect InfinitBoundingRect = new BoundingRect(System.Double.MinValue, System.Double.MinValue, System.Double.MaxValue, System.Double.MaxValue);
-        static public BoundingRect HalfInfinitBoundingRect = new BoundingRect(System.Double.MinValue / 2.0, System.Double.MinValue / 2.0, System.Double.MaxValue / 2.0, System.Double.MaxValue / 2.0);
+        /// Returns an empty BoundingRect which is convenient as a start for the <see cref="MinMax(GeoPoint2D)"/> method.
+        /// </summary>
+        public static readonly BoundingRect EmptyBoundingRect = new BoundingRect(System.Double.MaxValue, System.Double.MaxValue, System.Double.MinValue, System.Double.MinValue);
+        /// <summary>
+        /// A rectangle that contains everything: its limits are <see cref="double.MinValue"/> and <see cref="double.MaxValue"/>.
+        /// <see cref="Width"/> and <see cref="Height"/> overflow to infinity, so use it only as a "no restriction" marker,
+        /// not in computations (see <see cref="HalfInfiniteBoundingRect"/>).
+        /// </summary>
+        public static readonly BoundingRect InfiniteBoundingRect = new BoundingRect(System.Double.MinValue, System.Double.MinValue, System.Double.MaxValue, System.Double.MaxValue);
+        /// <summary>
+        /// A rectangle that practically contains everything but, unlike <see cref="InfiniteBoundingRect"/>, has finite
+        /// <see cref="Width"/> and <see cref="Height"/>: its limits are half of <see cref="double.MinValue"/> and
+        /// <see cref="double.MaxValue"/>. Use it where an unrestricted domain takes part in computations.
+        /// </summary>
+        public static readonly BoundingRect HalfInfiniteBoundingRect = new BoundingRect(System.Double.MinValue / 2.0, System.Double.MinValue / 2.0, System.Double.MaxValue / 2.0, System.Double.MaxValue / 2.0);
 
         /// <summary>
         /// Returns an BoundingRect form 0 to 1 in both directions
@@ -133,9 +157,9 @@ namespace CADability
             }
         }
         /// <summary>
-		/// Makes this BoundingRect an empty BoundingRect
-		/// </summary>
-		public void MakeEmpty()
+        /// Makes this BoundingRect an empty BoundingRect
+        /// </summary>
+        public void MakeEmpty()
         {
             Left = System.Double.MaxValue;
             Right = System.Double.MinValue;
@@ -167,19 +191,36 @@ namespace CADability
                 Top == System.Double.MaxValue);
             }
         }
-        // nur für Kompatibilität mit altem CONDOR Code. Besser eliminieren!
-        internal void MakeInvalid() { MakeEmpty(); }
-        internal bool IsInvalid() { return IsEmpty(); }
         /// <summary>
         /// Adapts the size of this bounding rectangle to include the provided point.
         /// </summary>
         /// <param name="p">Point to be included</param>
         public void MinMax(GeoPoint2D p)
-        {   // arbeitet auch gut mit Empty, da jede Abfrage zutrifft
+        {   // also works fine with empty BoundingRect
             if (p.x < Left) Left = p.x;
             if (p.x > Right) Right = p.x;
             if (p.y < Bottom) Bottom = p.y;
             if (p.y > Top) Top = p.y;
+        }
+        /// <summary>
+        /// Adapts the size of this bounding rectangle to include the provided x value, leaving the
+        /// vertical extent untouched. Also works fine with an empty rectangle.
+        /// </summary>
+        /// <param name="x">x value to be included</param>
+        public void MinMaxWidth(double x)
+        {
+            if (x < Left) Left = x;
+            if (x > Right) Right = x;
+        }
+        /// <summary>
+        /// Adapts the size of this bounding rectangle to include the provided y value, leaving the
+        /// horizontal extent untouched. Also works fine with an empty rectangle.
+        /// </summary>
+        /// <param name="y">y value to be included</param>
+        public void MinMaxHeight(double y)
+        {
+            if (y < Bottom) Bottom = y;
+            if (y > Top) Top = y;
         }
         /// <summary>
         /// Adapts the size of this bounding rectangle to include the provided points.
@@ -220,7 +261,7 @@ namespace CADability
         /// <param name="frameWidth">The precision: if the distance to a bounding line is smaller 
         /// than this value, the point is considered as <see cref="Position.onframe"/></param>
         /// <returns>The position of the point</returns>
-		public Position GetPosition(GeoPoint2D p, double frameWidth)
+        public Position GetPosition(GeoPoint2D p, double frameWidth)
         {
             if (p.x < Left - frameWidth) return Position.outside;
             if (p.x > Right + frameWidth) return Position.outside;
@@ -306,10 +347,15 @@ namespace CADability
             }
         }
         /// <summary>
-        /// Inflates the rectangle by a factor relative to its <see cref="BoundingRect.Size"/>.
+        /// Inflates the rectangle by a factor relative to its <see cref="BoundingRect.Size"/>, which is
+        /// the sum of width and height. All four sides are moved out by the same amount.
+        /// <para>
+        /// NOTE: the amount is applied to BOTH sides of an axis, so the extent grows by twice it - a
+        /// square inflated by 1.01 comes out 1.04 times as wide, not 1.01.
+        /// </para>
         /// </summary>
-        /// <param name="factor"></param>
-        public void InflateRelative(double factor)
+        /// <param name="factor">the relative amount to grow by, 1.0 leaves the rectangle unchanged</param>
+        public void InflateRelativeToSize(double factor)
         {
             double d = Size * factor - Size;
             if (!IsEmpty())
@@ -318,6 +364,31 @@ namespace CADability
                 Right += d;
                 Bottom -= d;
                 Top += d;
+            }
+        }
+        /// <summary>
+        /// Inflates the rectangle by a factor, each axis in proportion to its own extent: the horizontal
+        /// sides move out by a multiple of <see cref="Width"/>, the vertical ones by a multiple of
+        /// <see cref="Height"/>. Unlike <see cref="InflateRelativeToSize"/> the shape of the rectangle is
+        /// preserved, which is what a rectangle in a parameter space usually needs - there width and
+        /// height measure unrelated quantities and are routinely orders of magnitude apart.
+        /// <para>
+        /// NOTE: the amount is applied to BOTH sides of an axis, so the extent grows by twice it - a
+        /// rectangle inflated by 1.01 comes out 1.02 times as wide, not 1.01. This matches
+        /// <see cref="InflateRelativeToSize"/> and the same method in the ShapeIt fork.
+        /// </para>
+        /// </summary>
+        /// <param name="factor">the relative amount to grow by, 1.0 leaves the rectangle unchanged</param>
+        public void InflateRelativeToWidthHeight(double factor)
+        {
+            double dx = Width * factor - Width;
+            double dy = Height * factor - Height;
+            if (!IsEmpty())
+            {
+                Left -= dx;
+                Right += dx;
+                Bottom -= dy;
+                Top += dy;
             }
         }
         /// <summary>
@@ -403,11 +474,18 @@ namespace CADability
         /// <param name="p">The point to test</param>
         /// <param name="r">The rectangle to test with</param>
         /// <returns>true if contained</returns>
-		public static bool operator <(GeoPoint2D p, BoundingRect r)
+        public static bool operator <(GeoPoint2D p, BoundingRect r)
         {
             if (p.x > r.Left && p.x < r.Right && p.y > r.Bottom && p.y < r.Top) return true;
             return false;
         }
+        /// <summary>
+        /// Checks whether the point is inside this rectangle, where the left and bottom limits count as inside and the right
+        /// and top limits as outside (half open intervals). With this convention a point in a grid of adjacent rectangles
+        /// belongs to exactly one of them.
+        /// </summary>
+        /// <param name="p">the point to test</param>
+        /// <returns>true, if Left &lt;= p.x &lt; Right and Bottom &lt;= p.y &lt; Top</returns>
         public bool ContainsLb(GeoPoint2D p)
         {   // die linke und untere Grenze werden mit einbezogen, die rechte obere nicht
             return p.x >= Left && p.x < Right && p.y >= Bottom && p.y < Top;
@@ -457,10 +535,22 @@ namespace CADability
         /// <param name="r">The rectangle to test with</param>
         /// <returns>true if outside</returns>
         public static bool operator >=(GeoPoint2D p, BoundingRect r) { return !(p < r); }
+        /// <summary>
+        /// True, if both rectangles have exactly the same limits.
+        /// </summary>
+        /// <param name="r1">first rectangle</param>
+        /// <param name="r2">second rectangle</param>
+        /// <returns>true, if equal</returns>
         public static bool operator ==(BoundingRect r1, BoundingRect r2)
         {
             return r1.Left == r2.Left && r1.Right == r2.Right && r1.Bottom == r2.Bottom && r1.Top == r2.Top;
         }
+        /// <summary>
+        /// True, if the rectangles differ in at least one limit.
+        /// </summary>
+        /// <param name="r1">first rectangle</param>
+        /// <param name="r2">second rectangle</param>
+        /// <returns>true, if not equal</returns>
         public static bool operator !=(BoundingRect r1, BoundingRect r2)
         {
             return r1.Left != r2.Left || r1.Right != r2.Right || r1.Bottom != r2.Bottom || r1.Top != r2.Top;
@@ -475,6 +565,10 @@ namespace CADability
         {   // der operator != kann hier nicht verwendet werden, denn er muss das Gegenteil von == sein
             return b1.Right <= b2.Left || b1.Top <= b2.Bottom || b2.Right <= b1.Left || b2.Top <= b1.Bottom;
         }
+        /// <summary>
+        /// The width of the rectangle, i.e. <see cref="Right"/> minus <see cref="Left"/>. It is negative for the
+        /// <see cref="EmptyBoundingRect"/>.
+        /// </summary>
         /// <value>
         /// The width of the rectangle
         /// </value>
@@ -485,6 +579,10 @@ namespace CADability
                 return Right - Left;
             }
         }
+        /// <summary>
+        /// The height of the rectangle, i.e. <see cref="Top"/> minus <see cref="Bottom"/>. It is negative for the
+        /// <see cref="EmptyBoundingRect"/>.
+        /// </summary>
         /// <value>
         /// The height of the rectangle
         /// </value>
@@ -495,6 +593,10 @@ namespace CADability
                 return Top - Bottom;
             }
         }
+        /// <summary>
+        /// A measure of the size of the rectangle: the sum of the absolute values of <see cref="Width"/> and <see cref="Height"/>.
+        /// Mostly used to derive precision values relative to the size of the rectangle.
+        /// </summary>
         public double Size
         {
             get
@@ -515,6 +617,13 @@ namespace CADability
             double HalfHeight = rect.Height * Factor / 2.0;
             return new BoundingRect(Center, HalfWidth, HalfHeight);
         }
+        /// <summary>
+        /// Returns the rectangle that encloses the four vertices of <paramref name="rect"/> transformed by <paramref name="m"/>
+        /// (see <see cref="Modify(ModOp2D)"/>). The operand is not changed.
+        /// </summary>
+        /// <param name="m">the modification</param>
+        /// <param name="rect">the rectangle to transform</param>
+        /// <returns>the transformed rectangle</returns>
         public static BoundingRect operator *(ModOp2D m, BoundingRect rect)
         {
             BoundingRect res = new BoundingRect(rect);
@@ -522,15 +631,22 @@ namespace CADability
             return res;
         }
         /// <summary>
-		/// Returns an inflated or deflated rectangle
-		/// </summary>
-		/// <param name="rect">The initial rectangle</param>
-		/// <param name="offset">The offset for the inflation (may be negaitve)</param>
-		/// <returns>The inflated rectangle</returns>
+        /// Returns an inflated or deflated rectangle
+        /// </summary>
+        /// <param name="rect">The initial rectangle</param>
+        /// <param name="offset">The offset for the inflation (may be negaitve)</param>
+        /// <returns>The inflated rectangle</returns>
         public static BoundingRect operator +(BoundingRect rect, double offset)
         {
             return new BoundingRect(rect.Left - offset, rect.Bottom - offset, rect.Right + offset, rect.Top + offset);
         }
+        /// <summary>
+        /// Returns the smallest rectangle that contains both rectangles (the union of their extents), like
+        /// <see cref="MinMax(BoundingRect)"/> but without changing the operands.
+        /// </summary>
+        /// <param name="r1">first rectangle</param>
+        /// <param name="r2">second rectangle</param>
+        /// <returns>the enclosing rectangle</returns>
         public static BoundingRect operator +(BoundingRect r1, BoundingRect r2)
         {
             BoundingRect res = r1;
@@ -538,10 +654,10 @@ namespace CADability
             return res;
         }
         /// <summary>
-		/// Typecast to a System.Drawing.Rectangle
-		/// </summary>
-		/// <param name="r">The initial rectangle</param>
-		/// <returns>The casted rectangle</returns>
+        /// Typecast to a System.Drawing.Rectangle
+        /// </summary>
+        /// <param name="r">The initial rectangle</param>
+        /// <returns>The casted rectangle</returns>
         public static explicit operator Rectangle(BoundingRect r)
         {   // BoundingRect ist immer Top>Bottom, Rectangle umgekehrt
             // zumindest für den Zweck, wie es hier gebraucht wird.
@@ -561,6 +677,11 @@ namespace CADability
             Polyline2D p2d = new Polyline2D(new GeoPoint2D[] { new GeoPoint2D(Left, Bottom), new GeoPoint2D(Right, Bottom), new GeoPoint2D(Right, Top), new GeoPoint2D(Left, Top), new GeoPoint2D(Left, Bottom) });
             return new Border(p2d);
         }
+        /// <summary>
+        /// Converts this rectangle to a GDI+ <see cref="RectangleF"/> with (<see cref="Left"/>, <see cref="Bottom"/>) as its
+        /// location and <see cref="Width"/> and <see cref="Height"/> as its size, in single precision.
+        /// </summary>
+        /// <returns>the converted rectangle</returns>
         public RectangleF ToRectangleF()
         {
             return new RectangleF((float)Left, (float)Bottom, (float)(Width), (float)(Height));
@@ -589,6 +710,15 @@ namespace CADability
             return (uv.x >= Left && uv.x <= Right && uv.y >= Bottom && uv.y <= Top);
         }
 
+        /// <summary>
+        /// Checks whether the point is inside this rectangle enlarged by a tolerance. A positive <paramref name="eps"/> is
+        /// an absolute distance by which all four limits are moved outward; a negative <paramref name="eps"/> is taken as a
+        /// fraction of the width and height (e.g. -0.01 enlarges the rectangle by 1% of its width to the left and right
+        /// and by 1% of its height to the bottom and top).
+        /// </summary>
+        /// <param name="uv">the point to test</param>
+        /// <param name="eps">tolerance: absolute when positive, relative to the size of the rectangle when negative</param>
+        /// <returns>true, if the point is inside the enlarged rectangle (limits included)</returns>
         public bool ContainsEps(GeoPoint2D uv, double eps)
         {
             double dx, dy;
@@ -652,6 +782,65 @@ namespace CADability
             if (rect.Top <= Bottom) return false;
             return true;
         }
+        /// <summary>
+        /// Clips the infinite line, which is defined by <paramref name="location"/> and
+        /// <paramref name="direction"/>, to this rectangle. The line is the set of points
+        /// location + t*direction, t being any real number. Returns the parameters t of the two points
+        /// where the line enters and leaves this rectangle.
+        /// </summary>
+        /// <param name="location">a point on the line</param>
+        /// <param name="direction">the direction of the line, must not be a null vector</param>
+        /// <param name="startParameter">parameter where the line enters this rectangle</param>
+        /// <param name="endParameter">parameter where the line leaves this rectangle</param>
+        /// <returns>true, if the line intersects this rectangle</returns>
+        public bool ClipLine(GeoPoint2D location, GeoVector2D direction, out double startParameter, out double endParameter)
+        {   // Liang-Barsky: the line is clipped against the four half planes defined by the sides
+            startParameter = endParameter = 0.0;
+            if (IsEmpty() || direction.IsNullVector()) return false;
+            double tmin = double.NegativeInfinity;
+            double tmax = double.PositiveInfinity;
+            // the "p" values are the (signed) rates at which the line approaches a boundary,
+            // the "q" values are the (signed) distances of location from that boundary
+            double[] p = new double[] { -direction.x, direction.x, -direction.y, direction.y };
+            double[] q = new double[] { location.x - Left, Right - location.x, location.y - Bottom, Top - location.y };
+            for (int i = 0; i < 4; i++)
+            {
+                if (p[i] == 0.0)
+                {   // parallel to this boundary: completely inside or completely outside the half plane
+                    if (q[i] < 0.0) return false;
+                }
+                else
+                {
+                    double t = q[i] / p[i];
+                    if (p[i] < 0.0) { if (t > tmin) tmin = t; } // here the line enters the half plane
+                    else { if (t < tmax) tmax = t; } // here the line leaves the half plane
+                    if (tmin > tmax) return false;
+                }
+            }
+            if (double.IsInfinity(tmin) || double.IsInfinity(tmax)) return false; // only with an unbounded rectangle
+            startParameter = tmin;
+            endParameter = tmax;
+            return true;
+        }
+        /// <summary>
+        /// Clips the infinite line, which is defined by <paramref name="location"/> and <paramref name="direction"/>,
+        /// to this rectangle. The line is considered as the set of points location + t*direction, t being any real number.
+        /// Returns the two points where the line enters and leaves this rectangle. If the line only touches a corner of
+        /// the rectangle, both points are identical.
+        /// </summary>
+        /// <param name="location">A point on the line</param>
+        /// <param name="direction">The direction of the line, must not be a null vector</param>
+        /// <param name="startPoint">The point where the line enters this rectangle</param>
+        /// <param name="endPoint">The point where the line leaves this rectangle</param>
+        /// <returns>true, if the line intersects this rectangle, false otherwise</returns>
+        public bool ClipLine(GeoPoint2D location, GeoVector2D direction, out GeoPoint2D startPoint, out GeoPoint2D endPoint)
+        {
+            startPoint = endPoint = GeoPoint2D.Origin;
+            if (!ClipLine(location, direction, out double startParameter, out double endParameter)) return false;
+            startPoint = location + startParameter * direction;
+            endPoint = location + endParameter * direction;
+            return true;
+        }
 #if DEBUG
         internal DebuggerContainer Debug
         {
@@ -687,15 +876,27 @@ namespace CADability
         internal bool ContainsPeriodic(GeoPoint2D uv, double up, double vp)
         {
             if (uv.x >= Left && uv.x <= Right && uv.y >= Bottom && uv.y <= Top) return true;
+            // An interval without end (±double.MaxValue, infinity) contains a representative of every value, the
+            // value is clamped into it; stepping towards such a bound would never arrive.
             if (up > 0.0)
             {
-                while (Right - uv.x >= up) uv.x += up;
-                while (uv.x - Left >= up) uv.x -= up;
+                if (Periodic.IsUnbounded(Left, Right, up)) uv.x = Math.Max(Left, Math.Min(Right, uv.x));
+                else
+                {
+                    uv.x = Periodic.Near(uv.x, Left, up);
+                    while (Right - uv.x >= up) uv.x += up;
+                    while (uv.x - Left >= up) uv.x -= up;
+                }
             }
             if (vp > 0.0)
             {
-                while (Top - uv.y >= vp) uv.y += vp;
-                while (uv.y - Bottom >= vp) uv.y -= vp;
+                if (Periodic.IsUnbounded(Bottom, Top, vp)) uv.y = Math.Max(Bottom, Math.Min(Top, uv.y));
+                else
+                {
+                    uv.y = Periodic.Near(uv.y, Bottom, vp);
+                    while (Top - uv.y >= vp) uv.y += vp;
+                    while (uv.y - Bottom >= vp) uv.y -= vp;
+                }
             }
             if (up > 0.0 || vp > 0.0) return (uv.x >= Left && uv.x <= Right && uv.y >= Bottom && uv.y <= Top);
             return false;
@@ -715,10 +916,11 @@ namespace CADability
             Top = (double)info.GetValue("Top", typeof(double));
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("Left", Left);
@@ -726,6 +928,37 @@ namespace CADability
             info.AddValue("Bottom", Bottom);
             info.AddValue("Top", Top);
         }
+        #region IJsonSerialize Members
+        /// <summary>
+        /// Constructor for the JSON deserialization of a BoundingRect that was written as a struct by
+        /// <see cref="GetObjectData(IJsonWriteData)"/>.
+        /// </summary>
+        /// <param name="data">the stored values</param>
+        internal BoundingRect(IJsonReadStruct data)
+        {
+            Left = data.GetValue<double>();
+            Bottom = data.GetValue<double>();
+            Right = data.GetValue<double>();
+            Top = data.GetValue<double>();
+        }
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.GetObjectData(IJsonWriteData)"/>: writes the four limits as a list of values
+        /// in the order left, bottom, right, top.
+        /// </summary>
+        /// <param name="data">receives the values</param>
+        public void GetObjectData(IJsonWriteData data)
+        {
+            data.AddValues(Left, Bottom, Right, Top);
+        }
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.SetObjectData(IJsonReadData)"/>. Does nothing, because a BoundingRect is
+        /// serialized as a struct and read back by a constructor taking the stored values.
+        /// </summary>
+        /// <param name="data">not used</param>
+        public void SetObjectData(IJsonReadData data)
+        {
+        }
+        #endregion
 
         internal BoundingRect GetModified(ModOp2D m)
         {
@@ -824,16 +1057,23 @@ namespace CADability
         }
         #endregion
 
+        /// <summary>
+        /// Implements <see cref="IEquatable{T}.Equals(T)"/>: true, if both rectangles have exactly the same limits.
+        /// </summary>
+        /// <param name="other">the rectangle to compare with</param>
+        /// <returns>true, if equal</returns>
         public bool Equals(BoundingRect other)
         {
             return Left.Equals(other.Left) && Right.Equals(other.Right) && Bottom.Equals(other.Bottom) && Top.Equals(other.Top);
         }
 
+        /// <inheritdoc/>
         public override bool Equals(object obj)
         {
             return obj is BoundingRect other && Equals(other);
         }
 
+        /// <inheritdoc/>
         public override int GetHashCode()
         {
             unchecked
@@ -844,6 +1084,28 @@ namespace CADability
                 hashCode = (hashCode * 397) ^ Top.GetHashCode();
                 return hashCode;
             }
+        }
+        /// <summary>
+        /// Makes an infinite BoundingRect for nonperiodic surfaces. For periodic surfaces the period is chosen so that this
+        /// rectangle is in the middle.
+        /// </summary>
+        /// <param name="surface">the surface whose periodicity is used</param>
+        /// <returns>the infinite (or one period wide) rectangle</returns>
+        internal BoundingRect MakeInfinite(ISurface surface)
+        {
+            double l = System.Double.MinValue, r = System.Double.MaxValue;
+            double b = System.Double.MinValue, t = System.Double.MaxValue;
+            if (surface.IsUPeriodic)
+            {
+                l = (Left + Right) / 2.0 - surface.UPeriod / 2.0;
+                r = l + surface.UPeriod;
+            }
+            if (surface.IsVPeriodic)
+            {
+                b = (Bottom + Top) / 2.0 - surface.VPeriod / 2.0;
+                t = b + surface.VPeriod;
+            }
+            return new BoundingRect(l, b, r, t);
         }
     }
 

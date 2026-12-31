@@ -4,7 +4,11 @@ using System.Collections;
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Construction of an angle dimension from existing objects. Either the user picks a circular arc, which is dimensioned
+    /// directly (the vertex of the angle is the center of the arc, the legs go through its start and end point), or the user
+    /// picks two lines and the location of the dimension line: the vertex is the intersection point of the lines and the pick
+    /// positions decide which of the four angles between the lines is dimensioned. Polylines and paths are decomposed into their
+    /// single elements. Started with the menu id "Constr.Dimension.Direction.Objects".
     /// </summary>
     internal class ConstrDimensionDirectionObjects : ConstructAction
     {
@@ -62,11 +66,11 @@ namespace CADability.Actions
                 if (Curves.Length > 0)
                 {
                     dim.DimLineRef = base.CurrentMousePosition;
-                    if ((Curves[0] is Ellipse) & !((Curves[0] as IGeoObject).Owner is Dimension))
+                    if ((Curves[0] is Ellipse) & !(Curves[0].Owner is Dimension))
                     {
                         elli = Curves[0] as Ellipse;
                         dim.SetPoint(0, elli.Center); // der Mittelpunkt der Winkelbemassung
-                        if (elli.CounterClockWise)
+                        if (elli.CounterClockwise)
                         {   // die Winkelpunkte
                             dim.SetPoint(1, elli.StartPoint);
                             dim.SetPoint(2, elli.EndPoint);
@@ -124,7 +128,7 @@ namespace CADability.Actions
             {
                 elli = SelectedCurve as Ellipse;
                 dim.SetPoint(0, elli.Center); // der Mittelpunkt der Winkelbemassung
-                if (elli.CounterClockWise)
+                if (elli.CounterClockwise)
                 {   // die Winkelpunkte
                     dim.SetPoint(1, elli.StartPoint);
                     dim.SetPoint(2, elli.EndPoint);

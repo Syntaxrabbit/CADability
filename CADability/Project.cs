@@ -7,19 +7,15 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
-using System.Drawing.Printing;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.Serialization;
-using System.Runtime.Serialization.Formatters.Binary;
+using ACadSharp;
+using ACadSharp.IO;
+using Color = System.Drawing.Color;
 using System.Threading;
 // using System.Runtime.Serialization.Formatters.Soap; Müsste man mal einführen, referenz muss verwendet werden
 
@@ -27,151 +23,57 @@ using System.Threading;
 namespace CADability
 {
 
+    /// <summary>
+    /// Exception thrown by methods of <see cref="Project"/> when they are called with invalid arguments, e.g.
+    /// <see cref="Project.SetActiveModel(int)"/> with an index that is out of range. <see cref="ExceptionType"/> tells
+    /// the reason.
+    /// </summary>
     public class ProjectException : ApplicationException
     {
+        /// <summary>
+        /// The reasons for a <see cref="ProjectException"/>: <see cref="tExceptionType.InvalidModelIndex"/> means that a
+        /// model index is out of range.
+        /// </summary>
         public enum tExceptionType { InvalidModelIndex };
+        /// <summary>
+        /// The reason for the exception.
+        /// </summary>
         public tExceptionType ExceptionType;
+        /// <summary>
+        /// Creates the exception with the given reason.
+        /// </summary>
+        /// <param name="ExceptionType">The reason for the exception</param>
         public ProjectException(tExceptionType ExceptionType)
         {
             this.ExceptionType = ExceptionType;
         }
     }
 
+    /// <summary>
+    /// Exception for errors when a project file is read, e.g. a file written by a newer version of CADability.
+    /// <see cref="ResourceId"/> names the entry of the <see cref="StringTable"/> with the message for the user.
+    /// <see cref="Project.ReadFromFile(string)"/> catches it and returns null. The current code does not throw it itself,
+    /// it remains for projects or deserialization constructors of user objects that do.
+    /// </summary>
     public class ProjectSerializationException : SerializationException
     {
         private string resourceId; // resourceId für die MessageBox
+        /// <summary>
+        /// Creates the exception.
+        /// </summary>
+        /// <param name="resourceId">The id of the message for the user in the <see cref="StringTable"/>, may be null</param>
         public ProjectSerializationException(string resourceId)
             : base()
         {
             this.resourceId = resourceId;
         }
+        /// <summary>
+        /// The id of the message for the user in the <see cref="StringTable"/> (see <see cref="StringTable.GetString(string)"/>),
+        /// or null if there is none.
+        /// </summary>
         public string ResourceId
         {
             get { return resourceId; }
-        }
-    }
-    internal class ProjectOldVersionException : ApplicationException
-    {
-        public ProjectOldVersionException(string message, Exception innerEx)
-            : base(message, innerEx)
-        {
-        }
-    }
-
-    [Serializable]
-    internal class UnDeseriazableBlock : Block
-    {
-        public UnDeseriazableBlock()
-        {
-        }
-        #region ISerializable Members
-        protected UnDeseriazableBlock(SerializationInfo info, StreamingContext context) : base(info, context)
-        {
-            SerializationInfoEnumerator e = info.GetEnumerator();
-            while (e.MoveNext())
-            {
-                this.UserData.Add(e.Name, e.Value);
-            }
-        }
-        #endregion
-
-    }
-    [Serializable]
-    internal class UnDeseriazableObject : ISerializable, ISerializationSurrogate
-    {
-        public UnDeseriazableObject()
-        {
-        }
-        Dictionary<string, object> deserializedObjects;
-        #region ISerializable Members
-        protected UnDeseriazableObject(SerializationInfo info, StreamingContext context)
-        {
-            deserializedObjects = new Dictionary<string, object>();
-            SerializationInfoEnumerator e = info.GetEnumerator();
-            while (e.MoveNext())
-            {
-                deserializedObjects[e.Name] = e.Value;
-            }
-        }
-        void ISerializable.GetObjectData(SerializationInfo info, StreamingContext context)
-        {
-            // es macht keinen Sinn dieses Objekt abzuspeichern, denn der Typname zum späteren deserialisieren
-            // ist nicht mehr da.
-        }
-        #endregion
-
-        #region ISerializationSurrogate Members
-
-        void ISerializationSurrogate.GetObjectData(object obj, SerializationInfo info, StreamingContext context)
-        {
-            throw new NotImplementedException();
-        }
-
-        object ISerializationSurrogate.SetObjectData(object obj, SerializationInfo info, StreamingContext context, ISurrogateSelector selector)
-        {
-            throw new NotImplementedException();
-        }
-
-        #endregion
-    }
-
-    sealed class CompareInfoSerializationSurrogate : ISerializationSurrogate
-    {
-        // hierher kommt die Lösung: http://social.msdn.microsoft.com/Forums/en-US/wcf/thread/283e646b-53d8-4f1d-b677-85d336392fcd
-        public void GetObjectData(Object obj,
-           SerializationInfo info, StreamingContext context)
-        {
-
-            CompareInfo c = (CompareInfo)obj;
-        }
-
-        public object SetObjectData(object obj, SerializationInfo info, StreamingContext context, ISurrogateSelector selector)
-        {
-            CompareInfo template = CompareInfo.GetCompareInfo((int)info.GetInt32("culture"));
-            foreach (var field in typeof(CompareInfo).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
-            {
-                // System.Diagnostics.Trace.WriteLine("field: " + field.ToString());
-                field.SetValue(obj, field.GetValue(template));
-            }
-            return obj;
-        }
-    }
-
-    class DeserialisationSurrogat : ISurrogateSelector
-    {
-        #region ISurrogateSelector Members
-
-        void ISurrogateSelector.ChainSelector(ISurrogateSelector selector)
-        {
-            throw new NotImplementedException();
-        }
-
-        ISurrogateSelector ISurrogateSelector.GetNextSelector()
-        {
-            throw new NotImplementedException();
-        }
-
-        ISerializationSurrogate ISurrogateSelector.GetSurrogate(Type type, StreamingContext context, out ISurrogateSelector selector)
-        {
-            throw new NotImplementedException();
-        }
-
-        #endregion
-    }
-
-    [Serializable]
-    class SCompareInfo : ISerializable
-    {
-        protected SCompareInfo(SerializationInfo info, StreamingContext context)
-        {
-        }
-        public void GetObjectData(SerializationInfo info, StreamingContext context)
-        {
-            throw new NotImplementedException();
-        }
-        public static implicit operator CompareInfo(SCompareInfo s)
-        {
-            return CultureInfo.InvariantCulture.CompareInfo;
         }
     }
     /// <summary>
@@ -181,12 +83,29 @@ namespace CADability
     /// </summary>
     [Serializable]
     [JsonVersion(1)]
-    public class Project : IShowPropertyImpl, ISerializable, IAttributeListContainer,
+    public class Project : PropertyEntryImpl, ISerializable, IAttributeListContainer,
             ICommandHandler, IEnumerable, IDeserializationCallback, IJsonSerialize, IJsonSerializeDone
     {
         #region polymorph construction
+        /// <summary>
+        /// Delegate for <see cref="Constructor"/>: creates a new, empty project, usually an object of a class derived from
+        /// <see cref="Project"/>.
+        /// </summary>
+        /// <returns>The new project</returns>
         public delegate Project ConstructionDelegate();
+        /// <summary>
+        /// Hook for the polymorphic construction of projects. When set, <see cref="Construct"/> calls this delegate instead of
+        /// creating a plain <see cref="Project"/>, so that an application can substitute its own class derived from Project
+        /// wherever CADability creates a project by <see cref="Construct"/> (e.g. <see cref="CreateSimpleProject"/>).
+        /// Null by default.
+        /// </summary>
         public static ConstructionDelegate Constructor;
+        /// <summary>
+        /// Creates a new, empty project: by <see cref="Constructor"/> if that is set, otherwise a plain <see cref="Project"/>.
+        /// Use it instead of the constructor when an application may have substituted a derived class. The project has no
+        /// model yet; <see cref="CreateSimpleProject"/> creates a project with a model and the standard views.
+        /// </summary>
+        /// <returns>The new project</returns>
         public static Project Construct()
         {
             if (Constructor != null) return Constructor();
@@ -198,10 +117,7 @@ namespace CADability
         // Die Views existieren also nur zur Laufzeit, die Layouts und projectedModels sind persistent
         private List<ProjectedModel> projectedModels; // die projectedModels
         private List<AnimatedView> animatedViews; // die AnimatedViews
-#if !WEBASSEMBLY
-        private List<GDI2DView> gdiViews; // die AnimatedViews
         private List<Layout> layouts; // die zugehörigen Layouts
-#endif
         // für jedes Layout gibt es genau einen View, mehr macht ja keinen Sinn
         // für ein Modell allerdings kann es mehrere Projektionen bzw. Ansichten geben,
         // die hier in einer Liste gespeichert werden
@@ -249,10 +165,11 @@ namespace CADability
                 modelView = null;
             }
             /// <summary>
-            /// Implements <see cref="ISerializable.GetObjectData"/>
+            /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+            /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
             /// </summary>
-            /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-            /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+            /// <param name="info">receives the data</param>
+            /// <param name="context">the destination of the serialization</param>
             public void GetObjectData(SerializationInfo info, StreamingContext context)
             {
                 if (modelView != null)
@@ -281,7 +198,6 @@ namespace CADability
         private Hashtable attributeLists;
         private FilterList filterList;
         private string fileName;
-        private bool openedAsJson = false;
         private UndoRedoSystem undoRedoSystem;
         private GeoObjectList symbolList;
         private NamedValuesProperty namedValues;
@@ -291,11 +207,23 @@ namespace CADability
         private ArrayList ser_modelViews;
         private ProjectedModel[] ser_projectedModels;
         private AnimatedView[] ser_animatedViews;
-#if !WEBASSEMBLY
         private Layout[] ser_layouts;
-        private GDI2DView[] ser_gdiViews;
-#endif
-        internal PrintDocument printDocument; // das PrintDocument zum Drucken, enthält die Druckereinstellungen
+        private PageSetup defaultPageSetup; // the page settings of the project for printing
+        /// <summary>
+        /// The page settings of the project for printing, which are saved with the project. Null if none have been set: then
+        /// the printer's defaults are used. A copy is returned and stored, so changing it later does not change the project.
+        /// </summary>
+        public PageSetup DefaultPageSetup
+        {
+            get
+            {
+                return defaultPageSetup?.Clone();
+            }
+            set
+            {
+                defaultPageSetup = value?.Clone();
+            }
+        }
         /// <summary>
         /// Creates an empty Project. The empty project contains clones of the globally defined
         /// attributes and attribute lists (like colors, layers etc.)
@@ -306,18 +234,15 @@ namespace CADability
             attributeLists = new Hashtable();
             activeModelIndex = -1;
 
-#if !WEBASSEMBLY
             layouts = new List<Layout>();
-            gdiViews = new List<GDI2DView>();
-#endif
             //modelViews = new ArrayList();
             projectedModels = new List<ProjectedModel>();
             animatedViews = new List<AnimatedView>();
 
-            for (int i = 0; i < (Settings.GlobalSettings as IAttributeListContainer).ListCount; ++i)
+            // the lists in one step: another thread may change the global settings meanwhile
+            foreach (KeyValuePair<string, IAttributeList> list in Settings.GlobalSettings.AttributeLists())
             {
-                IAttributeList atrlist = (Settings.GlobalSettings as IAttributeListContainer).List(i);
-                (this as IAttributeListContainer).Add((Settings.GlobalSettings as IAttributeListContainer).ListKeyName(i), atrlist.Clone());
+                (this as IAttributeListContainer).Add(list.Key, list.Value.Clone());
             }
             // wird von der Schleife vorher erledigt, auch fremde Attributlisten gehen diesen Weg
             //AttributeListContainer.CloneAttributeList(Settings.GlobalSettings,this,"ColorList",true);
@@ -341,6 +266,9 @@ namespace CADability
             symbolList = new GeoObjectList();
             namedValues = new NamedValuesProperty();
         }
+        /// <summary>
+        /// Finalizer. It does nothing; a project holds no unmanaged resources.
+        /// </summary>
         ~Project()
         {
             // System.Diagnostics.Trace.WriteLine("destructing project: " + fileName);
@@ -365,7 +293,7 @@ namespace CADability
 
             // kann durch das Undo aufgerufen werden, deshalb hier ein Refresh an die etwas
             // versteckte ModelsProperty in den ShowProperties
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
                 if (ShowProperties != null)
                 {
@@ -392,7 +320,7 @@ namespace CADability
                 //            ModelsProperty mp = ShowProperties[i] as ModelsProperty;
                 //            if (mp != null)
                 //            {
-                //                propertyTreeView.OpenSubEntries(mp, true);
+                //                propertyPage.OpenSubEntries(mp, true);
                 //                mp.Refresh();
                 //            }
                 //        }
@@ -461,6 +389,53 @@ namespace CADability
             return models.Count;
         }
         /// <summary>
+        /// Prepares an object that comes from the clipboard (usually from another project) for insertion into this project.
+        /// <list type="bullet">
+        /// <item>A single <see cref="Face"/> that was copied out of a shell still shares its edges with the faces of its
+        /// original shell, which then own these edges. It is replaced by a clone with edges and vertices of its own.</item>
+        /// <item>Styles, layers and other attributes are replaced by the attributes of this project with the same name;
+        /// attributes that do not exist in this project are added to it.</item>
+        /// <item>A <see cref="Face"/>, <see cref="Shell"/> or <see cref="Solid"/> without a layer gets the layer of the
+        /// default style for solids, a curve without a layer gets the layer of the default style for curves, if such a
+        /// style with a layer is defined. Otherwise the layer remains null.</item>
+        /// </list>
+        /// Public in ShapeIt (8630816); internal here, so that the port adds no public API.
+        /// </summary>
+        /// <param name="go">the pasted object, not yet added to a model</param>
+        /// <returns>the object to add to the model, which may be a replacement of <paramref name="go"/></returns>
+        internal IGeoObject PrepareForPaste(IGeoObject go)
+        {
+            if (go is Face face && SharesEdgesWithOtherFaces(face))
+            {
+                go = face.Clone(); // the clone has its own edges, which are owned by the clone
+            }
+            if (go.Style != null && go.Style.Name == "CADability.EdgeStyle")
+            {
+                go.Style = StyleList.Current;
+            }
+            // An object copied out of a block with the layer of that block (Layer.FromParent) has no parent here:
+            // it keeps the layer it showed there as its own.
+            if (go is IGeoObjectImpl impl && impl.IsLayerFromParent && !(go.Owner is IGeoObject)) go.Layer = go.Layer;
+            AttributeListContainer.UpdateObjectAttrinutes(this, go);
+            go.UpdateAttributes(this);
+            if (go.Layer == null)
+            {
+                Style defaultStyle = null;
+                if (go is Face || go is Shell || go is Solid) defaultStyle = StyleList.GetDefault(Style.EDefaultFor.Solids);
+                else if (go is ICurve) defaultStyle = StyleList.GetDefault(Style.EDefaultFor.Curves);
+                if (defaultStyle != null && defaultStyle.Layer != null) go.Layer = defaultStyle.Layer;
+            }
+            return go;
+        }
+        private static bool SharesEdgesWithOtherFaces(Face face)
+        {
+            foreach (Edge edge in face.AllEdges)
+            {
+                if ((edge.PrimaryFace != null && edge.PrimaryFace != face) || (edge.SecondaryFace != null && edge.SecondaryFace != face)) return true;
+            }
+            return false;
+        }
+        /// <summary>
         /// Returns the active <see cref="Model"/> of this project.
         /// </summary>
         /// <returns>the active model</returns>
@@ -476,7 +451,6 @@ namespace CADability
                 return null;
             }
         }
-#if !WEBASSEMBLY
         /// <summary>
         /// Gets a default <see cref="Layout"/> for this project. If there is no layout
         /// in this project a standard Layout is created and adde to the project
@@ -527,9 +501,8 @@ namespace CADability
         {
             return layouts[index];
         }
-#endif
         /// <summary>
-        /// Returns the number of <see cref="ModelViews"/> in this project
+        /// Returns the number of model views (<see cref="ModelView"/>) in this project
         /// </summary>
         internal int ModelViewCount
         {
@@ -538,6 +511,12 @@ namespace CADability
                 return projectedModels.Count;
             }
         }
+        /// <summary>
+        /// The <see cref="AnimatedView"/>s defined in this project. The list is saved with the project.
+        /// <see cref="FrameImpl.AddView(IView)"/> and <see cref="FrameImpl.RemoveView(IView)"/> add views to and remove them
+        /// from this list and also register them with the frame; the list may be modified directly, but the frame does not
+        /// notice that.
+        /// </summary>
         public List<AnimatedView> AnimatedViews
         {
             get
@@ -545,19 +524,6 @@ namespace CADability
                 return animatedViews;
             }
         }
-#if !WEBASSEMBLY
-        /// <summary>
-        /// Gets a list of all defined GDI2DViews in this project.
-        /// </summary>
-        public List<GDI2DView> GdiViews
-        {
-            get
-            {
-                if (gdiViews == null) { gdiViews = new List<GDI2DView>(); }
-                return gdiViews;
-            }
-        }
-#endif
         internal ProjectedModel GetProjectedModel(int index)
         {
             return projectedModels[index];
@@ -591,7 +557,6 @@ namespace CADability
             //mvdRename.Name = newName;
             return true;
         }
-#if !WEBASSEMBLY
         /// <summary>
         /// Removes the given <see cref="Layout"/> from the project. There must always be at least
         /// one layout, so you cannot remove the last layout.
@@ -625,7 +590,6 @@ namespace CADability
             }
             return found;
         }
-#endif
         /// <summary>
         /// Removes the given ModelView from the project. There must always be at least
         /// one modelview, so you cannot remove the last modelview.
@@ -704,7 +668,6 @@ namespace CADability
         //    }
         //    return null;
         //}
-#if !WEBASSEMBLY
         internal bool FindLayoutName(string name)
         {
             foreach (Layout l in layouts)
@@ -713,7 +676,6 @@ namespace CADability
             }
             return false;
         }
-#endif
         internal bool FindModelViewName(string name)
         {
             for (int i = 0; i < projectedModels.Count; ++i)
@@ -726,7 +688,6 @@ namespace CADability
             //}
             return false;
         }
-#if !WEBASSEMBLY
         /// <summary>
         /// Adds the specified <see cref="Layout"/> to the project.
         /// </summary>
@@ -756,7 +717,17 @@ namespace CADability
             l.Name = newName;
             return true;
         }
-#endif
+        /// <summary>
+        /// Adds a new <see cref="ProjectedModel"/>, the persistent part of a <see cref="ModelView"/> (the model, the
+        /// projection and the visible layers), with the given name to the project. The name should be unique among the model
+        /// views of the project, because the frame and the project refer to model views by name. No ModelView is created and
+        /// no <see cref="ViewChangedEvent"/> is raised; <see cref="FrameImpl.AddView(IView)"/> calls this when a ModelView is
+        /// added to the frame.
+        /// </summary>
+        /// <param name="name">The name of the model view</param>
+        /// <param name="model">The model that is shown</param>
+        /// <param name="projection">The projection; it is used as is, not cloned</param>
+        /// <returns>The index of the new entry in the list of projected models of the project</returns>
         public int AddProjectedModel(string name, Model model, Projection projection)
         {
 
@@ -789,6 +760,13 @@ namespace CADability
                 }
             }
         }
+        /// <summary>
+        /// Removes the <see cref="ProjectedModel"/> with the given index from the list of model views of the project, without
+        /// any checks: unlike <see cref="RemoveModelView(ModelView)"/> it also removes the last one and raises no
+        /// <see cref="ViewChangedEvent"/>.
+        /// </summary>
+        /// <param name="index">The index of the projected model, as returned by
+        /// <see cref="AddProjectedModel(string, Model, Projection)"/></param>
         public void RemoveModelView(int index)
         {
             projectedModels.RemoveAt(index);
@@ -797,7 +775,6 @@ namespace CADability
         // hier fehlen noch die Add Methoden um neue Layouts und Modelviews zuzufügen
         internal void AssureViews()
         {	// stellt sicher, dass es wenigstens einen ModelView und einen LayoutView gibt
-#if !WEBASSEMBLY
             if (layouts.Count == 0)
             {
                 Layout l = new Layout(this);
@@ -832,7 +809,6 @@ namespace CADability
                 l.AddPatch(m, pr, null);
                 layouts.Add(l);
             }
-#endif
             if (projectedModels.Count == 0)
             {
                 ProjectedModel pm = new ProjectedModel(models[activeModelIndex] as Model, new Projection(Projection.StandardProjection.FromTop));
@@ -854,9 +830,7 @@ namespace CADability
         {
             //modelViews.Clear();
             projectedModels.Clear();
-#if !WEBASSEMBLY
             layouts.Clear();
-#endif
             AssureViews();
         }
         internal string ActiveViewName
@@ -870,6 +844,9 @@ namespace CADability
                 activeViewName = value;
             }
         }
+        /// <summary>
+        /// The same list as <see cref="SymbolList"/>.
+        /// </summary>
         public GeoObjectList AdditionalSymbols { get { return symbolList; } }
         /// <summary>
         /// The <see cref="CADability.UserData"/> object can take any kind of data. If the data objects
@@ -878,6 +855,12 @@ namespace CADability
         /// they are displayed and can be modified on the project tab page of the control center.
         /// </summary>
         public UserData UserData;
+        /// <summary>
+        /// The <see cref="CADability.Attribute.FilterList"/> of this project: a list of filters that decide which objects
+        /// may be selected or snapped to by the actions (see <see cref="CADability.Actions.SelectObjectsAction"/>). The actions
+        /// pass it to <see cref="Model.GetObjectsFromRect(BoundingRect, Projection, HashSet{Layer}, PickMode, FilterList)"/>
+        /// and to the <see cref="SnapPointFinder"/>. It is shown in the control center and saved with the project.
+        /// </summary>
         public FilterList FilterList
         {
             get
@@ -885,6 +868,10 @@ namespace CADability
                 return filterList;
             }
         }
+        /// <summary>
+        /// A list of objects (symbols) that are saved with the project but do not belong to any model, e.g. templates for
+        /// objects to insert. CADability itself only keeps and serializes the list; the application decides what to put into it.
+        /// </summary>
         public GeoObjectList SymbolList
         {
             get
@@ -892,10 +879,24 @@ namespace CADability
                 return symbolList;
             }
         }
+        /// <summary>
+        /// Returns the named value with the given name. Named values are user defined doubles, <see cref="GeoPoint"/>s and
+        /// <see cref="GeoVector"/>s with a name each, which can be referred to by name in input fields and formulas. They are
+        /// shown and edited in the "named values" group of the project in the control center and saved with the project.
+        /// </summary>
+        /// <param name="name">The name of the value</param>
+        /// <returns>The value, or null if there is no value with this name</returns>
         public object GetNamedValue(string name)
         {
             return namedValues.GetNamedValue(name);
         }
+        /// <summary>
+        /// Sets or adds the named value with the given name (see <see cref="GetNamedValue(string)"/>). With <paramref name="val"/>
+        /// null the value is removed. With <paramref name="name"/> null a unique name is generated from the type of the
+        /// value and, if the project is shown in the control center, the user is prompted to edit that name.
+        /// </summary>
+        /// <param name="name">The name of the value, or null to generate one</param>
+        /// <param name="val">The value (a double, <see cref="GeoPoint"/> or <see cref="GeoVector"/>), or null to remove the entry</param>
         public void SetNamedValue(string name, object val)
         {
             namedValues.SetNamedValue(name, val);
@@ -930,17 +931,26 @@ namespace CADability
             get { return fileName; }
             set { fileName = value; }
         }
+        /// <summary>
+        /// Makes the model with the given index (see <see cref="GetModel(int)"/>) the active model of the project, which
+        /// <see cref="GetActiveModel"/> returns: the model that new views show and that the imports and the methods working
+        /// without a view (e.g. <see cref="ExportToWebGl(string)"/>) use.
+        /// </summary>
+        /// <param name="Index">The index of the model</param>
+        /// <exception cref="ProjectException">if the index is out of range
+        /// (<see cref="ProjectException.tExceptionType.InvalidModelIndex"/>)</exception>
         public void SetActiveModel(int Index)
         {
             if (Index < 0 || Index >= models.Count) throw new ProjectException(ProjectException.tExceptionType.InvalidModelIndex);
             activeModelIndex = Index;
         }
         /// <summary>
-        /// Liefert die Standard Darstellung des gegebenen Modells.
-        /// Wenn keine definiert ist, die Draufsicht.
+        /// Creates a <see cref="ModelView"/> that shows the given model in the standard projection, i.e. the view from top with
+        /// the x/y plane as drawing plane. Note that a new view is created on each call; views already defined for the model
+        /// are not looked up.
         /// </summary>
-        /// <param name="m"></param>
-        /// <returns></returns>
+        /// <param name="m">The model to show</param>
+        /// <returns>The new model view</returns>
         public ModelView GetStandardModelView(Model m)
         {
             // noch nicht richtig implementiert
@@ -949,6 +959,12 @@ namespace CADability
             view.Projection.DrawingPlane = new Plane(Plane.StandardPlane.XYPlane, 0.0);
             return view;
         }
+        /// <summary>
+        /// Creates a <see cref="ModelView"/> that shows the active model (<see cref="GetActiveModel"/>) in the standard
+        /// projection, i.e. the view from top with the x/y plane as drawing plane. Like
+        /// <see cref="GetStandardModelView(Model)"/> it creates a new view on each call.
+        /// </summary>
+        /// <returns>The new model view</returns>
         public ModelView GetStandardModelView()
         {
             // noch nicht richtig implementiert
@@ -957,6 +973,15 @@ namespace CADability
             view.Projection.DrawingPlane = new Plane(Plane.StandardPlane.XYPlane, 0.0);
             return view;
         }
+        /// <summary>
+        /// Creates a <see cref="ModelView"/> that shows the given model in one of the standard projections: 0 the view from
+        /// top with the x/y plane as drawing plane, 1 the view from the right with the y/z plane, 2 the view from the front
+        /// with the x/z plane, 3 an isometric view in the direction (-1, -1, -1) with the drawing plane perpendicular to it.
+        /// Any other index gives the view from top. A new view is created on each call.
+        /// </summary>
+        /// <param name="m">The model to show</param>
+        /// <param name="Index">Selects the projection, 0 to 3</param>
+        /// <returns>The new model view</returns>
         public ModelView GetStandardModelView(Model m, int Index)
         {
             Projection pr;
@@ -987,19 +1012,21 @@ namespace CADability
             return view;
         }
         /// <summary>
-        /// Überprüft, ob Daten verändert wurden (IsModified) und fordert ggf. den Anwender auf
-        /// das Projekt zu speichern. 
+        /// Checks whether the project has been modified (<see cref="IsModified"/>) and, if so, asks the user whether to save
+        /// it; on "yes" the project is written to its file. Without a user interface (no frame with a
+        /// <see cref="IFrame.UIService"/>) a modified project is saved without asking.
         /// </summary>
-        /// <returns>false, wenn Abbrechen gedrückt wurde, true sonst (speichern oder verwerfen)</returns>
+        /// <returns>false if the user pressed cancel, true otherwise (saved or discarded)</returns>
         public virtual bool SaveModified()
         {
             if (IsModified)
             {
 
                 string msg = StringTable.GetString("Project.SaveModified");
-                if (!Settings.GlobalSettings.GetBoolValue("DontUse.WindowsForms", false))
+                IUIService ui = Frame?.UIService;
+                if (ui != null)
                 {
-                    switch (Frame.UIService.ShowMessageBox(msg, "CADability", MessageBoxButtons.YesNoCancel))
+                    switch (ui.ShowMessageBox(msg, "CADability", MessageBoxButtons.YesNoCancel))
                     {
                         case DialogResult.Yes:
                             return WriteToFile(FileName);
@@ -1017,6 +1044,15 @@ namespace CADability
             }
             return true;
         }
+        /// <summary>
+        /// Creates a project with one empty <see cref="Model"/> and the standard views of it (from top, from right, from
+        /// front and an isometric view). The model's extent is taken from the global setting "DefaultModelSize", or is
+        /// 0 to 100 in each direction. The project has the default attribute lists (layers, colours, styles...), so
+        /// objects can be given default attributes with <see cref="SetDefaults"/>. This is the project to start with when
+        /// CADability is used as a library without a user interface; <see cref="GetActiveModel"/> returns the model to add
+        /// objects to. The imports create their project this way.
+        /// </summary>
+        /// <returns>the new project</returns>
         static public Project CreateSimpleProject()
         {
             Project res = Construct();
@@ -1024,18 +1060,18 @@ namespace CADability
             object o = Settings.GlobalSettings.GetValue("DefaultModelSize");
             if (o != null)
             {
-                if (o is BoundingCube) m.Extent = (BoundingCube)o;
-                else if (o is List<object> lo) m.Extent = new BoundingCube((double)lo[0], (double)lo[1], (double)lo[2], (double)lo[3], (double)lo[4], (double)lo[5]);
-                else m.Extent = new BoundingCube(0, 100, 0, 100, 0, 100);
+                if (o is BoundingBox) m.Extent = (BoundingBox)o;
+                else if (o is List<object> lo) m.Extent = new BoundingBox((double)lo[0], (double)lo[1], (double)lo[2], (double)lo[3], (double)lo[4], (double)lo[5]);
+                else m.Extent = new BoundingBox(0, 100, 0, 100, 0, 100);
             }
             else
             {
-                m.Extent = new BoundingCube(0, 100, 0, 100, 0, 100);
+                m.Extent = new BoundingBox(0, 100, 0, 100, 0, 100);
             }
             res.AddModel(m);
             res.SetActiveModel(0);
             // Settings.GlobalSettings.GetBoolValue("... wenn man folgendes nicht will, dann über globalsettings abschalten
-            string[] names = StringTable.GetSplittedStrings("Projection.Default");
+            string[] names = StringTable.GetSplitStrings("Projection.Default");
             for (int i = 0; i < names.Length; ++i)
             {
                 Projection pr;
@@ -1060,115 +1096,138 @@ namespace CADability
             }
             return res;
         }
+        /// <summary>
+        /// The <see cref="UndoRedoSystem"/> of this project, which records the undoable changes of the models and objects of
+        /// the project; the models of the project share it (<see cref="Model.Undo"/>). Use
+        /// <see cref="UndoRedoSystem.UndoFrame"/> to combine several changes into one undo step.
+        /// </summary>
         public UndoRedoSystem Undo
         {
             get { return undoRedoSystem; }
         }
+        
         /// <summary>
-        /// Write the project to an XML file using a soap formatter with System.Runtime.Serialization. Use <see cref="ReadFromXML"/> to read the file into a projact.
+        /// Writes the Project to a JSON formatted stream. Resets the IsModified flag.
         /// </summary>
-        /// <param name="FileName">Name of the file to write to.</param>
-        public void WriteToXML(string FileName)
+        /// <param name="stream">The Stream to write the JSON serialized project data to</param>
+        public void WriteToJson(Stream stream)
         {
-            throw new NotImplementedException("Writing to XML no longer supported, write to JSON instead");
-            //// BinaryFormatter formatter = new BinaryFormatter();
-            //Stream stream = File.Open(FileName, FileMode.Create);
-            //SoapFormatter soapformatter = new SoapFormatter(); // funktioniert, aber sehr geschwätzig
-            //soapformatter.AssemblyFormat = System.Runtime.Serialization.Formatters.FormatterAssemblyStyle.Simple;
-            //soapformatter.TypeFormat = System.Runtime.Serialization.Formatters.FormatterTypeStyle.TypesWhenNeeded;
-            //soapformatter.Serialize(stream, this);
-            //stream.Close();
-        }
-        /// <summary>
-        /// Read the provided file with a sop formatter into a new Project. The file must have been written with <see cref="WriteToXML"/>.
-        /// </summary>
-        /// <param name="FileName"></param>
-        /// <returns></returns>
-        public static Project ReadFromXML(string FileName)
-        {
-            throw new NotImplementedException("Reading from XML no longer supported, use JSON instead");
-            //// BinaryFormatter formatter = new BinaryFormatter();
-            //Stream stream = File.Open(FileName, FileMode.Open);
-            //SoapFormatter soapformatter = new SoapFormatter(); // funktioniert, aber sehr geschwätzig
-            //soapformatter.Binder = new CondorSerializationBinder(); // nur zum Test
-            //soapformatter.AssemblyFormat = System.Runtime.Serialization.Formatters.FormatterAssemblyStyle.Simple;
-            //soapformatter.TypeFormat = System.Runtime.Serialization.Formatters.FormatterTypeStyle.TypesWhenNeeded;
-            //Project res = soapformatter.Deserialize(stream) as Project;
-            //stream.Close();
-            //return res;
-        }
-        /// <summary>
-        /// Writes the project data to the given stream. Resets the IsModified flag
-        /// </summary>
-        /// <param name="stream">Stream where to write the data</param>
-        public void WriteToStream(Stream stream)
-        {
-            // BinaryFormatter formatter = new BinaryFormatter();
-            // System.Xml.Serialization.XmlSerializer xml = new System.Xml.Serialization.XmlSerializer(typeof(Project));
-            // xml.Serialize(stream, this); // geht nicht, macht vermutlich keinen Object-Graph
+            // Create a new JsonSerialize instance to handle serialization
+            JsonSerialize js = new JsonSerialize();
 
-            // SOAPFORMATTER: liefert sehr geschwätzigen output. Am einfachsten dürfte es sein, diesen output
-            // in ein XML Dokument umzuwandeln und darauf einige Operationen auszuführen, die die NameSpaces
-            // entfernen. Die dazu inversen Operationen müssen natürlich auch vorhanden sein, um das Zeug wieder
-            // einlesen zu können.
-            //SoapFormatter soapformatter = new SoapFormatter(); // funktioniert, aber sehr geschwätzig
-            //soapformatter.AssemblyFormat = System.Runtime.Serialization.Formatters.FormatterAssemblyStyle.Simple;
-            //soapformatter.TypeFormat = System.Runtime.Serialization.Formatters.FormatterTypeStyle.TypesWhenNeeded;
-            BinaryFormatter formatter = new BinaryFormatter(null, new StreamingContext(StreamingContextStates.File, null));
-            formatter.AssemblyFormat = System.Runtime.Serialization.Formatters.FormatterAssemblyStyle.Simple;
-            // formatter.TypeFormat = System.Runtime.Serialization.Formatters.FormatterTypeStyle.XsdString; // XsdString macht das wechseln von .NET Frameworks schwierig
-            formatter.Serialize(stream, this);
-            // soapformatter.Serialize(stream, this);
+            // Serialize this project instance to the stream in JSON format
+            js.ToStream(stream, this);
             isModified = false;
         }
+
         /// <summary>
-        /// Saves the project in a file with the given FileName.
-        /// If FileName is null, a SaveFileDialog is presented. Uses WriteToStream.
+        /// Saves the project in a file with the given FileName, in JSON format.
+        /// If FileName is null, a SaveFileDialog is presented.
         /// </summary>
         /// <param name="FileName">The file name</param>
         /// <returns>true, if successful, false if the user pressed escape in the SaveFileDialog</returns>
-        virtual public bool WriteToFile(string FileName)
+        public virtual bool WriteToFile(string FileName)
         {
-            // Für die ThumbNail Ansicht braucht man IExtractImage
-            bool writeAsJson = openedAsJson;
-            if (Settings.GlobalSettings.GetBoolValue("SaveMode.SaveAsJson", false)) writeAsJson = true;
-            writeAsJson = true;
+            return WriteToFile(FileName, true);
+        }
+        /// <summary>
+        /// Saves the project in a file with the given FileName, in JSON format, like <see cref="WriteToFile(string)"/>,
+        /// and lets the caller decide whether a progress bar is shown while saving.
+        /// If FileName is null, a SaveFileDialog is presented, which needs the UI thread.
+        /// </summary>
+        /// <param name="FileName">The file name</param>
+        /// <param name="useProgress">true: show the progress bar while saving, false: save without any progress display,
+        /// e.g. for a save in the background</param>
+        /// <returns>true, if successful, false if the user pressed escape in the SaveFileDialog</returns>
+        public virtual bool WriteToFile(string FileName, bool useProgress)
+        {
+            // the json format is the only format we write, no more writing in binary ISerializable format
             if (FileName == null || FileName.Length == 0)
             {
                 int filterIndex = 0;
-                if (Frame.UIService.ShowSaveFileDlg("Project.WriteToFile", StringTable.GetString("MenuId.File.Save.As"), StringTable.GetString("File.CADability.Filter.json"), ref filterIndex, ref FileName) == Substitutes.DialogResult.OK)
-                {
-                    writeAsJson = true; // the json Format is the only format we accept , no more writing in binary ISerializable format
-                }
-                else return false;
+                if (Frame.UIService.ShowSaveFileDlg("Project.WriteToFile", StringTable.GetString("MenuId.File.Save.As"), StringTable.GetString("File.CADability.Filter.json"), ref filterIndex, ref FileName) != Substitutes.DialogResult.OK)
+                    return false;
             }
             if (FileName != null && FileName.Length > 0)
             {
-                fileName = FileName;
-                Stream stream = File.Open(FileName, FileMode.Create);
-                if (writeAsJson)
+                UIProgressBar progress = useProgress ? new UIProgressBar("saving cdb file") : null;
+                try
                 {
-                    JsonSerialize js = new JsonSerialize();
-                    js.ToStream(stream, this);
+                    // JsonSerialize.ToStream does a step for every IGeoObject it writes
+                    if (progress != null) progress.SetStepIncrement(100.0 / Math.Max(1, CountSerializedGeoObjects()));
+                    fileName = FileName;
+                    using (Stream stream = File.Open(FileName, FileMode.Create))
+                    {
+                        JsonSerialize js = new JsonSerialize();
+                        js.ToStream(stream, this, progress, false);
+                    }
+                    isModified = false;
                 }
-                else
+                finally
                 {
-                    WriteToStream(stream);
+                    if (progress != null) progress.SetCompleted();
                 }
-                stream.Close();
-                isModified = false;
             }
             return true;
         }
 
+        /// <summary>
+        /// Counts the <see cref="IGeoObject"/>s which <see cref="JsonSerialize.ToStream(Stream, object, IJsonProgress, bool)"/>
+        /// writes for this project: the objects of all models and of the symbol list together with the objects they contain.
+        /// Every object is counted once, as it is written once.
+        /// </summary>
+        internal int CountSerializedGeoObjects()
+        {
+            HashSet<IGeoObject> counted = new HashSet<IGeoObject>();
+            for (int i = 0; i < GetModelCount(); ++i)
+            {
+                foreach (IGeoObject geo in GetModel(i)) CountGeoObjects(geo, counted);
+            }
+            foreach (IGeoObject geo in symbolList) CountGeoObjects(geo, counted);
+            return counted.Count;
+        }
+
+        private static void CountGeoObjects(IGeoObject geo, HashSet<IGeoObject> counted)
+        {
+            if (geo == null || !counted.Add(geo)) return;
+            switch (geo)
+            {
+                case Block block: // also Hatch
+                    foreach (IGeoObject child in block.Children) CountGeoObjects(child, counted);
+                    break;
+                case BlockRef blockRef:
+                    CountGeoObjects(blockRef.ReferencedBlock, counted);
+                    break;
+                case GeoObject.Path path:
+                    foreach (ICurve curve in path.Curves) CountGeoObjects(curve as IGeoObject, counted);
+                    break;
+                case Solid solid:
+                    foreach (Shell shell in solid.Shells) CountGeoObjects(shell, counted);
+                    break;
+                case Shell shell:
+                    foreach (Face face in shell.Faces) CountGeoObjects(face, counted);
+                    break;
+                case Face face:
+                    foreach (Edge edge in face.AllEdges) CountGeoObjects(edge.Curve3D as IGeoObject, counted);
+                    break;
+            }
+        }
+
+        /// <summary>
+        /// Saves a copy of the project in the given file (JSON format, like <see cref="WriteToFile(string)"/>) from which all
+        /// <see cref="CADability.UserData"/> of the project, of its models and of all their objects (including child objects)
+        /// has been removed. This project is not changed. Useful to pass a project on without application specific data.
+        /// </summary>
+        /// <param name="fileName">The name of the file to write</param>
+        /// <returns>true on success, false if the copy could not be made or written</returns>
         public bool WriteToFileWithoutUserData(string fileName)
         {
             try
             {
+                // copy the project through JSON: the binary serialization is not available on .NET 5 and later
                 MemoryStream ms = new MemoryStream();
-                WriteToStream(ms);
-                ms.Seek(0, SeekOrigin.Begin);
-                Project pr = Project.ReadFromStream(ms);
+                new JsonSerialize().ToStream(ms, this); // closes the stream
+                Project pr = Project.ReadFromJson(new MemoryStream(ms.ToArray()));
                 pr.UserData.Clear();
                 foreach (Model m in pr)
                 {
@@ -1195,12 +1254,68 @@ namespace CADability
             }
         }
         /// <summary>
-        /// Export the project in one of the following formats:
-        /// dxf, dwg, iges, step, vrml, stl, sat and xt (sat and xt must be licensed seperately) 
+        /// The DXF versions behind the choices of the setting "DxfDwg.Version", in the order of
+        /// "DxfDwg.Version.Values" in the string tables: 2.5, 2.6, 9, 10, 11/12, 13, 14, 2000,
+        /// 2004, 2007, 2010, 2013, 2018. ACadSharp cannot write the versions before AutoCAD 13,
+        /// they are <see cref="ACadVersion.Unknown"/> here. New versions are appended to the end
+        /// of the list, so that a stored selection keeps its meaning.
+        /// </summary>
+        private static readonly ACadVersion[] dxfDwgVersions = new ACadVersion[]
+        {
+            ACadVersion.Unknown, // 2.5
+            ACadVersion.Unknown, // 2.6
+            ACadVersion.Unknown, // 9
+            ACadVersion.Unknown, // 10
+            ACadVersion.Unknown, // 11/12
+            ACadVersion.AC1012,  // 13
+            ACadVersion.AC1014,  // 14
+            ACadVersion.AC1015,  // 2000
+            ACadVersion.AC1018,  // 2004
+            ACadVersion.AC1021,  // 2007
+            ACadVersion.AC1024,  // 2010
+            ACadVersion.AC1027,  // 2013
+            ACadVersion.AC1032,  // 2018
+        };
+        /// <summary>
+        /// The DXF version <see cref="Export"/> writes, from the setting "DxfDwg.Version" (DXF/DWG
+        /// Version in the export settings of the control center). Its default is AutoCAD 2000
+        /// (AC1015), the widest readership. AutoCAD 2010 (AC1024) is the first version whose DXF
+        /// knows the arc length dimension (ARC_DIMENSION). A choice ACadSharp cannot write falls
+        /// back to AutoCAD 2000.
+        /// </summary>
+        private static ACadVersion DxfExportVersion()
+        {
+            int selection = Settings.GlobalSettings.GetIntValue("DxfDwg.Version", 7);
+            if (selection >= 0 && selection < dxfDwgVersions.Length && dxfDwgVersions[selection] != ACadVersion.Unknown)
+                return dxfDwgVersions[selection];
+            Trace.WriteLine("dxf: setting DxfDwg.Version (selection " + selection.ToString() + ") is not a version that can be written, using AC1015");
+            return ACadVersion.AC1015;
+        }
+        /// <summary>
+        /// The DWG version <see cref="Export"/> writes: the version of <see cref="DxfExportVersion"/>, but at
+        /// least AutoCAD 2004 (AC1018). ACadSharp writes no DWG before AutoCAD 14, and before AutoCAD 2004 it
+        /// drops the polyface meshes, which are the export of faces, shells and solids. It cannot write
+        /// AutoCAD 2007 (AC1021) DWG either, so that becomes AutoCAD 2010 (AC1024).
+        /// </summary>
+        private static ACadVersion DwgExportVersion()
+        {
+            ACadVersion version = DxfExportVersion();
+            if (version < ACadVersion.AC1018) return ACadVersion.AC1018;
+            if (version == ACadVersion.AC1021) return ACadVersion.AC1024;
+            return version;
+        }
+        /// <summary>
+        /// Exports the project in one of the following formats: cdb (CADability's own JSON format, same as
+        /// <see cref="WriteToFile(string)"/>), dxf, dwg, step (or stp) and stl. The case of <paramref name="format"/> does not
+        /// matter, the extension of the file name is not used. DXF and DWG write all models (see <see cref="DXF.Export"/>;
+        /// the DXF version is the setting "DxfDwg.Version", DWG is written as AutoCAD 2004 or later), STEP and STL write
+        /// the active model only. STEP writes solids, shells and faces as boundary representation and curves as curve
+        /// sets (see <see cref="ExportStep"/>), STL writes the triangulation of the faces with the precision of the setting
+        /// "Export.STL.Precision" (see <see cref="ExportToSTL"/>).
         /// </summary>
         /// <param name="fileName">Path and filename for the generated output file</param>
-        /// <param name="format">Format, one of the strings: dxf, dwg, iges, step, vrml, stl, sat, xt </param>
-        /// <returns>true on success</returns>
+        /// <param name="format">Format, one of the strings: cdb, dxf, dwg, step, stp, stl</param>
+        /// <returns>true, if the file was written, false for a format that cannot be exported (e.g. dxb, iges, html)</returns>
         public bool Export(string fileName, string format)
         {
             format = format.ToLower();
@@ -1208,15 +1323,17 @@ namespace CADability
             {
                 case "cdb": return WriteToFile(fileName);
                 case "html":
-                    return true;
+                    break; // not supported, ExportToWebGl needs a template that is not part of CADability
                 case "dxf":
-                    CADability.DXF.Export export = new DXF.Export(netDxf.Header.DxfVersion.AutoCad2000);
+                    CADability.DXF.Export export = new DXF.Export(DxfExportVersion());
                     export.WriteToFile(this, fileName);
                     return true;
                 case "dwg":
+                    CADability.DXF.Export dwgExport = new DXF.Export(DwgExportVersion());
+                    dwgExport.WriteToFile(this, fileName, true);
                     return true;
                 case "dxb":
-                    return true;
+                    break;
                 case "igs":
                 case "iges":
                     break;
@@ -1224,13 +1341,13 @@ namespace CADability
                 case "stp":
                     ExportStep exportStep = new ExportStep();
                     exportStep.WriteToFile(fileName, this);
-                    break;
+                    return true;
                 case "vrml":
                 case "wrl":
                     break;
                 case "stl":
                     ExportToSTL(fileName);
-                    break;
+                    return true;
                 case "brep":
                     break;
                 case "sat":
@@ -1241,20 +1358,36 @@ namespace CADability
             }
             return false;
         }
+        /// <summary>
+        /// Writes the active model to a binary STL file: the triangulation of all faces, shells and solids, with the
+        /// precision (maximal distance between the triangles and the surface) of the setting "Export.STL.Precision",
+        /// 0.005 by default. Curves, text and other objects without faces are not written.
+        /// </summary>
+        /// <param name="fileName">Path and filename of the STL file</param>
         public void ExportToSTL(string fileName)
         {
             Model m = GetActiveModel();
 
+            // For a slicer, a uniform mesh matters more than export speed - unlike interactive
+            // display, so allow the triangulation's quality smoothing to run to (near) full
+            // convergence instead of stopping once further gains become marginal. Scoped to this
+            // thread only, since background re-triangulation for other views may run in parallel
+            // on other threads and must keep using the fast interactive default.
             using (PaintToSTL pstl = new PaintToSTL(fileName, Settings.GlobalSettings.GetDoubleValue("Export.STL.Precision", 0.005)))
             {
                 pstl.Init();
                 for (int i = 0; i < m.Count; i++)
                 {
-                    m[i].PaintTo3D(pstl);
+                    m[i].Clone().PaintTo3D(pstl); // cloning to use fresh triangulation and not the cached resolution
                 }
             }
         }
-#if !WEBASSEMBLY
+        /// <summary>
+        /// Writes the active model (<see cref="GetActiveModel"/>) as a HTML file that displays it with WebGL, see
+        /// <see cref="CADability.ExportToWebGl"/>. The HTML template "WebGLS.html" is expected in the directory of the
+        /// CADability assembly. If there is an active view, its view direction is used as the initial view direction.
+        /// </summary>
+        /// <param name="fileName">The name of the HTML file to write</param>
         public void ExportToWebGl(string fileName)
         {
             ExportToWebGl wgl = new ExportToWebGl(GetActiveModel());
@@ -1269,293 +1402,32 @@ namespace CADability
             wgl.HtmlTemplatePath = path;
             wgl.WriteToFile(fileName);
         }
-#endif
 
-        private class CondorSerializationBinder : SerializationBinder
-        {
-            public override Type BindToType(string assemblyName, string typeName)
-            {
-                System.Diagnostics.Trace.WriteLine("BindToType: " + assemblyName + ", " + typeName);
-                // Diese Zeilen dienen dazu alte CONDOR Dateien lesbar zu machen.
-                // evtl. machen sie Schwierigkeiten, wenn Objekte von anderen Modulen
-                // deserialisiert werden sollen. Dann müsste man weiter unten es wieder 
-                // rausnehmen (CondorSerializationBinder)
-                if (typeName.StartsWith("Condor."))
-                {
-                    typeName = typeName.Replace("Condor.", "CADability.");
-                }
-                if (assemblyName.StartsWith("Condor"))
-                {
-                    assemblyName = assemblyName.Replace("Condor", "CADability");
-                }
-                if (typeName.StartsWith("CADability.DimensionStyle"))
-                {
-                    typeName = typeName.Replace("CADability.DimensionStyle", "CADability.Attribute.DimensionStyle");
-                }
-                if (typeName.StartsWith("CADability.HatchStyle"))
-                {
-                    typeName = typeName.Replace("CADability.HatchStyle", "CADability.Attribute.HatchStyle");
-                }
-                if (typeName.StartsWith("CADability.LineWidth"))
-                {
-                    typeName = typeName.Replace("CADability.LineWidth", "CADability.Attribute.LineWidth");
-                }
-                if (typeName.StartsWith("CADability.LinePattern"))
-                {
-                    typeName = typeName.Replace("CADability.LinePattern", "CADability.Attribute.LinePattern");
-                }
-                if (typeName.StartsWith("CADability.Filter"))
-                {
-                    typeName = typeName.Replace("CADability.Filter", "CADability.Attribute.Filter");
-                }
-
-                switch (typeName)
-                {
-                    case "CADability.Layout+Patch": // Klassennamen geändert von privater Klasse nach außerhalb
-                        typeName = "CADability.LayoutPatch";
-                        break;
-                    case "CADability.GeoObjectList":
-                        typeName = "CADability.GeoObject.GeoObjectList";
-                        break;
-                    case "CADability.ColorList":
-                        typeName = "CADability.Attribute.ColorList";
-                        break;
-                    case "CADability.LayerList":
-                        typeName = "CADability.Attribute.LayerList";
-                        break;
-                    case "CADability.LineWidthList":
-                        typeName = "CADability.Attribute.LineWidthList";
-                        break;
-                    case "CADability.LinePatternList":
-                        typeName = "CADability.Attribute.LinePatternList";
-                        break;
-                    case "CADability.HatchStyleList":
-                        typeName = "CADability.Attribute.HatchStyleList";
-                        break;
-                    case "CADability.DimensionStyleList":
-                        typeName = "CADability.Attribute.DimensionStyleList";
-                        break;
-                    case "CADability.StyleList":
-                        typeName = "CADability.Attribute.StyleList";
-                        break;
-                    case "CADability.ColorDef":
-                        typeName = "CADability.Attribute.ColorDef";
-                        break;
-                    case "CADability.Layer":
-                        typeName = "CADability.Attribute.Layer";
-                        break;
-                    case "CADability.LineWidth":
-                        typeName = "CADability.Attribute.LineWidth";
-                        break;
-                    case "CADability.LinePattern":
-                        typeName = "CADability.Attribute.LinePattern";
-                        break;
-                    case "CADability.HatchStyle":
-                        typeName = "CADability.Attribute.HatchStyle";
-                        break;
-                    case "CADability.DimensionStyle":
-                        typeName = "CADability.Attribute.DimensionStyle";
-                        break;
-                    case "CADability.Style":
-                        typeName = "CADability.Attribute.Style";
-                        break;
-                    case "CADability.ColorDef+ColorSource":
-                        typeName = "CADability.Attribute.ColorDef+ColorSource";
-                        break;
-                    case "CADability.LinePattern+Scaling":
-                        typeName = "CADability.Attribute.LinePattern+Scaling";
-                        break;
-                    case "CADability.ICurve":
-                        typeName = "CADability.GeoObject.ICurve";
-                        break;
-                    case "CADability.Attribute.HatchStyleContour+HoleMode":
-                        typeName = "CADability.Attribute.HatchStyleContour+EHoleMode";
-                        break;
-                }
-                Type res = null;
-                res = Type.GetType(typeName);
-                if (res == null)
-                {
-                    if (Project.BindToTypeEvent != null) res = Project.BindToTypeEvent(assemblyName, typeName);
-                }
-                if (res == null && (typeName == "ErsaCAD.EDC_ProzessPunkt" || typeName == "ErsaCAD.EDC_PositionierBahn"))
-                {
-                    res = typeof(UnDeseriazableBlock);
-                }
-                if (res == null && !typeName.StartsWith("System."))
-                {
-                    res = typeof(UnDeseriazableObject);
-                }
-                if (typeName.StartsWith("System.Globalization.CompareInfo"))
-                {
-                    // res = typeof(SCompareInfo);
-                }
-                //if (typeName.StartsWith("System.Collections.ListDictionaryInternal"))
-                //{
-                //}
-
-                return res;
-            }
-        }
         /// <summary>
-        /// Delegate to enable the deserialization of objects that have been renamed or changed the version number.
+        /// Reads a project file in the binary format of CADability 1.x: the stream of the open file, positioned at its start,
+        /// and the name of the file. Set by <c>CADability.LegacyBinary.BinaryProjectFormat.Register()</c> of the package
+        /// CADability.LegacyBinary; CADability itself reads and writes only the JSON format. While it is null,
+        /// <see cref="ReadFromFile(string)"/> throws a <see cref="BinaryFormatNotSupportedException"/> for a binary file.
         /// </summary>
-        /// <param name="assemblyName">Name of the assembly</param>
-        /// <param name="typeName">neme of the type</param>
-        /// <returns>The type of an object that can be constructed for deserialization</returns>
-        public delegate Type BindToTypeDelegate(string assemblyName, string typeName);
+        public static Func<Stream, string, Project> LegacyBinaryReader { get; set; }
+
         /// <summary>
-        /// Event that gets called when a type cannot be resolved during the deserialization. Provide the Type
-        /// of an constructable object as a result.
-        /// </summary>
-        static public event BindToTypeDelegate BindToTypeEvent;
-        private static string cdbFixFw2;
-        /* Serialisierung als JSON Objekt:
-         * Man kann das ISerializable Interface und den Konstruktor mit SerializationInfo info, StreamingContext context dazu verwenden, alle bestehenden
-         * Daten aus den Objekten zu speichern bzw. restaurieren. Siehe LaserParameter.cs: ReadISerializabelFromXml und SaveISerializabelToXml.
-         * Dabei ist noch kein ObjectGraph verwirklicht. 
-         * Implementierung des ObjectGraph: Alle Objekte kommen in ein Dictionary<object,int> und bekommen zwei zusätzliche Eigenschaften:
-         * JSON_Type: der Typname und JSON_Id: der Index
-         * Wenn ein Objekt serialisiert wird, dann wird unterschieden, ob wir uns im Root befinden, oder nicht:
-         * Im Root werden die beiden Eigenschaften JSON_Type und JSON_Id und alle weiteren Eigenschaften geschrieben,
-         * nicht im root wird nur die JSON_Id geschrieben. 
-         * Das Lesen ist schwierig, wenn es einen Zyklus gibt: Im Konstruktor wird schon auf den Type gecastet, d.h. das Objekt muss schon da sein.
-         * Aber man kann ja kein leeres Objekt erzeugen
-         */
-        /// <summary>
-        /// Creates a new project reading the data from the given stream.
-        /// </summary>
-        /// <param name="stream">Stream to read from</param>
-        /// <returns></returns>
-        public static Project ReadFromStream(Stream stream)
-        {
-            // BinaryFormatter formatter = new BinaryFormatter();
-            FinishDeserialization finishDeserialization = new FinishDeserialization();
-            BinaryFormatter formatter = new BinaryFormatter(); //(null,new StreamingContext(StreamingContextStates.File,finishDeserialization));
-            // so kann man ggf. die ganze Serialisierung auf JSON umstellen:
-            // SerializationInfo si = new SerializationInfo(typeof(Project), new FormatterConverter());
-            // damit kann man GetData aufrufen und dann si wiederum nach zugefügten Einträgen iterieren
-            // mit NewtonSoft (https://github.com/JamesNK/Newtonsoft.Json) scheint das mehr Sinn zu machen als mit DataContract
-
-#if FW2
-            formatter.Binder = new CondorSerializationBinder(); // das soll hier gleich laufen, damit nicht versucht wird die CADability.dll zu laden
-#endif
-            long startPosition = stream.Position;
-            try
-            {
-                int tcstart = Environment.TickCount;
-                // object o = formatter.Deserialize(stream);
-                Project res = (Project)formatter.Deserialize(stream);
-                int time = Environment.TickCount - tcstart;
-                //System.Diagnostics.Trace.WriteLine("ReadTime: " + time.ToString());
-                return res;
-            }
-            catch (TargetInvocationException e)
-            {	// wenn irgend ein Konstruktor fehlschlägt, dann zeigt der Stacktrace
-                // von TargetInvocationException.InnerException die eigentliche Ursache!
-                // System.Diagnostics.Debug.WriteLine(e.InnerException.StackTrace);
-                if (e.InnerException is ProjectSerializationException)
-                {
-                    if ((e.InnerException as ProjectSerializationException).ResourceId != null)
-                    {
-                        string msg = StringTable.GetString((e.InnerException as ProjectSerializationException).ResourceId);
-                        //if (!Settings.GlobalSettings.GetBoolValue("DontUse.WindowsForms", false))
-                        //    if (msg != null) MessageBox.Show(msg);
-                    }
-                }
-                return null;
-            }
-            catch (ProjectSerializationException e)
-            {
-                if (e.ResourceId != null)
-                {
-                    string msg = StringTable.GetString(e.ResourceId);
-                    //if (!Settings.GlobalSettings.GetBoolValue("DontUse.WindowsForms", false))
-                    //    if (msg != null) MessageBox.Show(msg);
-                }
-                return null;
-            }
-            catch (Exception)
-            {
-                formatter = new BinaryFormatter(); // (null, new StreamingContext(StreamingContextStates.File, finishDeserialization));
-                formatter.Binder = new CondorSerializationBinder();
-                //formatter.AssemblyFormat = System.Runtime.Serialization.Formatters.FormatterAssemblyStyle.Simple;
-                //formatter.TypeFormat = System.Runtime.Serialization.Formatters.FormatterTypeStyle.XsdString;
-
-                // Achtung: die folgenden Zeilen bringen das Deserialisieren auch durcheinander (sie bewirken, die CompareInfo exception):
-                //SurrogateSelector ss = new SurrogateSelector();
-                //ss.AddSurrogate(typeof(CompareInfo), new StreamingContext(StreamingContextStates.All), new CompareInfoSerializationSurrogate());
-                //formatter.SurrogateSelector = ss;
-
-                // Diesen Artikel lesen: http://msdn.microsoft.com/en-us/magazine/cc188950.aspx
-                //formatter.FilterLevel = System.Runtime.Serialization.Formatters.TypeFilterLevel.Low;
-                try
-                {
-                    stream.Position = startPosition;
-                    Project res = (Project)formatter.Deserialize(stream);
-                    // finishDeserialization.DeserializationDone();
-                    return res;
-                }
-                catch (Exception ex)
-                {
-                    if (ex is ThreadAbortException) throw (ex);
-                    if (ex is OutOfMemoryException) throw (ex);
-#if FW2
-#else
-                    if (ex.Message.Contains("CompareInfo")) throw new ProjectOldVersionException("probably old version cdb file, must be converted", ex);
-                    if (ex is ArgumentNullException) throw new ProjectOldVersionException("probably old version cdb file, must be converted", ex);
-                    if (ex is ArgumentOutOfRangeException) throw new ProjectOldVersionException("probably old version cdb file, must be converted", ex);
-                    if (ex is OverflowException) throw new ProjectOldVersionException("probably old version cdb file, must be converted", ex);
-                    if (ex is SerializationException) throw new ProjectOldVersionException("probably old version cdb file, must be converted", ex);
-                    if (ex is OutOfMemoryException) throw new ProjectOldVersionException("probably old version cdb file, must be converted", ex);
-                    if (ex is System.IO.FileLoadException) throw new ProjectOldVersionException("probably old version cdb file, must be converted", ex);
-
-#endif
-
-                    // System.Diagnostics.Debug.WriteLine(ex.StackTrace);
-                    return null;
-                }
-            }
-            // wenn hier was schiefgeht ist es schwer zu debuggen. In alle
-            // Konstruktoren mit (SerializationInfo info, StreamingContext context)
-            // müsste ein Writeln, damit man weiß, wo es aussteigt.
-            // ACHTUNG: Verändern eines Namespaces in dem sich die zu serialisierenden 
-            // Objekte befinden macht das Einlesen unmöglich. Dazu müsste man "SerializationBinder"
-            // überschreiben und eine entsprechende tabelle benutzen.
-        }
-        private static Project ReadFromConvertedStream(FileStream stream)
-        {   // hier unbedingt CondorSerializationBinder verwenden, denn sonst wird die "PureCADability.dll" in den Typnamen verwendet
-            BinaryFormatter formatter = new BinaryFormatter(); //(null,new StreamingContext(StreamingContextStates.File,finishDeserialization));
-            long startPosition = stream.Position;
-            formatter.Binder = new CondorSerializationBinder();
-            formatter.AssemblyFormat = System.Runtime.Serialization.Formatters.FormatterAssemblyStyle.Simple;
-            //formatter.TypeFormat = System.Runtime.Serialization.Formatters.FormatterTypeStyle.XsdString;
-
-            try
-            {
-                stream.Position = startPosition;
-                Project res = (Project)formatter.Deserialize(stream);
-                return res;
-            }
-            catch (Exception ex)
-            {
-                if (ex is ThreadAbortException) throw (ex);
-                return null;
-            }
-        }
-        /// <summary>
-        /// Creates a new project reading the data from the file with the given name.
-        /// If FileName is null, an OpenFileDialog will be displayed.
+        /// Reads a project from a file in CADability's own format (cdb): the JSON format written by
+        /// <see cref="WriteToFile(string)"/>. Files in the binary format of CADability 1.x are read only with the package
+        /// CADability.LegacyBinary (see <see cref="LegacyBinaryReader"/>). To read DXF, DWG, STEP or STL files use
+        /// <see cref="ReadFromFile(string, string)"/>.
         /// </summary>
         /// <param name="FileName">The name of the file</param>
-        /// <returns>The newly created project or null if failed to create a project</returns>
+        /// <returns>The project read from the file, or null when <paramref name="FileName"/> is null or the file does not
+        /// contain a project</returns>
+        /// <exception cref="BinaryFormatNotSupportedException">The file is in the binary format of CADability 1.x, and
+        /// CADability.LegacyBinary is not registered or the runtime has no BinaryFormatter</exception>
         public static Project ReadFromFile(string FileName)
         {
             return ReadFromFile(FileName, true);
         }
         internal static Project ReadFromFile(string FileName, bool useProgress)
         {
-            useProgress = useProgress && !Settings.GlobalSettings.GetBoolValue("DontUse.WindowsForms", false);
             if (FileName == null)
             {
                 return null;
@@ -1565,257 +1437,118 @@ namespace CADability
                 //if (dlg.ShowDialog()!=DialogResult.OK) return null;
                 //FileName = dlg.FileName;
             }
-            Project res = null;
-            using (FileStream stream = File.Open(FileName, FileMode.Open, System.IO.FileAccess.Read))
-            {
-                int firstByte = stream.ReadByte();
-                stream.Seek(0, SeekOrigin.Begin);
-                if (firstByte == 123)
-                {
-                    res = ReadFromJson(stream);
-                    if (res != null)
-                    {
-                        res.fileName = FileName;
-                        res.openedAsJson = true;
-                        stream.Close();
-                        return res;
-                    }
-                }
-                //Form.ActiveForm.Update();
-                //ReadProgress progress = new ReadProgress(stream);
-                //ProgressFeedBack pf = null;
-                //if (useProgress)
-                //{
-                //    pf = new ProgressFeedBack();
-                //    pf.Title = StringTable.GetFormattedString("ReadFile.Progress", FileName);
-                //    pf.StreamPosition(50, stream);
-                //    pf.Float(100);
-                //}
-                //ReadProgress.ShowProgressDelegate showProgressDelegate = new ReadProgress.ShowProgressDelegate(progress.ShowProgress);
-                // ReadProgress funktioniert noch nicht perfekt. 
-                try
-                {
-                    //if (pf != null) pf.Start();
-                    //showProgressDelegate.BeginInvoke(null,null);
-                    res = ReadFromStream(stream);
-                    if (res == null)
-                    {
-                        stream.Close();
-
-                        return null;
-                    }
-                    res.fileName = FileName;
-                }
-                catch (ProjectOldVersionException)
-                {
-                    stream.Close();
-                    stream.Dispose();
-                    if (cdbFixFw2 == null)
-                    {
-                        Assembly ThisAssembly = Assembly.GetExecutingAssembly();
-                        int lastSlash = ThisAssembly.Location.LastIndexOf('\\');
-                        if (lastSlash >= 0)
-                        {
-                            string path = ThisAssembly.Location.Substring(0, lastSlash);
-                            lastSlash = path.LastIndexOf('\\');
-                            //if (lastSlash >= 0) // das geht noch ein level zurück, wir erwarten die Anwendung im selben Verzeichnis wie CADability 
-                            //{
-                            //    path = path.Substring(0, lastSlash);
-                            //}
-                            string[] files = Directory.GetFiles(path, "cdbFixFw2.exe", SearchOption.AllDirectories);
-                            if (files.Length > 0)
-                            {
-                                cdbFixFw2 = files[0];
-                            }
-                        }
-                    }
-                    if (cdbFixFw2 != null)
-                    {
-                        Process process = Process.Start(cdbFixFw2, "\"" + FileName + "\"");
-                        if (process != null)
-                        {
-                            process.WaitForExit();
-                            if (process.ExitCode == 0) // d.h. OK
-                            {
-                                return ReadConvertedFile(FileName, useProgress);
-                            }
-                        }
-                    }
-                }
-                finally
-                {
-                    //if (pf != null) pf.Stop();
-                    //progress.Finished();
-                    stream.Close();
-                }
-                return res;
-            }
-        }
-        private static Project ReadFromJson(FileStream stream)
-        {
-            JsonSerialize js = new JsonSerialize();
-            Project res = js.FromStream(stream) as Project;
-            AttributeListContainer.UpdateLists(res, true);
-            res.isModified = false;
-            return res;
-        }
-        private static Project ReadConvertedFile(string FileName, bool useProgress)
-        {
-            Project res = null;
-            FileStream stream = File.Open(FileName, FileMode.Open);
-            useProgress = useProgress && !Settings.GlobalSettings.GetBoolValue("DontUse.WindowsForms", false);
-            //ProgressFeedBack pf = null;
-            //if (useProgress)
-            //{
-            //    pf = new ProgressFeedBack();
-            //    pf.Title = StringTable.GetFormattedString("ReadFile.Progress", FileName);
-            //    pf.StreamPosition(50, stream);
-            //    pf.Float(100);
-            //}
+            UIProgressBar progress = useProgress ? new UIProgressBar("reading cdb file") : null;
             try
             {
-                //if (pf != null) pf.Start();
-                res = ReadFromConvertedStream(stream);
-                if (res != null)
-                {
-                    res.fileName = FileName;
-                }
+                return ReadCdbFile(FileName, useProgress, progress);
             }
             finally
             {
-                //if (pf != null) pf.Stop();
-                stream.Close();
+                if (progress != null) progress.SetCompleted();
             }
-            if (res != null) res.WriteToFile(FileName); // und gleich wieder rausschreiben, denn an den konvertierten Objekten hängt die falsche DLL
-            return res;
         }
-        /// <summary>
-        /// If necessary, a dxf or dwg file is converted to ACAD2000 dxf version and the temporary filename is returned. Upon Dispose, the temporary files are deleted.
-        /// There is a free converter program from open design https://www.opendesign.com/guestfiles/oda_file_converter (odafileconverter.exe).
-        /// if this program is installed on the computer and the global setting "DwgDxfConverter" contains the path and filename to this program, it will be automatically executed
-        /// and the dwg file will be converted to a dxf file, which can then be imported.
-        /// </summary>
-        private class ConvertToDxfAutoCad2000 : IDisposable
+
+        private static Project ReadCdbFile(string FileName, bool useProgress, IJsonProgress progress)
         {
-            private string folderOrg, folderConverted;
-            public string DxfFileName;
-            public ConvertToDxfAutoCad2000(string fileName, string format)
+            Project res;
+            using (FileStream stream = File.Open(FileName, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read))
             {
-                if ((format.Equals("dxf", StringComparison.OrdinalIgnoreCase) && !DXF.Import.CanImportVersion(fileName)) || format.Equals("dwg", StringComparison.OrdinalIgnoreCase))
+                int firstByte = stream.ReadByte();
+                stream.Seek(0, SeekOrigin.Begin);
+                if (firstByte == '{')
                 {
-                    string converter = Settings.GlobalSettings.GetStringValue("DwgDxfConverter", null);
-                    bool isInSetting = true;
-                    if (String.IsNullOrEmpty(converter))
-                    {
-                        isInSetting = false;
-
-                        string programFilesPath = string.Empty;
-
-                        if (Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess)
-                        {
-                            programFilesPath = Environment.GetEnvironmentVariable("ProgramW6432");
-                        }
-                        else
-                        {
-                            programFilesPath = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-                        }
-
-                        //converter = @"C:\Program Files\ODA\ODAFileConverter_title 21.3.0\ODAFileConverter.exe";                        
-                        string odaFolder = System.IO.Path.Combine(programFilesPath, "ODA");
-                        if (Directory.Exists(odaFolder))
-                        {
-                            string[] oda = Directory.GetFiles(odaFolder, "odafileconverter.exe", SearchOption.AllDirectories);
-
-                            for (int i = 0; i < oda.Length; i++)
-                            {
-                                string fn = System.IO.Path.GetDirectoryName(oda[i]);
-                                if (!string.IsNullOrEmpty(converter))
-                                {
-                                    string fnc = System.IO.Path.GetDirectoryName(converter);
-                                    if (string.Compare(fnc, fn, true) < 0) converter = oda[i];
-                                }
-                                else
-                                {
-                                    converter = oda[i];
-                                }
-                            }
-                        }
-                    }
-                    if (!String.IsNullOrEmpty(converter))
-                    {
-                        folderOrg = GetTemporaryDirectory();
-                        folderConverted = GetTemporaryDirectory();
-                        Directory.CreateDirectory(folderOrg);
-                        Directory.CreateDirectory(folderConverted);
-                        File.Copy(fileName, System.IO.Path.Combine(folderOrg, System.IO.Path.GetFileName(fileName)));
-                        DxfFileName = System.IO.Path.Combine(folderConverted, System.IO.Path.GetFileNameWithoutExtension(fileName) + ".dxf");
-                        System.Diagnostics.Process process = new System.Diagnostics.Process();
-                        // Configure the process using the StartInfo properties.
-                        process.StartInfo.FileName = converter;
-                        process.StartInfo.Arguments = "\"" + folderOrg + "\" " + "\"" + folderConverted + "\" " + "ACAD2000 DXF 0 0";
-                        process.Start();
-                        process.WaitForExit();// Waits here for the process to exit.                    
-                        if (!isInSetting && process.ExitCode == 0) Settings.GlobalSettings.SetValue("DwgDxfConverter", converter);
-                    }
+                    res = ReadFromJson(stream, progress);
                 }
                 else
-                {
-                    DxfFileName = fileName;
+                {   // the binary format of CADability 1.x, read by the package CADability.LegacyBinary
+                    Func<Stream, string, Project> legacyReader = LegacyBinaryReader;
+                    if (legacyReader == null) throw new BinaryFormatNotSupportedException(FileName,
+                        "The file '" + FileName + "' is in the binary format of CADability 1.x. Reference the package "
+                        + "CADability.LegacyBinary and call CADability.LegacyBinary.BinaryProjectFormat.Register() to read it.", null);
+                    res = legacyReader(stream, FileName);
                 }
             }
-            private string GetTemporaryDirectory()
+            if (res != null)
             {
-                string tempDirectory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetRandomFileName());
-                Directory.CreateDirectory(tempDirectory);
-                return tempDirectory;
+                res.fileName = FileName;
             }
-            void IDisposable.Dispose()
-            {
-                if (folderOrg != null)
-                {
-                    try
-                    {
-                        if (Directory.Exists(folderOrg))
-                            Directory.Delete(folderOrg, true);
-                        if (Directory.Exists(folderConverted))
-                            Directory.Delete(folderConverted, true);
-                    }
-                    catch (Exception ex)
-                    {
-                        if (ex is DirectoryNotFoundException || ex is IOException || ex is UnauthorizedAccessException)
-                        {
-                            //Best effort, if the folders could not be deleted there is nothing we can do.
-                        }
-                        else
-                        {
-                            throw;
-                        }
-                    }
-                }
-            }
+            return res;
         }
-        private static Project ImportDXF(string filename)
+
+        /// <summary>
+        /// Reads a Project from a JSON formatted stream.
+        /// </summary>
+        /// <param name="stream">The Stream containing JSON serialized project data</param>
+        /// <returns>The deserialized Project or null if deserialization fails</returns>
+        public static Project ReadFromJson(Stream stream)
         {
-            using (ConvertToDxfAutoCad2000 converted = new ConvertToDxfAutoCad2000(filename, "dxf"))
+            return ReadFromJson(stream, null);
+        }
+
+        /// <summary>
+        /// Reads a Project from a JSON formatted stream like <see cref="ReadFromJson(Stream)"/> and reports the progress of
+        /// reading to <paramref name="progress"/>.
+        /// </summary>
+        /// <param name="stream">The Stream containing JSON serialized project data</param>
+        /// <param name="progress">receives the progress, may be null</param>
+        /// <returns>The deserialized Project or null if deserialization fails</returns>
+        public static Project ReadFromJson(Stream stream, IJsonProgress progress)
+        {
+            // Create a new JsonSerialize instance to handle deserialization
+            JsonSerialize js = new JsonSerialize();
+
+            // Attempt to deserialize the stream into a Project object
+            if (!(js.FromStream(stream, progress) is Project res))
+                return null;
+
+            // Update all attribute lists to ensure they are synchronized with the project's attributes
+            AttributeListContainer.UpdateLists(res, true);
+
+            // Reset the modified flag since we just loaded the project from file
+            res.isModified = false;
+            return res;
+        }
+        private static Project ImportDXF(string filename, bool useProgress)
+        {
+            CADability.DXF.Import import = new DXF.Import(filename, useProgress ? new UIProgressBar("import dxf") : null);
+            return import.Project;
+        }
+
+        private static Project ImportDWG(string filename, bool useProgress)
+        {
+            try
             {
-                string fn = converted.DxfFileName;
-                if (string.IsNullOrEmpty(fn)) fn = filename;
-                CADability.DXF.Import import = new DXF.Import(fn); // DEBUGGING! change to fn again
+                CADability.DXF.Import import = new DXF.Import(filename, useProgress ? new UIProgressBar("import dwg") : null);
                 return import.Project;
             }
-        }
-        private static Project ImportDWG(string filename)
-        {
-            using (ConvertToDxfAutoCad2000 converted = new ConvertToDxfAutoCad2000(filename, "dxf"))
+            catch (Exception ex) when (!(ex is DXF.DxfImportLimitException))
             {
-                CADability.DXF.Import import = new DXF.Import(converted.DxfFileName);
-                return import.Project;
+                // the limit is reported as itself, as for DXF files, so callers can catch it by type
+                throw new InvalidOperationException("Failed to read DWG file '" + filename + "': " + ex.Message, ex);
             }
         }
+        /// <summary>
+        /// Reads a file of the given format and returns it as a new project. <paramref name="Format"/> is one of
+        /// "cdb" (CADability's own format, see <see cref="ReadFromFile(string)"/>), "dxf", "dwg", "step" or "stp" and "stl";
+        /// the case does not matter, the extension of the file name is not used. For the exchange formats the project is
+        /// created with <see cref="CreateSimpleProject"/> and the imported objects are added to its model: DXF and DWG
+        /// bring their layers, blocks, colours, line styles and hatch styles along (see <see cref="DXF.Import"/>), STEP files
+        /// give solids, open shells and faces, named like their products and arranged in <see cref="Block"/>s
+        /// according to the assembly structure when the setting "ImportStep.UseHierarchy" is true (see
+        /// <see cref="ImportStep"/>), and STL files give a solid for every closed set of triangles and a shell for every
+        /// open one. Objects without a colour or layer get the project's standard ones.
+        /// A DWG file that cannot be read throws an <see cref="InvalidOperationException"/>; a DXF or STEP file that cannot
+        /// be read throws an exception as well. A DXF or DWG file whose blocks expand to more objects than the setting
+        /// "DxfDwg.MaxImportObjects" allows throws a <see cref="DXF.DxfImportLimitException"/>, for both formats unwrapped.
+        /// </summary>
+        /// <param name="FileName">The name of the file</param>
+        /// <param name="Format">The format: cdb, dxf, dwg, step, stp or stl</param>
+        /// <param name="useProgress">no longer used, the progress bar is shown by the frame when there is one</param>
+        /// <param name="makeCompounds">no longer used</param>
+        /// <returns>The new project, or null for an unknown or unsupported format (e.g. brep, sat, x_t) and for a STL
+        /// file without shells</returns>
         public static Project ReadFromFile(string FileName, string Format, bool useProgress, bool makeCompounds = true)
         {
-            useProgress = useProgress && !Settings.GlobalSettings.GetBoolValue("DontUse.WindowsForms", false);
-
             //Settings.GlobalSettings.SetValue("StepImport.ImportOnlyAssembly", false);
             bool onlyAssembly = Settings.GlobalSettings.GetBoolValue("StepImport.ImportOnlyAssembly", false);
             // System.Diagnostics.Trace.WriteLine("ReadFromFile: " + DateTime.Now.ToString());
@@ -1830,8 +1563,8 @@ namespace CADability
             switch (Format)
             {
                 case "cdb": return ReadFromFile(FileName, useProgress);
-                case "dxf": return ImportDXF(FileName);
-                case "dwg": return ImportDWG(FileName);
+                case "dxf": return ImportDXF(FileName, useProgress);
+                case "dwg": return ImportDWG(FileName, useProgress);
                 case "step":
                 case "stp":
                     ImportStep importStep = new ImportStep();
@@ -1882,39 +1615,32 @@ namespace CADability
             }
             return null;
         }
+        /// <summary>
+        /// Reads a file of the given format and returns it as a new project, see
+        /// <see cref="ReadFromFile(string, string, bool, bool)"/>.
+        /// </summary>
+        /// <param name="FileName">The name of the file</param>
+        /// <param name="Format">The format: cdb, dxf, dwg, step, stp or stl</param>
+        /// <returns>The new project, or null for an unknown or unsupported format</returns>
         public static Project ReadFromFile(string FileName, string Format)
         {
             return ReadFromFile(FileName, Format, true);
         }
-        #region IShowPropertyImpl Overrides
-        private IShowProperty[] ShowProperties; // die Anzeige wird hier lokal gehalten, um die TabIndizes setzen zu können
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
+        #region IPropertyEntry overrides
+        private IPropertyEntry[] ShowProperties; // die Anzeige wird hier lokal gehalten, um die TabIndizes setzen zu können
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyEntryType.GroupTitle;
+                PropertyEntryType flags = PropertyEntryType.Selectable;
+                flags |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
@@ -1939,7 +1665,7 @@ namespace CADability
                     res.Add(filterList);
                     // die Modelle
                     res.Add(new ModelsProperty(this));
-                    //					res.Add(new SeperatorProperty("Project.Models"));
+                    //					res.Add(new SeparatorProperty("Project.Models"));
                     //					foreach (Model m in models)
                     //					{
                     //						res.Add(m);
@@ -1953,26 +1679,64 @@ namespace CADability
                         for (int i = 0; i < entries.Length; ++i)
                         {
                             object data = UserData[entries[i]];
-                            if (data is IShowProperty)
+                            if (data is IPropertyEntry)
                             {
-                                res.Add(data as IShowProperty);
+                                res.Add(data as IPropertyEntry);
                             }
                         }
                     }
 
-                    ShowProperties = res.ToArray(typeof(IShowProperty)) as IShowProperty[];
+                    ShowProperties = res.ToArray(typeof(IPropertyEntry)) as IPropertyEntry[];
                 }
                 return ShowProperties;
             }
         }
         #endregion
+        /// <summary>
+        /// Delegate for <see cref="RefreshEvent"/>.
+        /// </summary>
+        /// <param name="sender">The project</param>
+        /// <param name="args">Not used, null</param>
         public delegate void RefreshDelegate(object sender, EventArgs args);
+        /// <summary>
+        /// Raised when the display of the project's objects must be refreshed because an attribute (a layer, colour, line
+        /// pattern, hatch style...) of the attribute lists of the project has been modified, and when
+        /// <see cref="DeferRefresh"/> is reset to false. The frame listens to it.
+        /// </summary>
         public event RefreshDelegate RefreshEvent;
+        /// <summary>
+        /// Delegate for <see cref="ViewChangedEvent"/>.
+        /// </summary>
+        /// <param name="sender">The project</param>
+        /// <param name="viewWhichChanged">The view concerned; currently always null, meaning that the list of views has changed</param>
         public delegate void ViewChangedDelegate(Project sender, IView viewWhichChanged);
+        /// <summary>
+        /// Raised when the list of views of the project has changed, i.e. a model view or a layout has been added or removed
+        /// (e.g. by <see cref="RemoveModelView(ModelView)"/> or by the commands of the project in the control center). The
+        /// frame listens to it to update its views.
+        /// </summary>
         public event ViewChangedDelegate ViewChangedEvent;
+        /// <summary>
+        /// Delegate for <see cref="ModelsChangedEvent"/>.
+        /// </summary>
+        /// <param name="sender">The project</param>
+        /// <param name="model">The model that was added, removed or renamed</param>
+        /// <param name="added">true if the model was added, false if it was removed or renamed</param>
         public delegate void ModelsChangedDelegate(Project sender, Model model, bool added);
+        /// <summary>
+        /// Raised after a model has been added to the project (<see cref="AddModel(Model)"/>), removed from it
+        /// (<see cref="RemoveModel(Model)"/>) or renamed. The views listen to it to update their list of models.
+        /// </summary>
         public event ModelsChangedDelegate ModelsChangedEvent;
+        /// <summary>
+        /// Delegate for <see cref="ProjectModifiedEvent"/>.
+        /// </summary>
+        /// <param name="sender">The project</param>
         public delegate void ProjectModifiedDelegate(Project sender);
+        /// <summary>
+        /// Raised whenever <see cref="IsModified"/> is set to true, i.e. after a change that has to be saved. It is not raised
+        /// when the flag is reset by saving.
+        /// </summary>
         public event ProjectModifiedDelegate ProjectModifiedEvent;
         internal static void InsertDebugLine(GeoPoint sp, GeoPoint ep, Color clr)
         {
@@ -2069,6 +1833,12 @@ namespace CADability
         }
 
 
+        /// <summary>
+        /// The colours (<see cref="CADability.Attribute.ColorList"/>) of this project. The attribute lists of a project contain the
+        /// attributes the objects of its models use; they are shown in the project tab of the control center, saved with the
+        /// project and initialized from the global settings when the project is created. New objects get the current entry
+        /// (see <see cref="SetDefaults(IGeoObject)"/>).
+        /// </summary>
         public ColorList ColorList
         {
             get
@@ -2076,6 +1846,12 @@ namespace CADability
                 return attributeLists["ColorList"] as ColorList;
             }
         }
+        /// <summary>
+        /// The layers (<see cref="CADability.Attribute.LayerList"/>) of this project. The attribute lists of a project contain the
+        /// attributes the objects of its models use; they are shown in the project tab of the control center, saved with the
+        /// project and initialized from the global settings when the project is created. New objects get the current entry
+        /// (see <see cref="SetDefaults(IGeoObject)"/>).
+        /// </summary>
         public LayerList LayerList
         {
             get
@@ -2083,6 +1859,12 @@ namespace CADability
                 return attributeLists["LayerList"] as LayerList;
             }
         }
+        /// <summary>
+        /// The hatch styles (<see cref="CADability.Attribute.HatchStyleList"/>) of this project. The attribute lists of a project contain the
+        /// attributes the objects of its models use; they are shown in the project tab of the control center, saved with the
+        /// project and initialized from the global settings when the project is created. New objects get the current entry
+        /// (see <see cref="SetDefaults(IGeoObject)"/>).
+        /// </summary>
         public HatchStyleList HatchStyleList
         {
             get
@@ -2090,6 +1872,12 @@ namespace CADability
                 return attributeLists["HatchStyleList"] as HatchStyleList;
             }
         }
+        /// <summary>
+        /// The dimension styles (<see cref="CADability.Attribute.DimensionStyleList"/>) of this project. The attribute lists of a project contain the
+        /// attributes the objects of its models use; they are shown in the project tab of the control center, saved with the
+        /// project and initialized from the global settings when the project is created. New objects get the current entry
+        /// (see <see cref="SetDefaults(IGeoObject)"/>).
+        /// </summary>
         public DimensionStyleList DimensionStyleList
         {
             get
@@ -2097,6 +1885,12 @@ namespace CADability
                 return attributeLists["DimensionStyleList"] as DimensionStyleList;
             }
         }
+        /// <summary>
+        /// The line widths (<see cref="CADability.Attribute.LineWidthList"/>) of this project. The attribute lists of a project contain the
+        /// attributes the objects of its models use; they are shown in the project tab of the control center, saved with the
+        /// project and initialized from the global settings when the project is created. New objects get the current entry
+        /// (see <see cref="SetDefaults(IGeoObject)"/>).
+        /// </summary>
         public LineWidthList LineWidthList
         {
             get
@@ -2104,6 +1898,12 @@ namespace CADability
                 return attributeLists["LineWidthList"] as LineWidthList;
             }
         }
+        /// <summary>
+        /// The line patterns (<see cref="CADability.Attribute.LinePatternList"/>) of this project. The attribute lists of a project contain the
+        /// attributes the objects of its models use; they are shown in the project tab of the control center, saved with the
+        /// project and initialized from the global settings when the project is created. New objects get the current entry
+        /// (see <see cref="SetDefaults(IGeoObject)"/>).
+        /// </summary>
         public LinePatternList LinePatternList
         {
             get
@@ -2111,6 +1911,12 @@ namespace CADability
                 return attributeLists["LinePatternList"] as LinePatternList;
             }
         }
+        /// <summary>
+        /// The styles (named combinations of attributes) (<see cref="CADability.Attribute.StyleList"/>) of this project. The attribute lists of a project contain the
+        /// attributes the objects of its models use; they are shown in the project tab of the control center, saved with the
+        /// project and initialized from the global settings when the project is created. New objects get the current entry
+        /// (see <see cref="SetDefaults(IGeoObject)"/>).
+        /// </summary>
         public StyleList StyleList
         {
             get
@@ -2160,9 +1966,10 @@ namespace CADability
             }
             if (used)
             {
-                if (!Settings.GlobalSettings.GetBoolValue("DontUse.WindowsForms", false))
+                IUIService ui = Frame?.UIService;
+                if (ui != null)
                 {
-                    if (DialogResult.No == Frame.UIService.ShowMessageBox(StringTable.GetFormattedString(resourceId + ".ItemIsUsed", attribute.Name), StringTable.GetString(resourceId + ".Label"), MessageBoxButtons.YesNo))
+                    if (DialogResult.No == ui.ShowMessageBox(StringTable.GetFormattedString(resourceId + ".ItemIsUsed", attribute.Name), StringTable.GetString(resourceId + ".Label"), MessageBoxButtons.YesNo))
                     {
                         return false;
                     }
@@ -2183,6 +1990,10 @@ namespace CADability
 
         #endregion
         private bool deferRefresh;
+        /// <summary>
+        /// While true, modifications of attributes do not raise the <see cref="RefreshEvent"/>; setting it back to false
+        /// raises the event once. Use it to bracket a series of attribute changes so that the display is refreshed only once.
+        /// </summary>
         public bool DeferRefresh
         {
             get { return deferRefresh; }
@@ -2197,6 +2008,15 @@ namespace CADability
                 deferRefresh = value;
             }
         }
+        /// <summary>
+        /// Gives the object the default attributes of this project: the default <see cref="Style"/> for its kind of object
+        /// (<see cref="IGeoObject.PreferredStyle"/>), and the current layer, colour, dimension style, line width, line pattern
+        /// and hatch style of the project's attribute lists for every attribute the object does not have yet. The
+        /// construct actions and the methods of <see cref="Make3D"/> that take a project call this. Call it for objects you
+        /// create yourself before adding them to a model, otherwise they have no layer and colour and are drawn in the
+        /// default colour.
+        /// </summary>
+        /// <param name="go">the object to set the attributes of</param>
         public void SetDefaults(IGeoObject go)
         {
             Style style = this.StyleList.GetDefault(go.PreferredStyle);
@@ -2233,43 +2053,6 @@ namespace CADability
                 hs.HatchStyle = HatchStyleList.Current;
             }
         }
-        public static void SerializeObject(ISerializable toSerialize, string fileName)
-        {
-            Stream stream = File.Open(fileName, System.IO.FileMode.Create);
-            BinaryFormatter formatter = new BinaryFormatter();
-            formatter.Serialize(stream, toSerialize);
-            stream.Close();
-            stream.Dispose();
-        }
-        public static object DeserializeObject(string fileName)
-        {
-            Stream stream = File.Open(fileName, System.IO.FileMode.Open);
-            BinaryFormatter formatter = new BinaryFormatter();
-            object res = formatter.Deserialize(stream);
-            stream.Close();
-            stream.Dispose();
-            return res;
-        }
-#if DEBUG
-        /// <summary>
-        /// Probleme beim Serialisieren (z.B. Datenverlust) können hiermit getestet werden. Es wird in einen MemoryStream srialisiert
-        /// und gleich wieder deserialisiert. Das zurückgelieferte Objekt hat keine verbindung mehr zu anderen Objekten
-        /// </summary>
-        /// <param name="toSerialize"></param>
-        /// <returns></returns>
-        public static object SerializeDeserialize(object toSerialize)
-        {
-            Stream stream = new MemoryStream();
-            BinaryFormatter formatter = new BinaryFormatter(null, new StreamingContext(StreamingContextStates.File, null));
-            formatter.AssemblyFormat = System.Runtime.Serialization.Formatters.FormatterAssemblyStyle.Simple;
-            // formatter.TypeFormat = System.Runtime.Serialization.Formatters.FormatterTypeStyle.XsdString; // XsdString macht das wechseln von .NET Frameworks schwierig
-            formatter.Serialize(stream, toSerialize);
-            stream.Seek(0, SeekOrigin.Begin);
-            formatter = new BinaryFormatter();
-            return formatter.Deserialize(stream);
-
-        }
-#endif
         #region ISerializable Members
         /// <summary>
         /// Constructor required by deserialization
@@ -2285,7 +2068,6 @@ namespace CADability
             UserData.UserDataAddedEvent += new UserData.UserDataAddedDelegate(OnUserDataAdded);
             UserData.UserDataRemovedEvent += new UserData.UserDataRemovedDelegate(OnUserDataRemoved);
             symbolList = InfoReader.ReadOrCreate(info, "SymbolList", typeof(GeoObjectList), new object[] { }) as GeoObjectList;
-#if !WEBASSEMBLY
             try
             {
                 object ll = info.GetValue("Layouts", typeof(object));
@@ -2305,7 +2087,6 @@ namespace CADability
                 ser_layouts = new Layout[0]; // es gibt keine Layouts
                 ser_layoutlist = null;
             }
-#endif
             ser_modelViews = null;
             try
             {
@@ -2325,15 +2106,6 @@ namespace CADability
             catch (SerializationException)
             {
             }
-#if !WEBASSEMBLY
-            try
-            {
-                ser_gdiViews = info.GetValue("GdiViews", typeof(GDI2DView[])) as GDI2DView[];
-            }
-            catch (SerializationException)
-            {
-            }
-#endif
             try
             {
                 activeViewName = info.GetString("ActiveViewName");
@@ -2343,34 +2115,30 @@ namespace CADability
             }
             if (info.MemberCount > 12) // to avoid exceptions
             {
-                try
+                foreach (SerializationEntry entry in info)
                 {
-                    PageSettings ps = (PageSettings)info.GetValue("DefaultPageSettings", typeof(PageSettings));
-                    if (printDocument == null) printDocument = new PrintDocument();
-                    printDocument.DefaultPageSettings = ps;
-                }
-                catch (SerializationException)
-                {
+                    if (entry.Name == "DefaultPageSetup") defaultPageSetup = entry.Value as PageSetup;
+                    else if (entry.Name == "DefaultPageSettings" && defaultPageSetup == null) defaultPageSetup = PageSetup.FromSerialized(entry.Value); // 1.x
                 }
             }
             base.resourceIdInternal = "ProjectSettings";
         }
         void OnUserDataRemoved(string name, object value)
         {
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
                 ShowProperties = null;
-                propertyTreeView.Refresh(this);
-                propertyTreeView.OpenSubEntries(this, true);
+                propertyPage.Refresh(this);
+                propertyPage.OpenSubEntries(this, true);
             }
         }
         void OnUserDataAdded(string name, object value)
         {
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
                 ShowProperties = null;
-                propertyTreeView.Refresh(this);
-                propertyTreeView.OpenSubEntries(this, true);
+                propertyPage.Refresh(this);
+                propertyPage.OpenSubEntries(this, true);
             }
         }
         //private void UpdateModelViews()
@@ -2388,10 +2156,11 @@ namespace CADability
         //    }
         //}
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public virtual void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("Models", models);
@@ -2399,23 +2168,23 @@ namespace CADability
             info.AddValue("AttributeLists", attributeLists);
             info.AddValue("UserData", UserData);
             info.AddValue("SymbolList", symbolList);
-#if !WEBASSEMBLY
-            if (!Settings.GlobalSettings.GetBoolValue("DontSave.System.Drawing", false))
-            {
-                info.AddValue("Layouts", layouts.ToArray()); // Generics erwarten die exakte Version beim Deserialisieren, geht also nicht
-                info.AddValue("GdiViews", gdiViews.ToArray());
-            }
-#endif
+            info.AddValue("Layouts", layouts.ToArray()); // arrays, not lists: generics need the exact version when deserializing
             info.AddValue("ProjectedModels", projectedModels.ToArray());
             info.AddValue("NamedValues", namedValues);
             info.AddValue("FilterList", filterList);
             info.AddValue("AnimatedViews", animatedViews.ToArray());
             info.AddValue("ActiveViewName", activeViewName);
-            if (!Settings.GlobalSettings.GetBoolValue("DontSave.System.Drawing", false))
-            {
-                if (printDocument != null) info.AddValue("DefaultPageSettings", printDocument.DefaultPageSettings);
-            }
+            // the neutral page settings, not the GDI+ PageSettings, which cannot be serialized on .NET Core (issue #412)
+            PageSetup pageSetup = DefaultPageSetup;
+            if (pageSetup != null) info.AddValue("DefaultPageSetup", pageSetup);
         }
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.GetObjectData(IJsonWriteData)"/>: writes the models, the active model, the
+        /// attribute lists, the user data, the symbol list, the projected models, the named values, the filter list, the
+        /// animated views, the name of the active view,
+        /// the layouts, the GDI views and the page settings. This is the content of CADability's project files.
+        /// </summary>
+        /// <param name="data">Receives the data</param>
         public void GetObjectData(IJsonWriteData data)
         {
             data.AddProperty("Models", models);
@@ -2423,24 +2192,25 @@ namespace CADability
             data.AddProperty("AttributeLists", attributeLists);
             data.AddProperty("UserData", UserData);
             data.AddProperty("SymbolList", symbolList);
-#if !WEBASSEMBLY
-            if (!Settings.GlobalSettings.GetBoolValue("DontSave.System.Drawing", false))
-            {
-                data.AddProperty("Layouts", layouts);
-                data.AddProperty("GdiViews", gdiViews);
-            }
-#endif
+            data.AddProperty("Layouts", layouts);
+            // the GDI views of version 1.x were removed in 2.0; an empty list keeps the file usable for 1.x, which expects it
+            data.AddProperty("GdiViews", new List<object>());
             data.AddProperty("ProjectedModels", projectedModels);
             data.AddProperty("NamedValues", namedValues);
             data.AddProperty("FilterList", filterList);
             data.AddProperty("AnimatedViews", animatedViews);
             data.AddProperty("ActiveViewName", activeViewName);
-            if (!Settings.GlobalSettings.GetBoolValue("DontSave.System.Drawing", false))
-            {
-                if (printDocument != null) data.AddProperty("DefaultPageSettings", printDocument.DefaultPageSettings);
-            }
+            // the neutral page settings, not the GDI+ PageSettings, which cannot be serialized on .NET Core (issue #412)
+            PageSetup pageSetup = DefaultPageSetup;
+            if (pageSetup != null) data.AddProperty("DefaultPageSetup", pageSetup);
         }
 
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.SetObjectData(IJsonReadData)"/>: reads the data written by
+        /// <see cref="GetObjectData(IJsonWriteData)"/>. Properties missing in the file get their default values. The object is completed (owner of the attribute
+        /// lists, views, event subscriptions) in the callback <see cref="IJsonSerializeDone.SerializationDone(JsonSerialize)"/>.
+        /// </summary>
+        /// <param name="data">The data to read from</param>
         public void SetObjectData(IJsonReadData data)
         {
             int version = data.Version;
@@ -2449,37 +2219,25 @@ namespace CADability
             attributeLists = data.GetPropertyOrDefault<Hashtable>("AttributeLists");
             UserData = data.GetPropertyOrDefault<UserData>("UserData");
             symbolList = data.GetPropertyOrDefault<GeoObjectList>("SymbolList");
-#if !WEBASSEMBLY
-            try
-            {
-                if (!Settings.GlobalSettings.GetBoolValue("DontSave.System.Drawing", false))
-                {
-                    layouts = data.GetPropertyOrDefault<List<Layout>>("Layouts");
-                    gdiViews = data.GetPropertyOrDefault<List<GDI2DView>>("GdiViews");
-                }
-            }
-            catch (PlatformNotSupportedException) { }
-#endif
+            layouts = data.GetPropertyOrDefault<List<Layout>>("Layouts");
             projectedModels = data.GetPropertyOrDefault<List<ProjectedModel>>("ProjectedModels");
             namedValues = data.GetPropertyOrDefault<NamedValuesProperty>("NamedValues");
             filterList = data.GetPropertyOrDefault<FilterList>("FilterList");
             animatedViews = data.GetPropertyOrDefault<List<AnimatedView>>("AnimatedViews");
             activeViewName = data.GetPropertyOrDefault<string>("ActiveViewName");
-            try
-            {
-                if (!Settings.GlobalSettings.GetBoolValue("DontSave.System.Drawing", false))
-                {
-                    printDocument = new PrintDocument();
-                    printDocument.DefaultPageSettings = data.GetPropertyOrDefault<PageSettings>("DefaultPageSettings");
-                }
-            }
-            catch (PlatformNotSupportedException) { }
+            defaultPageSetup = data.GetPropertyOrDefault<PageSetup>("DefaultPageSetup");
+            if (defaultPageSetup == null && data.HasProperty("DefaultPageSettings")) defaultPageSetup = PageSetup.FromSerialized(data.GetProperty<object>("DefaultPageSettings")); // 1.x
             data.RegisterForSerializationDoneCallback(this);
         }
         void IJsonSerializeDone.SerializationDone(JsonSerialize jsonSerialize)
         {
             foreach (IAttributeList list in attributeLists.Values)
+            {
+                // a list may complete itself in its own callback (the LayerList sorts its layers by name there),
+                // which has to happen before the lists are updated below
+                jsonSerialize.InvokeSerializationDoneCallback(list);
                 list.Owner = this;
+            }
             if (ColorList == null)
             {
                 AttributeListContainer.CloneAttributeList(Settings.GlobalSettings, this, "ColorList", true);
@@ -2513,20 +2271,14 @@ namespace CADability
                 m.GeoObjectDidChangeEvent += new ChangeDelegate(OnGeoObjectDidChange);
                 m.NameChangedEvent += new Model.NameChangedDelegate(OnModelNameChanged);
             }
-#if !WEBASSEMBLY
             if (layouts == null) layouts = new List<Layout>();
             foreach (Layout l in layouts)
             {
                 l.project = this;
             }
-#endif
-#if DEBUG
-            IShowProperty[] dbg = namedValues.SubEntries;
-#endif
         }
         #endregion
         #region ICommandHandler Members
-#if !WEBASSEMBLY
         private void OnNewLayout()
         {
             int i = 1;
@@ -2554,15 +2306,14 @@ namespace CADability
             // pr.PrependModOp(trn*scl);
             pr.SetPlacement(f, l.PaperWidth / 2.0 - f * ext.Width / 2.0, l.PaperHeight / 2.0 - f * ext.Height / 2.0);
             int ind = this.AddLayout(l);
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
                 ShowProperties = null;
-                propertyTreeView.Refresh(this);
-                propertyTreeView.OpenSubEntries(this, true);
+                propertyPage.Refresh(this);
+                propertyPage.OpenSubEntries(this, true);
             }
             if (ViewChangedEvent != null) ViewChangedEvent(this, null);
         }
-#endif
         private string GetNewModelViewName()
         {
             int i = 1;
@@ -2574,29 +2325,6 @@ namespace CADability
             }
             return name;
         }
-#if !WEBASSEMBLY
-        internal string GetNewGDI2DViewName()
-        {
-            int i = 1;
-            string name = StringTable.GetFormattedString("GDI2DView.Default.Name", i);
-            bool found = false;
-            do
-            {
-                found = false;
-                for (int j = 0; j < gdiViews.Count; j++)
-                {
-                    if (gdiViews[j].Name == name)
-                    {
-                        found = true;
-                        ++i;
-                        name = StringTable.GetFormattedString("GDI2DView.Default.Name", i);
-                        break;
-                    }
-                }
-            } while (found);
-            return name;
-        }
-#endif
         internal string GetNewAnimatedViewName()
         {
             int i = 1;
@@ -2611,7 +2339,7 @@ namespace CADability
                     {
                         found = true;
                         ++i;
-                        name = StringTable.GetFormattedString("GDI2DView.Default.Name", i);
+                        name = StringTable.GetFormattedString("AnimatedView.Default.Name", i);
                         break;
                     }
                 }
@@ -2628,11 +2356,11 @@ namespace CADability
             int ind = AddProjectedModel(name, m, new Projection(Projection.StandardProjection.FromTop));
             // komisch: die ProjectedModel und Layouts stehen nicht beim Projekt, spielen also hier keine Rolle
             // folgendes ist also unnötig:
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
                 ShowProperties = null;
-                propertyTreeView.Refresh(this);
-                propertyTreeView.OpenSubEntries(this, true);
+                propertyPage.Refresh(this);
+                propertyPage.OpenSubEntries(this, true);
             }
             if (ViewChangedEvent != null) ViewChangedEvent(this, null);
         }
@@ -2650,17 +2378,14 @@ namespace CADability
                     OnNewModelView();
                     return true;
                 case "MenuId.View.NewAnimatedView":
-                case "MenuId.View.NewGDIView":
                     if (base.Frame != null)
                     {
                         (Frame as ICommandHandler).OnCommand(MenuId); // wird dort ausgeführt
                     }
                     return true;
-#if !WEBASSEMBLY
                 case "MenuId.View.Layout.NewLayout":
                     OnNewLayout();
                     return true;
-#endif
             }
             return false;
         }
@@ -2680,10 +2405,6 @@ namespace CADability
         void ICommandHandler.OnSelected(MenuWithHandler selectedMenuItem, bool selected) { }
         #endregion
         #region IEnumerable
-        public void Add(object toAdd)
-        {
-            throw new NotImplementedException();
-        }
         IEnumerator IEnumerable.GetEnumerator()
         {
             return models.GetEnumerator();
@@ -2754,7 +2475,6 @@ namespace CADability
                 m.GeoObjectDidChangeEvent += new ChangeDelegate(OnGeoObjectDidChange);
                 m.NameChangedEvent += new Model.NameChangedDelegate(OnModelNameChanged);
             }
-#if !WEBASSEMBLY
             if (ser_layouts != null)
             {
                 layouts = new List<Layout>(ser_layouts);
@@ -2768,7 +2488,6 @@ namespace CADability
             {
                 l.project = this;
             }
-#endif
             if (ser_projectedModels != null)
             {
                 projectedModels = new List<ProjectedModel>(ser_projectedModels);
@@ -2792,19 +2511,51 @@ namespace CADability
             {
                 animatedViews = new List<AnimatedView>();
             }
-#if !WEBASSEMBLY
-            if (ser_gdiViews != null)
-            {
-                gdiViews = new List<GDI2DView>(ser_gdiViews);
-                ser_gdiViews = null;
-            }
-            else
-            {
-                gdiViews = new List<GDI2DView>();
-            }
-#endif
         }
 
         #endregion
+
+        /// <summary>
+        /// It shows the progress bar during reading/writing a drawing file.
+        /// </summary>
+        private class UIProgressBar : DXF.IDxfProgress, IJsonProgress
+        {
+            string _text = null; //Text in the progress bar.
+            double _increment = 1; //Increment value of the progress bar for each executed step. When all steps are completed it is 100.
+            double _offset = 0; //Progress bar offset value >=0 <100. Used if reading/writing is done in more than one phase.
+            int _step = 0; //Current step value.
+            double _currentPercentualPosition = 0; //Current position of the progress bar.
+
+
+            public UIProgressBar(string text)
+            {
+                _text = text;
+            }
+
+            public void SetStepIncrement(double increment)
+            {
+                _step = 0;
+                _increment = increment;
+                _offset = _currentPercentualPosition;
+            }
+
+            public void DoStep(int doneSteps = 1)
+            {
+                _step += doneSteps;
+                double percentual = Math.Min(100, Math.Round(_offset + _increment * _step, 1));
+                if (percentual > _currentPercentualPosition) //Without this import will be slower.
+                {
+                    FrameImpl.MainFrame?.UIService.ShowProgressBar(true, percentual, _text);
+                    //Debug.WriteLine($"ProgressStatus={percentual}");
+                }
+                _currentPercentualPosition = percentual;
+            }
+
+            public void SetCompleted()
+            {
+                FrameImpl.MainFrame?.UIService.ShowProgressBar(false);
+                //Debug.WriteLine($"ProgressStatus=completed");
+            }
+        }
     }
 }

@@ -4,14 +4,8 @@ using CADability.Shapes;
 using CADability.UserInterface;
 using System;
 using System.Collections.Generic;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Threading;
@@ -20,13 +14,15 @@ namespace CADability.GeoObject
 {
     /// <summary>
     /// A bitmap as a rectangular or rhombiod face in 3D space. This object is mainly used for illustration or 
-    /// as a background in a model. It is a GeoObject and may be part of a model. It is defined by the bitmap 
-    /// bits and the location in space.
+    /// as a background in a model. It is a GeoObject and may be part of a model. It is defined by the image and the
+    /// location in space. The image is kept as the bytes of a PNG, JPEG, GIF or BMP file (<see cref="ImageData"/>), which
+    /// is also what project files contain; the kernel does not decode it (issue #412).
     /// </summary>
     [Serializable()]
     public class Picture : IGeoObjectImpl, ISerializable
     {
-        private Bitmap bitmap;
+        private byte[] imageData; // the bytes of the image file, null for no image
+        private RasterImage image; // imageData for painting, created on demand; the paint interface caches the decoded image per instance
         private GeoPoint location;
         private GeoVector directionWidth, directionHeight;
         #region polymorph construction
@@ -60,6 +56,10 @@ namespace CADability.GeoObject
         /// </summary>
         public static event ConstructedDelegate Constructed;
         #endregion
+        /// <summary>
+        /// Protected constructor: raises <see cref="Constructed"/>. Use <see cref="Construct"/> to create a picture and
+        /// <see cref="Set(byte[], GeoPoint, GeoVector, GeoVector)"/> to define it.
+        /// </summary>
         protected Picture()
         {
             Constructed?.Invoke(this);
@@ -69,38 +69,70 @@ namespace CADability.GeoObject
         //    System.Diagnostics.Trace.WriteLine("Destruktor von Picture");
         //}
         /// <summary>
-        /// Sets the Data of the Bitmap.
+        /// Sets the image and the position of the picture.
         /// </summary>
-        /// <param name="bitmap">The bitmap to be displayed</param>
-        /// <param name="location">Position where the lower left point of the bitmap will be displayed</param>
-        /// <param name="directionWidth">Vector specifying the baseline of the bitmap</param>
-        /// <param name="directionHeight">Vector specifying the left side of the bitmap</param>
-        public void Set(Bitmap bitmap, GeoPoint location, GeoVector directionWidth, GeoVector directionHeight)
+        /// <param name="imageData">The bytes of a PNG, JPEG, GIF or BMP file, e.g. from <see cref="File.ReadAllBytes(string)"/>;
+        /// null for no image. The array is kept, so it must not be changed afterwards.</param>
+        /// <param name="location">Position where the lower left point of the image will be displayed</param>
+        /// <param name="directionWidth">Vector specifying the baseline of the image</param>
+        /// <param name="directionHeight">Vector specifying the left side of the image</param>
+        /// <exception cref="ArgumentException">The data is not a PNG, JPEG, GIF or BMP file</exception>
+        public void Set(byte[] imageData, GeoPoint location, GeoVector directionWidth, GeoVector directionHeight)
         {
+            EncodedImage.Validate(imageData, nameof(imageData));
             using (new Changing(this))
             {
-                this.bitmap = bitmap;
+                SetImage(imageData, null);
                 this.location = location;
                 this.directionWidth = directionWidth;
                 this.directionHeight = directionHeight;
             }
         }
         /// <summary>
-        /// The bitmap, the contents of the Picture
+        /// The image of the picture as the bytes of a PNG, JPEG, GIF or BMP file, null if the picture has no image. This is
+        /// what project files contain. The array must not be changed; set a new array instead. Setting it raises the change
+        /// events and is undoable.
         /// </summary>
-        public Bitmap Bitmap
+        /// <exception cref="ArgumentException">The data is not a PNG, JPEG, GIF or BMP file</exception>
+        public byte[] ImageData
         {
             get
             {
-                return bitmap;
+                return imageData;
             }
             set
             {
+                EncodedImage.Validate(value, nameof(value));
                 using (new Changing(this))
                 {
-                    bitmap = value;
+                    SetImage(value, null);
                 }
             }
+        }
+        /// <summary>
+        /// The width of the image in pixels, read from the header of <see cref="ImageData"/>; 0 without an image.
+        /// </summary>
+        public int PixelWidth => EncodedImage.TryGetSize(imageData, out int width, out _) ? width : 0;
+        /// <summary>
+        /// The height of the image in pixels, read from the header of <see cref="ImageData"/>; 0 without an image.
+        /// </summary>
+        public int PixelHeight => EncodedImage.TryGetSize(imageData, out _, out int height) ? height : 0;
+        /// <summary>
+        /// Width divided by height of the image in pixels, 1 without an image.
+        /// </summary>
+        private double AspectRatio => PixelWidth > 0 && PixelHeight > 0 ? PixelWidth / (double)PixelHeight : 1.0;
+        private void SetImage(byte[] data, RasterImage forPainting)
+        {
+            imageData = data;
+            image = forPainting;
+        }
+        /// <summary>
+        /// The image to paint, null without an image or when the image data cannot be read.
+        /// </summary>
+        private RasterImage ImageForPainting()
+        {
+            if (image == null && imageData != null && EncodedImage.TryGetSize(imageData, out _, out _)) image = RasterImage.Wrap(imageData);
+            return image;
         }
         /// <summary>
         /// Position of the lower left point of the bitmap
@@ -153,12 +185,20 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// Sets the height of the picture, i.e. the length of <see cref="DirectionHeight"/>, to <paramref name="l"/> (in
+        /// world units), keeping its direction. With <paramref name="keepAspectRatio"/> the width is adjusted as well, so
+        /// that the picture keeps the aspect ratio of the bitmap's pixels. A value of 0 is ignored. Raises the change events
+        /// and is undoable.
+        /// </summary>
+        /// <param name="l">the new height</param>
+        /// <param name="keepAspectRatio">true to also set the width according to the aspect ratio of the bitmap</param>
         public void SetHeight(double l, bool keepAspectRatio)
         {
             if (l == 0.0) return;
             using (new Changing(this))
             {
-                double ar = Bitmap.Width / (double)Bitmap.Height;
+                double ar = AspectRatio;
                 directionHeight = l * directionHeight.Normalized;
                 if (keepAspectRatio)
                 {
@@ -166,12 +206,20 @@ namespace CADability.GeoObject
                 }
             }
         }
+        /// <summary>
+        /// Sets the width of the picture, i.e. the length of <see cref="DirectionWidth"/>, to <paramref name="l"/> (in
+        /// world units), keeping its direction. With <paramref name="keepAspectRatio"/> the height is adjusted as well, so
+        /// that the picture keeps the aspect ratio of the bitmap's pixels. A value of 0 is ignored. Raises the change events
+        /// and is undoable.
+        /// </summary>
+        /// <param name="l">the new width</param>
+        /// <param name="keepAspectRatio">true to also set the height according to the aspect ratio of the bitmap</param>
         public void SetWidth(double l, bool keepAspectRatio)
         {
             if (l == 0.0) return;
             using (new Changing(this))
             {
-                double ar = Bitmap.Width / (double)Bitmap.Height;
+                double ar = AspectRatio;
                 directionWidth = l * directionWidth.Normalized;
                 if (keepAspectRatio)
                 {
@@ -180,52 +228,16 @@ namespace CADability.GeoObject
             }
         }
         /// <summary>
-        /// The path where the Bitmap is located. This value is not used by the Picture object and may have any content.
+        /// The path where the image file is located. This value is not used by the Picture object and may have any content.
         /// Usually it is the path and filename, especially when the object is being generated interactively 
-        /// by CADability's user interface. Setting the value does NOT load the specified bitmap. This must be done
-        /// separately by setting the <see cref="Bitmap"/> property
+        /// by CADability's user interface. Setting the value does NOT load the specified image. This must be done
+        /// separately by setting the <see cref="ImageData"/> property. When an old project file has a picture whose image
+        /// cannot be read, the picture is loaded from this path, if the file exists.
         /// </summary>
         public string Path { get; set; }
 
-        /// <summary>
-        /// Clips the bitmap according to the provided shape and plane. The BitmapBits are replaced by
-        /// transparent pixels, the original bits are lost. Setting another clip area doesn't restore already clipped
-        /// pixels. (Of course undo restores the original bitmap bits)
-        /// </summary>
-        /// <param name="plane">The plane as a reference system for the shape</param>
-        /// <param name="shape">The shape for the clip operation</param>
-        public void Clip(Plane plane, CompoundShape shape)
-        {
-#if !WEBASSEMBLY
-            Plane pln = new Plane(location, directionWidth, directionHeight);
-            CompoundShape prsh = shape.Project(plane, pln);
-            ModOp2D m = ModOp2D.Scale(bitmap.Width / directionWidth.Length, -bitmap.Height / directionHeight.Length);
-            prsh = prsh.GetModified(m);
-            m = ModOp2D.Translate(0, bitmap.Height);
-            prsh = prsh.GetModified(m);
-            GraphicsPath gp = prsh.CreateGraphicsPath();
-            using (new Changing(this))
-            {
-                Region rg = new Region(gp);
-                Bitmap clone = bitmap.Clone() as Bitmap;
-                Graphics graphics = Graphics.FromImage(bitmap);
-                graphics.Clear(Color.FromArgb(0, 0, 0, 0));
-                graphics.SetClip(rg, CombineMode.Replace);
-                graphics.DrawImage(clone, new System.Drawing.Point(0, 0));
-                graphics.Dispose();
-            }
-#endif
-        }
-
-        public void SetBitmapNoUndo(Bitmap bmp)
-        {
-            bitmap = bmp;
-        }
         #region IGeoObject override
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Modify (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
+        /// <inheritdoc/>
         public override void Modify(ModOp m)
         {
             using (new Changing(this, "ModifyInverse", m))
@@ -235,24 +247,17 @@ namespace CADability.GeoObject
                 directionWidth = m * directionWidth;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IGeoObject Clone()
         {
             Picture res = Picture.Construct();
             res.location = location;
-            if (bitmap != null) res.bitmap = bitmap.Clone() as Bitmap;
-            else res.bitmap = null;
+            res.imageData = imageData; // never changed in place, so it can be shared
             res.directionWidth = directionWidth;
             res.directionHeight = directionHeight;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.CopyGeometry (IGeoObject)"/>
-        /// </summary>
-        /// <param name="toCopyFrom"></param>
+        /// <inheritdoc/>
         public override void CopyGeometry(IGeoObject toCopyFrom)
         {
             using (new Changing(this))
@@ -260,108 +265,69 @@ namespace CADability.GeoObject
                 if (!(toCopyFrom is Picture from)) 
                     return;
                 this.location = from.location;
-                this.bitmap = from.bitmap;
+                SetImage(from.imageData, from.image);
                 this.directionWidth = from.directionWidth;
                 this.directionHeight = from.directionHeight;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override BoundingRect GetExtent(Projection projection, ExtentPrecision extentPrecision)
         {
             BoundingRect res = new BoundingRect(projection.ProjectUnscaled(location), projection.ProjectUnscaled(location + directionWidth), projection.ProjectUnscaled(location + directionHeight), projection.ProjectUnscaled(location + directionWidth + directionHeight));
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetBoundingCube ()"/>
-        /// </summary>
-        /// <returns></returns>
-        public override BoundingCube GetBoundingCube()
+        /// <inheritdoc/>
+        public override BoundingBox GetBoundingBox()
         {
-            return new BoundingCube(location, location + directionWidth, location + directionHeight, location + directionWidth + directionHeight);
+            return new BoundingBox(location, location + directionWidth, location + directionHeight, location + directionWidth + directionHeight);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3D (IPaintTo3D)"/>
-        /// </summary>
-        /// <param name="paintTo3D"></param>
+        /// <inheritdoc/>
         public override void PaintTo3D(IPaintTo3D paintTo3D)
         {
-            paintTo3D.RectangularBitmap(bitmap, location, directionWidth, directionHeight);
+            RasterImage bitmap = ImageForPainting();
+            if (bitmap != null) paintTo3D.RectangularBitmap(bitmap, location, directionWidth, directionHeight);
+            else
+            {   // no image (or one that cannot be read): the outline shows where the picture is
+                paintTo3D.Polyline(new GeoPoint[] { location, location + directionWidth, location + directionWidth + directionHeight, location + directionHeight, location });
+            }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PrePaintTo3D (IPaintTo3D)"/>
-        /// </summary>
-        /// <param name="paintTo3D"></param>
+        /// <inheritdoc/>
         public override void PrePaintTo3D(IPaintTo3D paintTo3D)
         {
-            paintTo3D.PrepareBitmap(bitmap);
+            RasterImage bitmap = ImageForPainting();
+            if (bitmap != null) paintTo3D.PrepareBitmap(bitmap);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PrepareDisplayList (double)"/>
-        /// </summary>
-        /// <param name="precision"></param>
+        /// <inheritdoc/>
         public override void PrepareDisplayList(double precision)
         {
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.PaintTo3DList (IPaintTo3D, ICategorizedDislayLists)"/>
-        /// </summary>
-        /// <param name="paintTo3D"></param>
-        /// <param name="lists"></param>
-        public override void PaintTo3DList(IPaintTo3D paintTo3D, ICategorizedDislayLists lists)
+        /// <inheritdoc/>
+        public override void PaintTo3DList(IPaintTo3D paintTo3D, ICategorizedDisplayLists lists)
         {
             PrePaintTo3D(paintTo3D);
             lists.Add(this.Layer, true, false, this);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetShowProperties (IFrame)"/>
-        /// </summary>
-        /// <param name="frame"></param>
-        /// <returns></returns>
-        public override IPropertyEntry GetShowProperties(IFrame frame)
+        /// <inheritdoc/>
+        public override IPropertyEntry GetPropertyEntry(IFrame frame)
         {
             return new ShowPropertyPicture(this, frame);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetQuadTreeItem (Projection, ExtentPrecision)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="extentPrecision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IQuadTreeInsertableZ GetQuadTreeItem(Projection projection, ExtentPrecision extentPrecision)
         {
             return null;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.GetExtent (double)"/>
-        /// </summary>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override BoundingCube GetExtent(double precision)
+        /// <inheritdoc/>
+        public override BoundingBox GetExtent(double precision)
         {
-            return new BoundingCube(location, location + directionWidth, location + directionWidth + directionHeight, location + directionHeight);
+            return new BoundingBox(location, location + directionWidth, location + directionWidth + directionHeight, location + directionHeight);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (ref BoundingCube, double)"/>
-        /// </summary>
-        /// <param name="cube"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
-        public override bool HitTest(ref BoundingCube cube, double precision)
+        /// <inheritdoc/>
+        public override bool HitTest(ref BoundingBox cube, double precision)
         {
             return cube.Interferes(new GeoPoint[] { location, location + directionWidth, location + directionWidth + directionHeight, location + directionHeight }, new int[] { 0, 1, 2, 0, 2, 3 });
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection, BoundingRect, bool)"/>
-        /// </summary>
-        /// <param name="projection"></param>
-        /// <param name="rect"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection projection, BoundingRect rect, bool onlyInside)
         {
             if (onlyInside)
@@ -375,27 +341,16 @@ namespace CADability.GeoObject
                 return clr.ParallelogramHitTest(projection.ProjectUnscaled(location), projection.ProjectUnscaled(directionWidth), projection.ProjectUnscaled(directionHeight));
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.HitTest (Projection.PickArea, bool)"/>
-        /// </summary>
-        /// <param name="area"></param>
-        /// <param name="onlyInside"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(Projection.PickArea area, bool onlyInside)
         {
-            return BoundingCube.UnitBoundingCube.Interferes(new GeoPoint[] { area.ToUnitBox * location,
+            return BoundingBox.UnitCube.Interferes(new GeoPoint[] { area.ToUnitBox * location,
                 area.ToUnitBox * (location + directionWidth),
                 area.ToUnitBox * (location + directionWidth + directionHeight),
                 area.ToUnitBox * (location + directionHeight) },
                 new int[] { 0, 1, 2, 0, 2, 3 });
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.IGeoObjectImpl.Position (GeoPoint, GeoVector, double)"/>
-        /// </summary>
-        /// <param name="fromHere"></param>
-        /// <param name="direction"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double Position(GeoPoint fromHere, GeoVector direction, double precision)
         {
             try
@@ -409,6 +364,7 @@ namespace CADability.GeoObject
                 return double.MaxValue;
             }
         }
+        /// <inheritdoc/>
         public override void FindSnapPoint(SnapPointFinder spf)
         {
             if (spf.SnapToFaceSurface)
@@ -439,46 +395,108 @@ namespace CADability.GeoObject
                 spf.Check(location + directionWidth + directionHeight, this, SnapPointFinder.DidSnapModes.DidSnapToObjectSnapPoint);
             }
         }
+        /// <inheritdoc/>
         public override Style.EDefaultFor PreferredStyle => Style.EDefaultFor.Text;
         #endregion
 
         #region ISerializable Members
+        /// <summary>
+        /// Constructor required by deserialization
+        /// </summary>
+        /// <param name="info">SerializationInfo</param>
+        /// <param name="context">StreamingContext</param>
         protected Picture(SerializationInfo info, StreamingContext context)
             : base(info, context)
         {
-            bitmap = info.GetValue("Bitmap", typeof(Bitmap)) as Bitmap;
             location = (GeoPoint)info.GetValue("Location", typeof(GeoPoint));
             directionWidth = (GeoVector)info.GetValue("DirectionWidth", typeof(GeoVector));
             directionHeight = (GeoVector)info.GetValue("DirectionHeight", typeof(GeoVector));
             Path = info.GetString("Path");
+            imageData = ReadImage(info, Path, "Picture");
         }
+        /// <summary>
+        /// The image of a picture or icon from a project file: "ImageData" (the image file as Base64) since #412 step 7, or
+        /// "Bitmap" (a serialized GDI+ bitmap) in files of CADability 1.x up to then. When the image cannot be read, the file
+        /// at <paramref name="path"/> is loaded instead, if there is one.
+        /// </summary>
+        internal static byte[] ReadImage(SerializationInfo info, string path, string objectName)
+        {
+            byte[] data = null;
+            bool found = false;
+            foreach (SerializationEntry entry in info)
+            {
+                if (entry.Name == "ImageData")
+                {
+                    found = entry.Value != null; // null: saved without an image
+                    if (entry.Value is string base64) data = Convert.FromBase64String(base64);
+                    else data = entry.Value as byte[];
+                }
+                else if (entry.Name == "Bitmap")
+                {
+                    found = true;
+                    try
+                    {
+                        data = EncodedImage.FromSerialized(entry.Value);
+                    }
+                    catch (Exception e) when (!(e is ThreadAbortException) && !(e is OutOfMemoryException))
+                    {
+                        data = null;
+                    }
+                }
+            }
+            if (data != null && EncodedImage.TryGetSize(data, out _, out _)) return data;
+            if (!found) return null; // an object without an image
+            if (!string.IsNullOrEmpty(path))
+            {
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        System.Diagnostics.Trace.TraceWarning($"{objectName}: the image in the project file cannot be read, it is loaded from \"{path}\".");
+                        return ReadImageFile(path);
+                    }
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is NotSupportedException)
+                {
+                }
+            }
+            if (data != null) System.Diagnostics.Trace.TraceWarning($"{objectName}: the image in the project file is not a PNG, JPEG, GIF or BMP file and cannot be shown.");
+            else System.Diagnostics.Trace.TraceWarning($"{objectName}: the image in the project file cannot be read and there is no file \"{path}\".");
+            return data;
+        }
+        /// <inheritdoc/>
         public override void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             base.GetObjectData(info, context);
-            info.AddValue("Bitmap", bitmap);
+            // Base64 rather than byte[]: JsonSerialize writes every element of an array as an object of its own
+            info.AddValue("ImageData", imageData == null ? null : Convert.ToBase64String(imageData));
             info.AddValue("Location", location);
             info.AddValue("DirectionWidth", directionWidth);
             info.AddValue("DirectionHeight", directionHeight);
             info.AddValue("Path", Path);
         }
         #endregion
-        internal static Bitmap CopyFrom(string filePath)
+        /// <summary>
+        /// The bytes of an image file for <see cref="ImageData"/>: a PNG, JPEG, GIF or BMP file. The file is closed when this
+        /// method returns.
+        /// </summary>
+        /// <exception cref="ArgumentException">The file is not a PNG, JPEG, GIF or BMP file</exception>
+        internal static byte[] ReadImageFile(string filePath)
         {
-            //open file from the disk (file path is the path to the file to be opened)
-            using (FileStream fileStream = File.OpenRead(filePath))
-            {
-                //create new MemoryStream object
-                MemoryStream memStream = new MemoryStream();
-                memStream.SetLength(fileStream.Length);
-                //read file to MemoryStream
-                fileStream.Read(memStream.GetBuffer(), 0, (int)fileStream.Length);
-                return new Bitmap(memStream);
-            }
+            byte[] data = File.ReadAllBytes(filePath);
+            if (EncodedImage.TryGetSize(data, out _, out _)) return data;
+            throw new ArgumentException("\"" + filePath + "\" is not a PNG, JPEG, GIF or BMP file.", nameof(filePath));
         }
 
     }
 
 
+    /// <summary>
+    /// Property entry that shows and edits a <see cref="Picture"/> in the property grid: the location, the width and
+    /// height (optionally keeping the aspect ratio of the bitmap), the two direction vectors (optionally kept
+    /// perpendicular), the file path and the attributes. Location and directions have hotspots in the drawing area.
+    /// It is returned by <see cref="Picture.GetPropertyEntry(IFrame)"/>.
+    /// </summary>
     public class ShowPropertyPicture : PropertyEntryImpl, ICommandHandler, IGeoObjectShowProperty, IDisplayHotSpots
     {
         private readonly IPropertyEntry[] attributeProperties; // Display for the attributes (layer, color, etc.)
@@ -495,6 +513,11 @@ namespace CADability.GeoObject
         private readonly GeoVectorHotSpot dirWidthHotSpot; // Hotspot for direction
         private readonly GeoVectorHotSpot dirHeightHotSpot; // Hotspot for direction
 
+        /// <summary>
+        /// Creates the property entry for the picture <paramref name="picture"/>.
+        /// </summary>
+        /// <param name="picture">the picture to show</param>
+        /// <param name="frame">the frame the property grid belongs to</param>
         public ShowPropertyPicture(Picture picture, IFrame frame) : base(frame)
         {
             this.picture = picture;
@@ -530,7 +553,7 @@ namespace CADability.GeoObject
 
             path.SetContextMenu("MenuId.Picture.Path", this);
             keepAspectRatio = new BooleanProperty("Picture.KeepAspectRatio", "YesNo.Values");
-            double p = picture.DirectionWidth.Length / picture.Bitmap.Width * picture.Bitmap.Height / picture.DirectionHeight.Length;
+            double p = picture.DirectionWidth.Length / Math.Max(1, picture.PixelWidth) * Math.Max(1, picture.PixelHeight) / picture.DirectionHeight.Length;
             keepAspectRatio.BooleanValue = Math.Abs(1.0 - p) < 1e-6;
             keepAspectRatio.BooleanChangedEvent += OnKeepAspectRatioChanged;
             rectangular = new BooleanProperty("Picture.Rectangular", "YesNo.Values");
@@ -542,11 +565,20 @@ namespace CADability.GeoObject
             dirHeightHotSpot.Position = picture.Location + picture.DirectionHeight;
         }
 
+        /// <summary>
+        /// Width / height of the picture's image in pixels (<paramref name="widthByHeight"/>), or height / width; 1 without
+        /// an image.
+        /// </summary>
+        internal static double PixelRatio(Picture picture, bool widthByHeight)
+        {
+            if (picture.PixelWidth <= 0 || picture.PixelHeight <= 0) return 1.0;
+            return widthByHeight ? picture.PixelWidth / (double)picture.PixelHeight : picture.PixelHeight / (double)picture.PixelWidth;
+        }
         private void OnKeepAspectRatioChanged(object sender, bool newValue)
         {
             if (keepAspectRatio.BooleanValue)
             {
-                picture.DirectionHeight = picture.DirectionWidth.Length * picture.Bitmap.Height / picture.Bitmap.Width * picture.DirectionHeight.Normalized;
+                picture.DirectionHeight = picture.DirectionWidth.Length * PixelRatio(picture, false) * picture.DirectionHeight.Normalized;
             }
         }
 
@@ -592,29 +624,20 @@ namespace CADability.GeoObject
                 HotspotChangedEvent(dirHeightHotSpot, HotspotChangeMode.Moved);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="PropertyEntryImpl.Added (IPropertyPage)"/>
-        /// </summary>
-        /// <param name="propertyTreeView"></param>
+        /// <inheritdoc/>
         public override void Added(IPropertyPage propertyTreeView)
         {
             picture.DidChangeEvent += new ChangeDelegate(OnGeoObjectDidChange);
             base.Added(propertyTreeView);
             OnGeoObjectDidChange(picture, null); // reactivate HotSpots
         }
-        /// <summary>
-        /// Overrides <see cref="PropertyEntryImpl.Removed (IPropertyPage)"/>
-        /// </summary>
-        /// <param name="propertyTreeView"></param>
+        /// <inheritdoc/>
         public override void Removed(IPropertyPage propertyTreeView)
         {
             picture.DidChangeEvent -= new ChangeDelegate(OnGeoObjectDidChange);
             base.Removed(propertyTreeView);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.UserInterface.IShowPropertyImpl.Opened (bool)"/>
-        /// </summary>
-        /// <param name="isOpen"></param>
+        /// <inheritdoc/>
         public override void Opened(bool isOpen)
         {	
             // Used to show or hide the hotspots when the sub-properties
@@ -637,8 +660,10 @@ namespace CADability.GeoObject
             }
             base.Opened(isOpen);
         }
+        /// <inheritdoc/>
         public override PropertyEntryType Flags => PropertyEntryType.GroupTitle | PropertyEntryType.HasSubEntries | PropertyEntryType.ContextMenu | PropertyEntryType.Selectable;
 
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -684,7 +709,7 @@ namespace CADability.GeoObject
                 }
                 if (keepAspectRatio.BooleanValue)
                 {
-                    picture.DirectionWidth = picture.DirectionHeight.Length / picture.Bitmap.Height * picture.Bitmap.Width * picture.DirectionWidth.Normalized;
+                    picture.DirectionWidth = picture.DirectionHeight.Length * PixelRatio(picture, true) * picture.DirectionWidth.Normalized;
                 }
             }
         }
@@ -707,7 +732,7 @@ namespace CADability.GeoObject
                 }
                 if (keepAspectRatio.BooleanValue)
                 {
-                    picture.DirectionHeight = picture.DirectionWidth.Length * picture.Bitmap.Height / picture.Bitmap.Width * picture.DirectionHeight.Normalized;
+                    picture.DirectionHeight = picture.DirectionWidth.Length * PixelRatio(picture, false) * picture.DirectionHeight.Normalized;
                 }
             }
         }
@@ -759,8 +784,7 @@ namespace CADability.GeoObject
                 case "MenuId.Picture.Path.Reload":
                     try
                     {
-                        Bitmap pix = new Bitmap(picture.Path);
-                        picture.Bitmap = pix;
+                        picture.ImageData = Picture.ReadImageFile(picture.Path);
                     }
                     catch (Exception e)
                     {
@@ -776,8 +800,7 @@ namespace CADability.GeoObject
                         {
                             try
                             {
-                                Bitmap pix = new Bitmap(fileName);
-                                picture.Bitmap = pix;
+                                picture.ImageData = Picture.ReadImageFile(fileName);
                                 picture.Path = fileName;
                             }
                             catch (Exception e)
@@ -808,7 +831,7 @@ namespace CADability.GeoObject
         #endregion
         #region IGeoObjectShowProperty Members
         
-        event CreateContextMenueDelegate IGeoObjectShowProperty.CreateContextMenueEvent
+        event CreateContextMenuDelegate IGeoObjectShowProperty.CreateContextMenuEvent
         {
             add { }
             remove { }
@@ -826,10 +849,13 @@ namespace CADability.GeoObject
 
         #endregion
         #region IDisplayHotSpots Members
-        public event CADability.HotspotChangedDelegate HotspotChangedEvent;
         /// <summary>
-        /// Implements <see cref="CADability.IDisplayHotSpots.ReloadProperties ()"/>
+        /// Raised when the hotspots of this entry (location and directions of the picture) are to be shown, hidden,
+        /// selected or deselected: when the entry is opened or closed and when one of its sub-entries is selected. The
+        /// handler gets the hotspot and the kind of change, see <see cref="IDisplayHotSpots"/>.
         /// </summary>
+        public event CADability.HotspotChangedDelegate HotspotChangedEvent;
+        /// <inheritdoc/>
         public void ReloadProperties()
         {
             base.propertyPage.Refresh(this);

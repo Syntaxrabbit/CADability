@@ -37,7 +37,7 @@ namespace CADability.UserInterface
 
             radiusProperty = new LengthProperty(Frame, "Circle.Radius");
             radiusProperty.OnGetValue = OnGetRadius;
-			radiusProperty.OnSetValue = OnSetRadius;
+            radiusProperty.OnSetValue = OnSetRadius;
             radiusProperty.ModifyWithMouse += ModifyRadiusWithMouse;
             radiusProperty.PropertyEntryChangedStateEvent+= OnStateChanged;
             radiusHotSpots = new LengthHotSpot[4];
@@ -63,7 +63,7 @@ namespace CADability.UserInterface
 
             diameterProperty = new LengthProperty(Frame, "Circle.Diameter");
             diameterProperty.OnGetValue = OnGetDiameter;
-			diameterProperty.OnSetValue = OnSetDiameter;
+            diameterProperty.OnSetValue = OnSetDiameter;
             diameterProperty.ModifyWithMouse += ModifyRadiusWithMouse;
             diameterProperty.PropertyEntryChangedStateEvent+= OnStateChanged;
 
@@ -78,7 +78,7 @@ namespace CADability.UserInterface
                 startAngleHotSpot.Position = circle.StartPoint;
 
                 endAngleProperty = new AngleProperty(Frame, "Arc.EndAngle");
-				endAngleProperty.OnGetValue = OnGetEndAngle;
+                endAngleProperty.OnGetValue = OnGetEndAngle;
                 endAngleProperty.OnSetValue = OnSetEndAngle;
                 endAngleProperty.ModifyWithMouse += ModifyEndAngleWithMouse;
                 endAngleProperty.PropertyEntryChangedStateEvent+= OnStateChanged;
@@ -106,7 +106,7 @@ namespace CADability.UserInterface
                 {
                     startAngleProperty = new AngleProperty(Frame, "Arc.StartAngle");
                     startAngleProperty.OnGetValue = OnGetStartAngle;
-					startAngleProperty.OnSetValue = OnSetStartAngle;
+                    startAngleProperty.OnSetValue = OnSetStartAngle;
                     startAngleProperty.ModifyWithMouse += ModifyStartAngleWithMouse;
                     startAngleProperty.PropertyEntryChangedStateEvent+= OnStateChanged;
                     startAngleHotSpot = new AngleHotSpot(startAngleProperty);
@@ -167,8 +167,10 @@ namespace CADability.UserInterface
         }
 
         #region PropertyEntryImpl Overrides
+        /// <inheritdoc/>
         public override PropertyEntryType Flags => PropertyEntryType.ContextMenu | PropertyEntryType.Selectable | PropertyEntryType.GroupTitle | PropertyEntryType.HasSubEntries;
 
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -203,6 +205,7 @@ namespace CADability.UserInterface
             }
         }
 
+        /// <inheritdoc/>
         public override void Opened(bool IsOpen)
         {
             if (HotspotChangedEvent != null)
@@ -229,7 +232,7 @@ namespace CADability.UserInterface
         /// <summary>
         /// Overrides <see cref="PropertyEntryImpl.Removed"/>
         /// </summary>
-        /// <param name="propertyTreeView">the IPropertyTreeView from which it was removed</param>
+        /// <param name="propertyTreeView">the property page from which it was removed</param>
         public override void Removed(IPropertyPage propertyTreeView)
         {
             this.circle.DidChangeEvent -= OnGeoObjectDidChange;
@@ -237,6 +240,7 @@ namespace CADability.UserInterface
             circle.UserData.UserDataRemovedEvent -= OnUserDataAdded;
             base.Removed(propertyTreeView);
         }
+        /// <inheritdoc/>
         public override void Added(IPropertyPage propertyTreeView)
         {
             this.circle.DidChangeEvent += OnGeoObjectDidChange;
@@ -251,13 +255,14 @@ namespace CADability.UserInterface
             propertyPage.Refresh(this);
         }
 
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
             {
                 List<MenuWithHandler> items = new List<MenuWithHandler>(MenuResource.LoadMenuDefinition("MenuId.Object.Ellipse", false, this));
-                CreateContextMenueEvent?.Invoke(this, items);
-                circle.GetAdditionalContextMenue(this, Frame, items);
+                CreateContextMenuEvent?.Invoke(this, items);
+                circle.GetAdditionalContextMenu(this, Frame, items);
                 return items.ToArray();
             }
         }
@@ -369,7 +374,7 @@ namespace CADability.UserInterface
         {
             if (HotspotChangedEvent != null)
             {
-                if (args.EventState == StateChangedArgs.State.Selected || args.EventState == StateChangedArgs.State.SubEntrySelected)
+                if (args.EventState == StateChangedArgs.State.Selected)
                 {
                     if (sender == startPointProperty)
                     {
@@ -474,7 +479,7 @@ namespace CADability.UserInterface
 
         #endregion
         #region IGeoObjectShowProperty Members
-        public event CADability.GeoObject.CreateContextMenueDelegate CreateContextMenueEvent;
+        public event CADability.GeoObject.CreateContextMenuDelegate CreateContextMenuEvent;
         IGeoObject IGeoObjectShowProperty.GetGeoObject()
         {
             return circle;

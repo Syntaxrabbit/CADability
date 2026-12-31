@@ -1,13 +1,8 @@
 ﻿using CADability.Attribute;
 using CADability.GeoObject;
 using CADability.UserInterface;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
@@ -134,10 +129,8 @@ namespace CADability.Actions
             return actualPoint;
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnSetAction ()"/>
-        /// </summary>
-		public override void OnSetAction()
+        /// <inheritdoc/>
+        public override void OnSetAction()
         {
             base.TitleId = "Construct.PolarPoint";
             feedBackLine = Line.Construct();
@@ -171,25 +164,21 @@ namespace CADability.Actions
             base.OnSetAction();
             base.FeedBack.Add(feedBackLine);
         }
+        /// <inheritdoc/>
         public override void OnRemoveAction()
         {
             base.OnRemoveAction();
             Frame.Project.Undo.ClearContext();
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.Action.GetID ()"/>
-        /// </summary>
-        /// <returns></returns>
-		public override string GetID()
+        /// <inheritdoc/>
+        public override string GetID()
         {
             return "Construct.PolarPoint";
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnDone ()"/>
-        /// </summary>
-		public override void OnDone()
+        /// <inheritdoc/>
+        public override void OnDone()
         {
             succeeded = true;
             if (geoPointProperty != null) geoPointProperty.ModifiedByAction(this);

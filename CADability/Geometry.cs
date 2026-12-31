@@ -6,7 +6,7 @@ using MathNet.Numerics.LinearAlgebra.Factorization;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using Wintellect.PowerCollections;
+using System.Linq;
 
 namespace CADability
 {
@@ -33,22 +33,25 @@ namespace CADability
             }
         }
 
+        /// <summary>
+        /// Creates an instance. There is no need to do so, all members of this class are static.
+        /// </summary>
         public Geometry()
         {
         }
 
 
         /// <summary>
-        /// Liefert das Quadrat.
+        /// Returns the square.
         /// </summary>
-        /// <param name=a>Zu quadrierender Wert</param>
+        /// <param name="a">Value to be squared</param>
         internal static double sqr(double a) { return a * a; }
 
         /// <summary>
-        /// "sign liefert den Betrag von a mit dem Vorzeichen von b"
+        /// sign returns the absolute value of a with the sign of b
         /// </summary>
-        /// <param name=a>nur der Betrag wird</param>
-        /// <param name=b>nur das Vorzeichen wird ausgewertet</param>
+        /// <param name="a">only the absolute value is used</param>
+        /// <param name="b">only the sign is evaluated</param>
         internal static double sign(double a, double b)
         {
             if (b < 0)
@@ -57,13 +60,14 @@ namespace CADability
         }
 
         /// <summary>
-        /// Summary of quadgl.
+        /// Computes the real solutions of the quadratic equation a*x^2 + b*x + c = 0.
         /// </summary>
-        /// <param name=a></param>
-        /// <param name=b></param>
-        /// <param name=c></param>
-        /// <param name=x></param>
-        /// <param name=y></param>
+        /// <param name="a">coefficient of x^2</param>
+        /// <param name="b">coefficient of x</param>
+        /// <param name="c">constant term</param>
+        /// <param name="x">receives the first real solution, 0.0 if there is none</param>
+        /// <param name="y">receives the second real solution (equal to x if there is only one), 0.0 if there is none</param>
+        /// <returns>number of real solutions (0, 1 or 2)</returns>
         internal static int quadgl(double a, double b, double c, out double x, out double y)
         {
             double d;
@@ -99,7 +103,8 @@ namespace CADability
                     {
                         x = (-b + Math.Sqrt(d)) / (2 * a);
                         y = (-b - Math.Sqrt(d)) / (2 * a);
-                    };
+                    }
+                    ;
                     if (x == y) return 1;
                     return 2;
                 }
@@ -107,12 +112,13 @@ namespace CADability
         }
 
         /// <summary>
-        /// Summary of ragbq.
+        /// Computes the real solutions of the biquadratic equation a*x^4 + b*x^2 + c = 0.
         /// </summary>
-        /// <param name=a></param>
-        /// <param name=b></param>
-        /// <param name=c></param>
-        /// <param name=x></param>
+        /// <param name="a">coefficient of x^4</param>
+        /// <param name="b">coefficient of x^2</param>
+        /// <param name="c">constant term</param>
+        /// <param name="x">receives the real solutions (at most 4)</param>
+        /// <returns>number of real solutions</returns>
         internal static int ragbq(double a, double b, double c, double[] x)
         // reelle loesungen der biquadratischen gleichung  a*x**4 + b*x**2 + c = 0. 
         {
@@ -144,13 +150,14 @@ namespace CADability
         }
 
         /// <summary>
-        /// ragle3 berechnet die REELLEN Loesungen einer Gleichung 3. Grades
+        /// ragle3 computes the REAL solutions of the cubic equation a*x^3 + b*x^2 + c*x + d = 0
         /// </summary>
-        /// <param name=a></param>
-        /// <param name=b></param>
-        /// <param name=c></param>
-        /// <param name=d></param>
-        /// <param name=x></param>
+        /// <param name="a">coefficient of x^3</param>
+        /// <param name="b">coefficient of x^2</param>
+        /// <param name="c">coefficient of x</param>
+        /// <param name="d">constant term</param>
+        /// <param name="x">receives the real solutions (at most 3)</param>
+        /// <returns>number of real solutions</returns>
         internal static int ragle3(double a, double b, double c, double d, double[] x)
         {
             if (x == null) x = new double[4];
@@ -313,15 +320,18 @@ namespace CADability
         }  // ragle3 
 
         /// <summary>
-        /// ragle4 berechnet die reellen loesungen einer gleichung 4. Grades, 
-        /// maximal 4 Lösungen in x.
+        /// ragle4 computes the real solutions of the quartic equation a*x^4 + b*x^3 + c*x^2 + d*x + e = 0,
+        /// at most 4 solutions in x.
         /// </summary>
-        /// <param name=a></param>
-        /// <param name=b></param>
-        /// <param name=c></param>
-        /// <param name=d></param>
-        /// <param name=e></param>
-        /// <param name=x></param>
+        /// <param name="a">coefficient of x^4</param>
+        /// <param name="b">coefficient of x^3</param>
+        /// <param name="c">coefficient of x^2</param>
+        /// <param name="d">coefficient of x</param>
+        /// <param name="e">constant term</param>
+        /// <param name="x">receives the real solutions (at most 4)</param>
+        /// <param name="newton">true: refine the solutions by a Newton iteration between the extrema of the polynomial,
+        /// false: discard solutions which do not satisfy the equation within <see cref="Precision.eps"/></param>
+        /// <returns>number of real solutions</returns>
         internal static int ragle4(double a, double b, double c, double d, double e, double[] x, bool newton = false)
         {
             if (x == null) x = new double[4]; // stimmt das mit 4 Lösungen ?
@@ -480,15 +490,16 @@ namespace CADability
             return nl;
         }  // ragle4 
         /// <summary>
-        /// Lösung für eine Gleichung 4. Grades, wobei jeweils zwischen gegebenen Segmentgrenzen eine Lösung sein muss
+        /// Solves the quartic equation a*x^4 + b*x^3 + c*x^2 + d*x + e = 0, where there must be exactly one solution
+        /// between each pair of consecutive segment bounds
         /// </summary>
-        /// <param name="a"></param>
-        /// <param name="b"></param>
-        /// <param name="c"></param>
-        /// <param name="d"></param>
-        /// <param name="e"></param>
-        /// <param name="segments"></param>
-        /// <param name="x"></param>
+        /// <param name="a">coefficient of x^4</param>
+        /// <param name="b">coefficient of x^3</param>
+        /// <param name="c">coefficient of x^2</param>
+        /// <param name="d">coefficient of x</param>
+        /// <param name="e">constant term</param>
+        /// <param name="segments">ascending bounds of the segments, each segment [segments[i], segments[i+1]] contains one solution</param>
+        /// <param name="xx">receives the solution of each segment, xx[i] is the solution in the i-th segment</param>
         private static void FindSegmentsSolutionQuad(double a, double b, double c, double d, double e, List<double> segments, double[] xx)
         {
             for (int i = 0; i < segments.Count - 1; i++)
@@ -814,7 +825,9 @@ namespace CADability
                 int numsolerror = 0; // Anzahl der Lösungen für Fehlerkorrektur
                 double[] res = null;
 
-                OrderedMultiDictionary<double, double> best = null;
+                // (error, root) - a list instead of OrderedMultiDictionary, so that equal pairs are kept;
+                // a set would swallow them. It is sorted only when it is evaluated.
+                List<(double Key, double Value)> best = null;
                 for (int i = 0; i < n; i++)
                 {
                     double y = r[i];
@@ -920,14 +933,14 @@ namespace CADability
                             }
                         }
                         numsol = res.Length - numsol;
-                        OrderedMultiDictionary<double, double> tmp = new OrderedMultiDictionary<double, double>(true);
+                        List<(double Key, double Value)> tmp = new List<(double Key, double Value)>();
                         double er = 0;
                         for (int j = 0; j < res.Length; j++)
                         {
                             double x = res[j];
                             double ee = Math.Abs(x * x * x * x + b * x * x * x + c * x * x + d * x + e);
                             er += ee;
-                            tmp.Add(ee, x);
+                            tmp.Add((ee, x));
                         }
                         if (er < error && numsol >= numsolerror)
                         {
@@ -939,9 +952,10 @@ namespace CADability
                 }
                 if (best != null)
                 {
-                    if (best.LastItem.Key > 1e-8) // Fehler nach Größe der Ableitung testen!
-                    {   // Polynom durch die beste Nullstelle teilen, dann 3. Grad bestimmen
-                        double x0 = best.FirstItem.Value;
+                    best.Sort(); // by error, with equal errors by root - like the tree before
+                    if (best[best.Count - 1].Key > 1e-8) // test the error according to the size of the derivative!
+                    {   // divide the polynomial by the best root, then solve the 3rd degree
+                        double x0 = best[0].Value;
                         // a*x*x*x+(a*x0+b)*x*x + (a*x0*x0+b*x0+c)*x + (a*x0*x0*x0+b*x0*x0+c*x0+d)
                         n = ragle3(1, x0 + b, x0 * x0 + b * x0 + c, x0 * x0 * x0 + b * x0 * x0 + c * x0 + d, r);
                         List<double> rr = new List<double>();
@@ -952,7 +966,7 @@ namespace CADability
                         }
                         return rr.ToArray();
                     }
-                    return best.SortedValues.ToArray();
+                    return best.Select(p => p.Value).ToArray();
                 }
                 else return new double[] { };
             }
@@ -999,17 +1013,30 @@ namespace CADability
             //return !double.IsInfinity(x) && !double.IsInfinity(y);
         }
         /// <summary>
-        /// Liefert den Parameter des gegebenen Punktes auf der gegebenen Linie
+        /// Returns the parameter of the given point on the given (infinite) 2d line, i.e. the factor t with p = sp + t*dir. The
+        /// point is assumed to lie on the line; for a point off the line only its major coordinate is evaluated, so the result is
+        /// not the parameter of the perpendicular foot point.
         /// </summary>
-        /// <param name="sp">Startpunkt der Linie</param>
-        /// <param name="dir">Richtung der Linie</param>
-        /// <param name="p">zu testender Punkt</param>
-        /// <returns>der Parameter, z.B. 0.0==StartPunkt</returns>
+        /// <param name="sp">Start point of the line</param>
+        /// <param name="dir">Direction of the line (need not be normalized)</param>
+        /// <param name="p">The point whose parameter is requested</param>
+        /// <returns>The parameter, e.g. 0.0 for the start point, 1.0 for sp+dir</returns>
         public static double LinePar(GeoPoint2D sp, GeoVector2D dir, GeoPoint2D p)
         {
             if (Math.Abs(dir.x) > Math.Abs(dir.y)) return (p.x - sp.x) / dir.x;
             else return (p.y - sp.y) / dir.y;
         }
+        /// <summary>
+        /// Returns the parameter of the given point on the (infinite) 2d line through <paramref name="sp"/> and <paramref name="ep"/>,
+        /// i.e. the factor t with p = sp + t*(ep-sp): 0.0 for the start point, 1.0 for the end point. The point is assumed
+        /// to lie on the line; for a point off the line only its major coordinate is evaluated, so the result is not the
+        /// parameter of the perpendicular foot point (see <see cref="LinePar(GeoPoint2D, GeoVector2D, GeoPoint2D)"/>).
+        /// Returns 0.5 when start and end point coincide.
+        /// </summary>
+        /// <param name="sp">Start point of the line</param>
+        /// <param name="ep">End point of the line</param>
+        /// <param name="p">The point whose parameter is requested</param>
+        /// <returns>The parameter of the point</returns>
         public static double LinePar(GeoPoint2D sp, GeoPoint2D ep, GeoPoint2D p)
         {
             double dx = ep.x - sp.x;
@@ -1018,6 +1045,16 @@ namespace CADability
             if (Math.Abs(dx) > Math.Abs(dy)) return (p.x - sp.x) / dx;
             else return (p.y - sp.y) / dy;
         }
+        /// <summary>
+        /// Returns the parameter of the given point on the (infinite) 3d line through <paramref name="sp"/> and <paramref name="ep"/>,
+        /// i.e. the factor t for which sp + t*(ep-sp) is the perpendicular foot point of <paramref name="p"/> on the line:
+        /// 0.0 for the start point, 1.0 for the end point. Unlike the 2d overloads the point need not lie on the line.
+        /// The result is NaN when start and end point coincide.
+        /// </summary>
+        /// <param name="sp">Start point of the line</param>
+        /// <param name="ep">End point of the line</param>
+        /// <param name="p">The point whose parameter is requested</param>
+        /// <returns>The parameter of the foot point</returns>
         public static double LinePar(GeoPoint sp, GeoPoint ep, GeoPoint p)
         {
             double dx = ep.x - sp.x;
@@ -1026,22 +1063,64 @@ namespace CADability
             return ((dx * p.x + dy * p.y + dz * p.z) - (dx * sp.x + dy * sp.y + dz * sp.z)) / (dx * dx + dy * dy + dz * dz);
 
         }
+        /// <summary>
+        /// Returns the parameter of the given point on the (infinite) 3d line given by <paramref name="sp"/> and <paramref name="dir"/>,
+        /// i.e. the factor t for which sp + t*dir is the perpendicular foot point of <paramref name="p"/> on the line:
+        /// 0.0 for the start point, 1.0 for sp+dir. The point need not lie on the line. The result is NaN for a null vector.
+        /// </summary>
+        /// <param name="sp">Start point of the line</param>
+        /// <param name="dir">Direction of the line (need not be normalized)</param>
+        /// <param name="p">The point whose parameter is requested</param>
+        /// <returns>The parameter of the foot point</returns>
         public static double LinePar(GeoPoint sp, GeoVector dir, GeoPoint p)
         {
             return ((dir.x * p.x + dir.y * p.y + dir.z * p.z) - (dir.x * sp.x + dir.y * sp.y + dir.z * sp.z)) / (dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
         }
+        /// <summary>
+        /// Returns the point with the parameter <paramref name="pos"/> on the line through <paramref name="sp"/> and
+        /// <paramref name="ep"/>, i.e. sp + pos*(ep-sp). The inverse of <see cref="LinePar(GeoPoint, GeoPoint, GeoPoint)"/>.
+        /// </summary>
+        /// <param name="sp">Start point of the line (parameter 0.0)</param>
+        /// <param name="ep">End point of the line (parameter 1.0)</param>
+        /// <param name="pos">The parameter, may be outside [0,1]</param>
+        /// <returns>The point on the line</returns>
         public static GeoPoint LinePos(GeoPoint sp, GeoPoint ep, double pos)
         {
             return sp + pos * (ep - sp);
         }
+        /// <summary>
+        /// Returns the point with the parameter <paramref name="pos"/> on the line given by <paramref name="sp"/> and
+        /// <paramref name="dir"/>, i.e. sp + pos*dir. The inverse of <see cref="LinePar(GeoPoint, GeoVector, GeoPoint)"/>.
+        /// </summary>
+        /// <param name="sp">Start point of the line (parameter 0.0)</param>
+        /// <param name="dir">Direction of the line (sp+dir has the parameter 1.0)</param>
+        /// <param name="pos">The parameter</param>
+        /// <returns>The point on the line</returns>
         public static GeoPoint LinePos(GeoPoint sp, GeoVector dir, double pos)
         {
             return sp + pos * dir;
         }
+        /// <summary>
+        /// Returns the 2d point with the parameter <paramref name="pos"/> on the line through <paramref name="sp"/> and
+        /// <paramref name="ep"/>, i.e. sp + pos*(ep-sp). The inverse of <see cref="LinePar(GeoPoint2D, GeoPoint2D, GeoPoint2D)"/>.
+        /// </summary>
+        /// <param name="sp">Start point of the line (parameter 0.0)</param>
+        /// <param name="ep">End point of the line (parameter 1.0)</param>
+        /// <param name="pos">The parameter, may be outside [0,1]</param>
+        /// <returns>The point on the line</returns>
         public static GeoPoint2D LinePos(GeoPoint2D sp, GeoPoint2D ep, double pos)
         {
             return sp + pos * (ep - sp);
         }
+        /// <summary>
+        /// Returns the perpendicular foot point of <paramref name="toProject"/> on the line given by <paramref name="sp"/>
+        /// and <paramref name="dir"/>, i.e. the point of the line closest to <paramref name="toProject"/>. Same as
+        /// <see cref="DropPL(GeoPoint, GeoPoint, GeoVector)"/>.
+        /// </summary>
+        /// <param name="sp">Start point of the line</param>
+        /// <param name="dir">Direction of the line</param>
+        /// <param name="toProject">The point to project onto the line</param>
+        /// <returns>The foot point on the line</returns>
         public static GeoPoint LinePos(GeoPoint sp, GeoVector dir, GeoPoint toProject)
         {
             double par = LinePar(sp, dir, toProject);
@@ -1252,6 +1331,15 @@ namespace CADability
             // l1s + p1*l1dir == l2s + p2*l2dir + p3*xdir; // xdir ist die senkrechte zu beiden
             // p1*l1dir -p2*l2dir - p3*xdir == l2s - l1s
             // ACHTUNG: par2 jetzt mit richtigem Vorzeichen
+            // Parallel lines have a null vector as their cross product. Letting Norm() throw for that is
+            // expensive in a routine called this often, so the common case is tested for up front; the
+            // catch below stays as a backstop.
+            if ((l1Dir ^ l2Dir).IsNullVector())
+            {
+                par1 = double.MaxValue;
+                par2 = double.MaxValue;
+                return Geometry.DistPL(l2Start, l1Start, l1Dir);
+            }
             try
             {
                 GeoVector xdir = l1Dir ^ l2Dir;
@@ -1290,6 +1378,8 @@ namespace CADability
         /// <returns></returns>
         public static GeoPoint IntersectLL(GeoPoint l1Start, GeoVector l1Dir, GeoPoint l2Start, GeoVector l2Dir)
         {
+            // see DistLL: parallel lines are recognised before Norm() throws for them
+            if ((l1Dir ^ l2Dir).IsNullVector()) throw new GeometryException("trying to intersect parallel lines");
             try
             {
                 GeoVector xdir = l1Dir ^ l2Dir;
@@ -1320,6 +1410,8 @@ namespace CADability
             try
             {
                 GeoVector xdir = l1Dir ^ l2Dir;
+                if (!xdir.IsNullVector())
+                {
                 xdir.Norm();
                 Matrix m = DenseMatrix.OfRowArrays(l1Dir, l2Dir, xdir);
                 Vector b = new DenseVector(l2Start - l1Start);
@@ -1330,13 +1422,11 @@ namespace CADability
                     par2 = x[1];
                     return Math.Abs(x[2]);
                 }
-                else
-                {
+                }
                     par1 = double.MaxValue;
                     par2 = double.MaxValue;
                     return Geometry.DistPL(l2Start, l1Start, l1Dir);
                 }
-            }
             catch (GeoVectorException)
             {
                 par1 = double.MaxValue;
@@ -1357,6 +1447,15 @@ namespace CADability
         {	// spart zu distPL die Division durch die Länge. Noch testen, ob <0.0 oder >0.0
             return (ldir.y * P.x - ldir.x * P.y + lstart.y * ldir.x - lstart.x * ldir.y) < 0.0;
         }
+        /// <summary>
+        /// Checks whether the point P is on the left side of the line from <paramref name="lstart"/> to <paramref name="lend"/>
+        /// (left when looking from lstart towards lend). If the point lies exactly on the line, the result is false.
+        /// There is no precision or epsilon test.
+        /// </summary>
+        /// <param name="P">The point to test</param>
+        /// <param name="lstart">Startpoint of the line</param>
+        /// <param name="lend">Endpoint of the line</param>
+        /// <returns>true, if P is on the left side, false otherwise</returns>
         public static bool OnLeftSide(GeoPoint2D P, GeoPoint2D lstart, GeoPoint2D lend)
         {	// spart zu distPL die Division durch die Länge. Noch testen, ob <0.0 oder >0.0
             return ((lend.y - lstart.y) * P.x - (lend.x - lstart.x) * P.y + lstart.y * lend.x - lstart.x * lend.y) < 0.0;
@@ -1403,6 +1502,17 @@ namespace CADability
             double d1 = (dy * p1.x - dx * p1.y + c);
             return Math.Sign(d0) == Math.Sign(d1);
         }
+        /// <summary>
+        /// Returns true, if <paramref name="p0"/> and <paramref name="p1"/> are on the same side of the line through
+        /// <paramref name="p2"/> with the direction <paramref name="v2"/>. Also returns true if one of the two points lies on
+        /// the line (within a small tolerance relative to the length of <paramref name="v2"/>). Same as
+        /// <see cref="OnSameSide(GeoPoint2D, GeoPoint2D, GeoPoint2D, GeoPoint2D)"/> with the line given by a point and a direction.
+        /// </summary>
+        /// <param name="p0">first testpoint</param>
+        /// <param name="p1">second testpoint</param>
+        /// <param name="p2">point on the line</param>
+        /// <param name="v2">direction of the line</param>
+        /// <returns>true if on the same side</returns>
         public static bool OnSameSide(GeoPoint2D p0, GeoPoint2D p1, GeoPoint2D p2, GeoVector2D v2)
         {	// liegen p0 und p1 auf der selben Seite der Linie inclusive epsilon
             double dx = v2.x;
@@ -1422,6 +1532,17 @@ namespace CADability
                 else return d0 < eps;
             }
         }
+        /// <summary>
+        /// Returns true, if <paramref name="p0"/> and <paramref name="p1"/> are strictly on the same side of the line through
+        /// <paramref name="p2"/> and <paramref name="p3"/>. Unlike <see cref="OnSameSide(GeoPoint2D, GeoPoint2D, GeoPoint2D, GeoPoint2D)"/>
+        /// the result is false when one of the two points lies on the line, within a tolerance of 1e-6 relative to the
+        /// length of the line. Currently not used.
+        /// </summary>
+        /// <param name="p0">first testpoint</param>
+        /// <param name="p1">second testpoint</param>
+        /// <param name="p2">first linepoint</param>
+        /// <param name="p3">second linepoint</param>
+        /// <returns>true if strictly on the same side</returns>
         public static bool OnSameSideStrict(GeoPoint2D p0, GeoPoint2D p1, GeoPoint2D p2, GeoPoint2D p3)
         {	// wie OnSameSide, aber false, wenn ein Punkt draufliegt
             double dx = p3.x - p2.x;
@@ -1539,6 +1660,13 @@ namespace CADability
         {
             return -((ldir.y * P.x - ldir.x * P.y + lstart.y * (lstart.x + ldir.x) - lstart.x * (lstart.y + ldir.y)) / Math.Sqrt(sqr(ldir.x) + sqr(ldir.y)));
         }
+        /// <summary>
+        /// Returns the distance of a point from the infinite 3d line given by the axis, see
+        /// <see cref="DistPL(GeoPoint, GeoPoint, GeoVector)"/>.
+        /// </summary>
+        /// <param name="P">the point</param>
+        /// <param name="ax">the line as location and direction</param>
+        /// <returns>distance, never negative</returns>
         public static double DistPL(GeoPoint P, Axis ax)
         {
             return DistPL(P, ax.Location, ax.Direction);
@@ -1622,7 +1750,7 @@ namespace CADability
         /// <summary>
         /// Returns the perpendicular foot point of point p on the line (s,e)
         /// </summary>
-        /// <param name="P">The source point</param>
+        /// <param name="p">The source point</param>
         /// <param name="s">Startpoint of the line</param>
         /// <param name="e">Endpoint of the line</param>
         /// <returns>Footpoint</returns>
@@ -1640,7 +1768,7 @@ namespace CADability
         /// Returns the perpendicular foot point of point p on the line through s
         /// with direction v
         /// </summary>
-        /// <param name="P">The source point</param>
+        /// <param name="p">The source point</param>
         /// <param name="s">Startpoint of the line</param>
         /// <param name="v">Direction of the line</param>
         /// <returns>Footpoint</returns>
@@ -1657,7 +1785,7 @@ namespace CADability
         /// Returns the perpendicular foot point of point p on the line through s
         /// with direction v
         /// </summary>
-        /// <param name="P">The source point</param>
+        /// <param name="p">The source point</param>
         /// <param name="s">Startpoint of the line</param>
         /// <param name="v">Direction of the line</param>
         /// <returns>Footpoint</returns>
@@ -1669,6 +1797,15 @@ namespace CADability
             double lambda = -((s.x - p.x) * v.x + (s.y - p.y) * v.y) / d;
             return s + lambda * v;
         }
+        /// <summary>
+        /// Computes the points on the circle with the center <paramref name="c"/> and the radius <paramref name="radius"/>
+        /// where the tangents through the point <paramref name="p"/> touch the circle.
+        /// </summary>
+        /// <param name="p">the point from which the tangents start, must be outside of the circle</param>
+        /// <param name="c">center of the circle</param>
+        /// <param name="radius">radius of the circle</param>
+        /// <returns>the two touching points (which coincide when <paramref name="p"/> is on the circle), or an empty array
+        /// when <paramref name="p"/> is inside the circle or coincides with its center</returns>
         public static GeoPoint2D[] TangentPointCircle(GeoPoint2D p, GeoPoint2D c, double radius)
         {
             // from https://stackoverflow.com/questions/1351746/find-a-tangent-point-on-circle
@@ -1713,7 +1850,9 @@ namespace CADability
 
         /// <summary>
         /// Computes all external and internal tangents between two circles.
-        /// Returns a list of point pairs (on circle1 and circle2 respectively) that define the tangents.
+        /// Returns a list of point pairs (on circle1 and circle2 respectively) that define the tangents: first the two
+        /// crossing inner tangents, if the circles lie apart, then the two outer tangents, if none of the circles lies
+        /// inside of the other.
         /// </summary>
         public static GeoPoint2D[] TangentCC(GeoPoint2D c1, double r1, GeoPoint2D c2, double r2)
         {
@@ -1735,8 +1874,10 @@ namespace CADability
             // Loop for outer (+1) and inner (-1) tangents
             for (int sign = -1; sign <= 1; sign += 2)
             {
-                // Compute effective radius ratio
-                double r = (r2 - sign * r1) / dist;
+                // The unit normal n of a tangent line, with the touching points c1 + sign * r1 * n and c2 + r2 * n, satisfies
+                // (c2 - c1) * n = sign * r1 - r2. (The sign was reversed here, r2 - sign * r1: the returned points were on
+                // the circles, but the lines through them were tangents only for outer tangents of two equal circles.)
+                double r = (sign * r1 - r2) / dist;
 
                 // Check if tangent is possible (|r| <= 1)
                 if (r * r > 1.0)
@@ -1767,100 +1908,6 @@ namespace CADability
             return tangents.ToArray();
         }
 
-        /// <summary>
-        /// Tangential lines to two circles, returned as pairs of points
-        /// </summary>
-        /// <param name="center1"></param>
-        /// <param name="radius1"></param>
-        /// <param name="center2"></param>
-        /// <param name="radius2"></param>
-        /// <returns></returns>
-        public static GeoPoint2D[] TangentCCOld(GeoPoint2D center1, double radius1, GeoPoint2D center2, double radius2)
-        {
-            double d = center1 | center2;
-            if (d < radius1 || d < radius2) return new GeoPoint2D[0];
-            GeoPoint2D[] res;
-            if (d > radius1 + radius2) res = new GeoPoint2D[8];
-            else res = new GeoPoint2D[4];
-            bool exchange;
-            if (radius1 > radius2)
-            {
-                double tmp = radius1;
-                radius1 = radius2;
-                radius2 = tmp;
-                GeoPoint2D tmpc = center1;
-                center1 = center2;
-                center2 = tmpc;
-                exchange = true;
-            }
-            else exchange = false;
-#if DEBUG
-            DebuggerContainer dc = new DebuggerContainer();
-            dc.Add(new Circle2D(center1, radius1));
-            dc.Add(new Circle2D(center2, radius2));
-#endif
-            GeoPoint2D[] tan = TangentPointCircle(center1, center2, radius2 - radius1); // must be two points
-            if (tan == null || tan.Length != 2)
-                throw new InvalidOperationException("TangentPointCircle did not return the expected tangent points.");
-
-            // must be 2 points
-            GeoVector2D v = tan[0] - center2;
-            v.Length = radius1;
-            res[0] = center1 + v;
-            v.Length = radius2;
-            res[1] = center2 + v;
-            v = tan[1] - center2;
-            v.Length = radius1;
-            res[2] = center1 + v;
-            v.Length = radius2;
-            res[3] = center2 + v;
-            if (d > radius1 + radius2)
-            {
-                // two more tangents
-                v = center2 - center1;
-                v.Length = radius1 * d / (radius1 + radius2);
-                GeoPoint2D c = center1 + v; // homothetic center 
-                GeoPoint2D[] tan1 = TangentPointCircle(c, center1, radius1);
-                if (tan1 == null || tan1.Length != 2)
-                    throw new InvalidOperationException("TangentPointCircle did not return the expected tangent points.");
-
-                GeoPoint2D[] tan2 = TangentPointCircle(c, center2, radius2);
-                if (tan2 == null || tan2.Length != 2)
-                    throw new InvalidOperationException("TangentPointCircle did not return the expected tangent points.");
-
-                // must be two points for each
-                if (Geometry.OnSameSide(tan1[0], tan2[0], center1, center2))
-                {
-                    res[4] = tan1[0];
-                    res[5] = tan2[1];
-                    res[6] = tan1[1];
-                    res[7] = tan2[0];
-                }
-                else
-                {
-                    res[4] = tan1[0];
-                    res[5] = tan2[0];
-                    res[6] = tan1[1];
-                    res[7] = tan2[1];
-                }
-            }
-            if (exchange)
-            {
-                for (int i = 0; i < res.Length; i += 2)
-                {
-                    GeoPoint2D tmp = res[i];
-                    res[i] = res[i + 1];
-                    res[i + 1] = tmp;
-                }
-            }
-#if DEBUG
-            for (int i = 0; i < res.Length; i += 2)
-            {
-                dc.Add(new Line2D(res[i], res[i + 1]));
-            }
-#endif
-            return res;
-        }
         /// <summary>
         /// Returns the intersection points of two circles in 2d.
         /// The result may contain 0 to 2 points.
@@ -1986,7 +2033,7 @@ namespace CADability
             // bl = 0
             r2 = sqr(radius);
             cl = r2 - sqr(lf);
-            if (Math.Abs(cl) < radius * 1e-10)
+            if (Math.Abs(cl) < radius * 1e-7) // changed from -10 to -7, because of tangential problems with BooleanOperation
             {
                 ModOp2D rev = ModOp2D.Translate(center.x, center.y) * ModOp2D.Rotate(a);
                 GeoPoint2D[] IntersectionPoints = new GeoPoint2D[1];
@@ -2012,8 +2059,8 @@ namespace CADability
         /// Returns the intersection points of a circle and a line in 2d.
         /// The result may contain 0 to 2 points.
         /// </summary>
-        /// <param name="lstart">point of the line</param>
-        /// <param name="lend">direction of the line</param>
+        /// <param name="pointofline">point of the line</param>
+        /// <param name="direction">direction of the line</param>
         /// <param name="center">center of the cricle</param>
         /// <param name="radius">radius of the circle</param>
         /// <returns>intersctione points</returns>
@@ -2136,6 +2183,29 @@ namespace CADability
                         res.Add(new GeoPoint2D(xx * cw - yy * sw + CenterE.x, xx * sw + yy * cw + CenterE.y));
                         return res.ToArray();
                     }
+                    else
+                    {   // Concentric and not tangential: the general solution below divides by y0, which is
+                        // exactly 0 here (the swap further down puts the larger of |x0|, |y0| into y0), so it
+                        // would produce infinities and NaN and silently report no intersection at all.
+                        // Concentric is the one case that needs no iteration:
+                        //   x^2/a^2 + y^2/b^2 = 1  and  x^2 + y^2 = r^2  give
+                        //   x^2 = a^2*(r^2 - b^2)/(a^2 - b^2),  y^2 = b^2*(a^2 - r^2)/(a^2 - b^2).
+                        // a^2 != b^2 is guaranteed, a circular ellipse was handed to IntersectCC above.
+                        double aa = sqr(a), bb = sqr(b);
+                        double xx2 = aa * (rr - bb) / (aa - bb);
+                        double yy2 = bb * (aa - rr) / (aa - bb);
+                        if (xx2 < 0.0 || yy2 < 0.0) return new GeoPoint2D[0]; // the circle misses the ellipse
+                        double xx = Math.Sqrt(xx2);
+                        double yy = Math.Sqrt(yy2);
+                        List<GeoPoint2D> res = new List<GeoPoint2D>();
+                        for (int i = 0; i < 4; i++)
+                        {
+                            double sx = (i == 0 || i == 3) ? xx : -xx;
+                            double sy = (i < 2) ? yy : -yy;
+                            res.Add(new GeoPoint2D(sx * cw - sy * sw + CenterE.x, sx * sw + sy * cw + CenterE.y));
+                        }
+                        return res.ToArray();
+                    }
                 }
                 // entspricht gleichungen (1) und (2) seite 157 c.d.g.
                 bool exchange = Math.Abs(y0) < Math.Abs(x0);
@@ -2144,6 +2214,7 @@ namespace CADability
                     double h = a; a = b; b = h;
                     h = x0; x0 = y0; y0 = h;
                 }
+                if (y0 == 0) return new GeoPoint2D[0];
                 double c = (1 - sqr(b / a)) / (2 * y0);
                 double d = -x0 / y0;
                 double e = (sqr(b) - rr + sqr(x0) + sqr(y0)) / (2 * y0);
@@ -2387,6 +2458,8 @@ namespace CADability
         /// <param name="right">resulting right extremum</param>
         /// <param name="bottom">resulting bottom extremum</param>
         /// <param name="top">resulting top extremum</param>
+        /// <param name="forceRightHanded">true: the resulting majorAxis and minorAxis always form a right handed system,
+        /// false: they form a right handed system if and only if axis1 and axis2 do</param>
         internal static void PrincipalAxis(GeoPoint2D center, GeoVector2D axis1, GeoVector2D axis2, out GeoVector2D majorAxis, out GeoVector2D minorAxis, out GeoPoint2D left, out GeoPoint2D right, out GeoPoint2D bottom, out GeoPoint2D top, bool forceRightHanded)
         {
             // sog. Hauptachsentransformation: gesucht sind die beiden Hauptachsen, die 
@@ -2647,6 +2720,17 @@ namespace CADability
             return res;
         }
 
+        /// <summary>
+        /// Checks whether the point <paramref name="p"/> lies inside the triangle with the vertices <paramref name="p1"/>,
+        /// <paramref name="p2"/> and <paramref name="p3"/>, which may be given in either orientation: the point is inside
+        /// when it lies on the same side of all three edges. There is no epsilon test, a point exactly on an edge may be
+        /// reported either way.
+        /// </summary>
+        /// <param name="p1">first vertex of the triangle</param>
+        /// <param name="p2">second vertex of the triangle</param>
+        /// <param name="p3">third vertex of the triangle</param>
+        /// <param name="p">the point to test</param>
+        /// <returns>true, if the point is inside the triangle</returns>
         public static bool PointInsideTriangle(GeoPoint2D p1, GeoPoint2D p2, GeoPoint2D p3, GeoPoint2D p)
         {
             bool OnLeftSidep2p3 = Geometry.OnLeftSide(p, p2, p3 - p2);
@@ -2656,6 +2740,15 @@ namespace CADability
 
         }
 
+        /// <summary>
+        /// Checks whether the point <paramref name="p"/> lies inside the convex polygon with the vertices <paramref name="cp"/>
+        /// (in either orientation, the polygon is closed implicitly): the point is inside when it lies on the same side of
+        /// all edges. This is only correct for convex polygons, use <see cref="PointInsidePolygon(GeoPoint2D[], GeoPoint2D)"/>
+        /// for arbitrary polygons. There is no epsilon test.
+        /// </summary>
+        /// <param name="cp">the vertices of the convex polygon</param>
+        /// <param name="p">the point to test</param>
+        /// <returns>true, if the point is inside the polygon</returns>
         public static bool PointInsideConvexPolygon(GeoPoint2D[] cp, GeoPoint2D p)
         {
 #if DEBUG
@@ -2675,6 +2768,15 @@ namespace CADability
             return true;
         }
 
+        /// <summary>
+        /// Computes the winding number of the closed polygon with the vertices <paramref name="cp"/> around the point
+        /// <paramref name="p"/>. The polygon may be arbitrary (concave or self intersecting). The result is 0 when the point
+        /// is outside, +1 inside a counterclockwise polygon, -1 inside a clockwise polygon, and other values where the
+        /// polygon winds around the point more than once.
+        /// </summary>
+        /// <param name="cp">the vertices of the polygon, which is closed implicitly</param>
+        /// <param name="p">the point to test</param>
+        /// <returns>the winding number, 0 for a point outside</returns>
         public static int PointInsidePolygon(GeoPoint2D[] cp, GeoPoint2D p)
         {   // von http://geomalgorithms.com/a03-_inclusion.html
             int wn = 0;    // the  winding number counter
@@ -2771,7 +2873,54 @@ namespace CADability
             if (OnSameSide(p3, p4, p1, p2)) return false;
             return true;
         }
+        /// <summary>
+        /// Berechnet die beiden Hauptachsenvektoren (Richtungen und Längen)
+        /// der Schnittellipse zwischen einem elliptischen Zylinder
+        /// (x²/a² + y²/b² = 1) und der Ebene z = p*x + q*y + r.
+        /// Der Mittelpunkt liegt bei (0, 0, r).
+        /// </summary>
+        /// <param name="a">Halbachse der Ellipse in x-Richtung</param>
+        /// <param name="b">Halbachse der Ellipse in y-Richtung</param>
+        /// <param name="p">Steigung der Ebene in x-Richtung</param>
+        /// <param name="q">Steigung der Ebene in y-Richtung</param>
+        /// <param name="r">z-Versatz der Ebene (Mittelpunkt der Ellipse)</param>
+        /// <returns>Zwei 3D-Vektoren, die die Hauptachsen (Richtung + Länge) beschreiben</returns>
+        public static (GeoVector Axis1, GeoVector Axis2) EllipticalCylinderPlaneIntersection(double a, double b, double p, double q, double r)
+        {
+            // Abbildungsmatrix M: von (cos t, sin t) -> (u, v) im Raum
+            var M = DenseMatrix.OfArray(new double[,]
+            {
+                { a * Math.Sqrt(1 + p * p), p * q * b / Math.Sqrt(1 + p * p) },
+                { p * q * a / Math.Sqrt(1 + q * q), b * Math.Sqrt(1 + q * q) }
+            });
 
+            // Hauptachsen aus Singulärwertzerlegung:
+            var MtM = M.TransposeThisAndMultiply(M);
+            var evd = MtM.Evd(Symmetricity.Symmetric);
+            var eigenValues = evd.EigenValues.Real();
+            var eigenVectors = evd.EigenVectors;
+
+            // Halbachsenlängen
+            double A = Math.Sqrt(eigenValues[0]);
+            double B = Math.Sqrt(eigenValues[1]);
+
+            // Eigenvektoren in der Ebene (2D)
+            var v1 = eigenVectors.Column(0);
+            var v2 = eigenVectors.Column(1);
+
+            // Richtungen im 3D-Raum
+            // Ebene: Basisvektoren in der Ebene z = p*x + q*y + r
+            var e1 = DenseVector.OfArray(new double[] { 1, 0, p });
+            var e2 = DenseVector.OfArray(new double[] { 0, 1, q });
+            e1 = e1 / e1.L2Norm();
+            e2 = e2 / e2.L2Norm();
+
+            // Hauptachsen im Raum:
+            var axis1 = A * (v1[0] * e1 + v1[1] * e2);
+            var axis2 = B * (v2[0] * e1 + v2[1] * e2);
+
+            return (new GeoVector(axis1[0], axis1[1], axis1[2]), new GeoVector(axis2[0], axis2[1], axis2[2]));
+        }
         private static double DistancePointEllipseSpecial(double dU, double dV, double dA,
             double dB, double dEpsilon, int iMax, ref int riIFinal,
             ref double rdX, ref double rdY)
@@ -2821,20 +2970,21 @@ namespace CADability
             return Math.Sqrt(dDelta0 * dDelta0 + dDelta1 * dDelta1);
         }
         /// <summary>
-        /// Abstand Punkt Ellipse für ungederhte Ellipse mit x-Achse größer y-Achse aus
-        /// http://www.geometrictools.com/Documentation/DistancePointToEllipse2.pdf
-        /// kommt i.A. mit wenigen Iterationsschritten aus (maximal 7 bis jetzt gesehen
+        /// Distance of a point from an axis aligned ellipse (x/a)^2 + (y/b)^2 = 1 centered at the origin, computed with Newton's
+        /// method as described in http://www.geometrictools.com/Documentation/DistancePointToEllipse2.pdf. Usually converges in a
+        /// few iterations (at most 7 observed so far). The test point is reflected into the first quadrant internally, the closest
+        /// point is returned reflected back to the original quadrant. The special case of a circle is handled directly.
         /// </summary>
-        /// <param name="dU"></param>
-        /// <param name="dV"></param>
-        /// <param name="dA"></param>
-        /// <param name="dB"></param>
-        /// <param name="dEpsilon"></param>
-        /// <param name="iMax"></param>
-        /// <param name="riIFinal"></param>
-        /// <param name="rdX"></param>
-        /// <param name="rdY"></param>
-        /// <returns></returns>
+        /// <param name="dU">x-coordinate of the test point</param>
+        /// <param name="dV">y-coordinate of the test point</param>
+        /// <param name="dA">Semi-axis of the ellipse in x-direction</param>
+        /// <param name="dB">Semi-axis of the ellipse in y-direction</param>
+        /// <param name="dEpsilon">Zero tolerance for Newton's method</param>
+        /// <param name="iMax">Maximum number of iterations for Newton's method</param>
+        /// <param name="riIFinal">Receives the number of iterations used, -1 if the method failed to converge</param>
+        /// <param name="rdX">Receives the x-coordinate of the closest point on the ellipse</param>
+        /// <param name="rdY">Receives the y-coordinate of the closest point on the ellipse</param>
+        /// <returns>The distance of the point from the ellipse, or double.MinValue if the method failed to converge</returns>
         internal static double DistancePointEllipse(
             double dU, double dV, // test point (u,v)
             double dA, double dB, // ellipse is (x/a)^2 + (y/b)^2 = 1
@@ -3147,7 +3297,38 @@ namespace CADability
         //    }
         //    return erg;
         //}
+        /// <summary>
+        /// The circle through three points. Unlike <see cref="CircleFitLs"/>, which minimizes over any
+        /// number of points, this is the exact solution and needs no iteration. The computation is done
+        /// relative to <paramref name="p1"/>, which keeps it well conditioned for points far from the
+        /// coordinate origin.
+        /// </summary>
+        /// <param name="p1">first point on the circle</param>
+        /// <param name="p2">second point on the circle</param>
+        /// <param name="p3">third point on the circle</param>
+        /// <param name="center">center of the circle through the three points</param>
+        /// <param name="radius">its radius</param>
+        /// <returns>false, if the three points are colinear and there is no such circle</returns>
+        public static bool CircleFit(GeoPoint2D p1, GeoPoint2D p2, GeoPoint2D p3, out GeoPoint2D center, out double radius)
+        {
+            double ax = p2.x - p1.x, ay = p2.y - p1.y;
+            double bx = p3.x - p1.x, by = p3.y - p1.y;
 
+            double d = 2 * (ax * by - ay * bx); // twice the signed area of the triangle
+            if (Math.Abs(d) < 1e-10)
+            {
+                radius = 0.0;
+                center = GeoPoint2D.Invalid;
+                return false;
+            }
+
+            double ux = (by * (ax * ax + ay * ay) - ay * (bx * bx + by * by)) / d;
+            double uy = (ax * (bx * bx + by * by) - bx * (ax * ax + ay * ay)) / d;
+
+            center = new GeoPoint2D(p1.x + ux, p1.y + uy);
+            radius = p1 | center;
+            return true;
+        }
         /// <summary>
         /// tries to find a center and radius for a circle which best fits to the provided points
         /// </summary>
@@ -3251,53 +3432,110 @@ namespace CADability
             }
             return res;
         }
+        /// <summary>
+        /// Fits a circle to the provided points and returns the sum of the absolute residuals
+        /// |dist^2 - r^2| (smaller is a better fit), double.MaxValue when no circle could be determined
+        /// (fewer than three points, or points on a straight line).
+        /// <para>
+        /// Taubin fit: a geometrically (nearly) unbiased algebraic circle fit, working on data centered at
+        /// the centroid. The Kasa fit used here before minimizes the algebraic distance without that
+        /// correction, which systematically UNDERESTIMATES the radius as soon as the points cover only a
+        /// short arc - over 400 noise realisations a 15 degree arc of radius 20 came out 4.0 too small
+        /// (a fifth of the radius), a 10 degree arc of radius 100 came out 4.7 too small. Taubin keeps
+        /// those cases below 0.2. For a full circle both agree.
+        /// </para>
+        /// <para>
+        /// References: G. Taubin, IEEE PAMI 13 (1991); implementation after N. Chernov, "Circular and
+        /// Linear Regression: Fitting Circles and Lines by Least Squares".
+        /// </para>
+        /// </summary>
         public static double CircleFitLs(GeoPoint2D[] p, out GeoPoint2D c, out double r)
-        {   // siehe: http://www.had2know.com/academics/best-fit-circle-least-squares.html
-            // kommt ohne Iterationen aus, liefert direkt das Ergebnis mit least squre
-#if DEBUG
-            //Polyline2D p2d = new Polyline2D(p);
-#endif
-            Matrix m = new DenseMatrix(3, 3);
-            Vector b = new DenseVector(3);
-            for (int i = 0; i < p.Length; i++)
-            {
-                double s = p[i].x * p[i].x + p[i].y * p[i].y;
-                b[0] += p[i].x * s;
-                b[1] += p[i].y * s;
-                b[2] += s;
-                s = p[i].x * p[i].y;
-                m[0, 0] += p[i].x * p[i].x;
-                m[0, 1] += s;
-                m[0, 2] += p[i].x;
-                m[1, 0] += s;
-                m[1, 1] += p[i].y * p[i].y;
-                m[1, 2] += p[i].y;
-                m[2, 0] += p[i].x;
-                m[2, 1] += p[i].y;
-            }
-            m[2, 2] = p.Length;
-            Vector slv = (Vector)m.Transpose().Solve(b);
-            if (slv.IsValid())
-            {
-                c.x = slv[0] / 2.0;
-                c.y = slv[1] / 2.0;
-                double rt = 4 * slv[2] + slv[0] * slv[0] + slv[1] * slv[1];
-                if (rt >= 0)
-                {
-                    r = Math.Sqrt(rt) / 2.0;
-                    double res = 0.0;
-                    for (int i = 0; i < p.Length; i++)
-                    {
-                        res += Math.Abs((p[i].x - c.x) * (p[i].x - c.x) + (p[i].y - c.y) * (p[i].y - c.y) - r * r);
-                    }
-                    return res;
-                }
-            }
+        {
             c = GeoPoint2D.Origin;
-            r = 0;
-            return double.MaxValue;
+            r = 0.0;
+            int n = p.Length;
+            if (n < 3) return double.MaxValue;
+
+            // center the data at the centroid
+            double meanX = 0.0, meanY = 0.0;
+            for (int i = 0; i < n; i++) { meanX += p[i].x; meanY += p[i].y; }
+            meanX /= n; meanY /= n;
+
+            // normalized moments of the centered points (z = x^2 + y^2)
+            double Mxx = 0.0, Myy = 0.0, Mxy = 0.0, Mxz = 0.0, Myz = 0.0, Mzz = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double xi = p[i].x - meanX;
+                double yi = p[i].y - meanY;
+                double zi = xi * xi + yi * yi;
+                Mxx += xi * xi;
+                Myy += yi * yi;
+                Mxy += xi * yi;
+                Mxz += xi * zi;
+                Myz += yi * zi;
+                Mzz += zi * zi;
+            }
+            Mxx /= n; Myy /= n; Mxy /= n; Mxz /= n; Myz /= n; Mzz /= n;
+
+            double Mz = Mxx + Myy;
+            double covXY = Mxx * Myy - Mxy * Mxy;
+            double varZ = Mzz - Mz * Mz;
+
+            // characteristic cubic  a3*t^3 + a2*t^2 + a1*t + a0  whose smallest nonnegative root gives the fit
+            double a3 = 4.0 * Mz;
+            double a2 = -3.0 * Mz * Mz - Mzz;
+            double a1 = varZ * Mz + 4.0 * covXY * Mz - Mxz * Mxz - Myz * Myz;
+            double a0 = Mxz * (Mxz * Myy - Myz * Mxy) + Myz * (Myz * Mxx - Mxz * Mxy) - varZ * covXY;
+            double a22 = a2 + a2;
+            double a33 = a3 + a3 + a3;
+
+            // find the root by Newton's method starting at 0 (a few scalar steps; the start point brackets
+            // the relevant root). On divergence or a negative root fall back to t = 0, which is still a
+            // valid fit - it is the Pratt/Kasa end of the family rather than the Taubin one.
+            double t = 0.0;
+            double yPrev = double.MaxValue;
+            for (int iter = 0; iter < 50; iter++)
+            {
+                double y = a0 + t * (a1 + t * (a2 + t * a3));
+                if (Math.Abs(y) >= Math.Abs(yPrev)) { t = 0.0; break; } // not converging
+                double dy = a1 + t * (a22 + t * a33);
+                if (dy == 0.0) break;
+                double tOld = t;
+                t = tOld - y / dy;
+                if (double.IsNaN(t) || t < 0.0) { t = 0.0; break; }
+                if (t != 0.0 && Math.Abs((t - tOld) / t) < 1e-12) break;
+                yPrev = y;
+            }
+
+            double det = t * t - t * Mz + covXY;
+            if (det == 0.0 || double.IsNaN(det)) return double.MaxValue; // collinear points, no unique circle
+            double cx = (Mxz * (Myy - t) - Myz * Mxy) / det / 2.0;
+            double cy = (Myz * (Mxx - t) - Mxz * Mxy) / det / 2.0;
+            double rsqr = cx * cx + cy * cy + Mz;
+            if (rsqr < 0.0 || double.IsNaN(rsqr)) return double.MaxValue;
+
+            c.x = cx + meanX; // undo the centering
+            c.y = cy + meanY;
+            r = Math.Sqrt(rsqr);
+
+            double residual = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                residual += Math.Abs((p[i].x - c.x) * (p[i].x - c.x) + (p[i].y - c.y) * (p[i].y - c.y) - r * r);
+            }
+            return residual;
         }
 
+        /// <summary>
+        /// Fits a sphere through the given points by an algebraic least squares method (as in the Geometric Tools library).
+        /// At least four points that do not lie in a common plane are needed. For an iterative fit with a start value see
+        /// <see cref="GaussNewtonMinimizer.SphereFit(IArray{GeoPoint}, GeoPoint, double, double, out SphericalSurface)"/>.
+        /// </summary>
+        /// <param name="points">the points to fit</param>
+        /// <param name="center">the center of the fitted sphere, <see cref="GeoPoint.Invalid"/> when the fit fails</param>
+        /// <param name="radius">the radius of the fitted sphere, <see cref="double.MaxValue"/> when the fit fails</param>
+        /// <returns>the sum of the absolute distances of the points from the sphere (0.0 for a perfect fit), or
+        /// <see cref="double.MaxValue"/> when the points do not determine a sphere, e.g. because they are coplanar</returns>
         public static double SphereFit(GeoPoint[] points, out GeoPoint center, out double radius)
         {   // see GeometricTools: GTE\Mathematics\ApprCylinder3.h
             GeoPoint s = new GeoPoint(points);
@@ -3358,67 +3596,90 @@ namespace CADability
                 return double.MaxValue;
             }
         }
+        /// <summary>
+        /// Fits a line to the given 2d points by orthogonal least squares: the sum of the squared perpendicular distances
+        /// is minimal. The line passes through the centroid of the points, its direction is the principal axis of the
+        /// centered second moments, which in 2d has the closed form angle = atan2(2*sxy, sxx - syy) / 2.
+        /// Throws an <see cref="ApplicationException"/> when fewer than two points are given.
+        /// </summary>
+        /// <param name="points">the points to fit, at least two</param>
+        /// <param name="location">a point on the fitted line (the centroid of the points)</param>
+        /// <param name="direction">direction of the fitted line (normalized)</param>
+        /// <returns>the maximum distance of a point from the fitted line, 0.0 when the points are exactly collinear</returns>
         public static double LineFit(GeoPoint2D[] points, out GeoPoint2D location, out GeoVector2D direction)
-        {   // nach http://stackoverflow.com/questions/2352256/fit-a-3d-line-to-3d-point-data-in-java
-            if (points.Length < 3) throw new ApplicationException("Invalid parameter at LineFit: points must contain more than two points");
-            Matrix P = new DenseMatrix(points.Length, 2);
-            for (int i = 0; i < points.Length; i++)
-            {
-                P[i, 0] = points[i].x;
-                P[i, 1] = points[i].y;
-            }
-            Svd<double> svd = (P.Transpose() * P).Svd();
-            int maxind = 0;
-            for (int i = 1; i < 2; i++)
-            {
-                if (svd.S[i] > svd.S[maxind]) maxind = i;
-            }
-            direction = new GeoVector2D(svd.VT[0, maxind], svd.VT[1, maxind]);
+        {
+            if (points.Length < 2) throw new ApplicationException("Invalid parameter at LineFit: points must contain at least two points");
             location = new GeoPoint2D(points);
-            double d = 0.0;
-            double dl = direction.Length;
-            if (dl > 0.0)
-            {
-                for (int i = 0; i < points.Length; i++)
-                {
-                    d = Math.Max(((new GeoVector(points[i] - location)) ^ new GeoVector(direction)).Length / dl, d);
-                }
-                return d;
-            }
-            return double.MaxValue;
-        }
-        public static double LineFit(GeoPoint[] points, out GeoPoint location, out GeoVector direction)
-        {   // nach http://stackoverflow.com/questions/2352256/fit-a-3d-line-to-3d-point-data-in-java
-            // better use GaussNewtonMinimizer.LineFit
-            if (points.Length < 3) throw new ApplicationException("Invalid parameter at LineFit: points must contain more than two points");
-            Matrix P = new DenseMatrix(points.Length, 3);
+            double sxx = 0.0, syy = 0.0, sxy = 0.0;
             for (int i = 0; i < points.Length; i++)
             {
-                P[i, 0] = points[i].x;
-                P[i, 1] = points[i].y;
-                P[i, 2] = points[i].z;
+                double dx = points[i].x - location.x;
+                double dy = points[i].y - location.y;
+                sxx += dx * dx;
+                syy += dy * dy;
+                sxy += dx * dy;
             }
-            Svd<double> svd = (P.Transpose() * P).Svd();
-            int maxind = 0;
+            double angle = 0.5 * Math.Atan2(2.0 * sxy, sxx - syy);
+            direction = new GeoVector2D(Math.Cos(angle), Math.Sin(angle));
+            double d = 0.0;
+            for (int i = 0; i < points.Length; i++)
+            {
+                d = Math.Max(d, Math.Abs((points[i].x - location.x) * direction.y - (points[i].y - location.y) * direction.x));
+            }
+            return d;
+        }
+        /// <summary>
+        /// Fits a line to the given 3d points by orthogonal least squares: the sum of the squared perpendicular distances
+        /// is minimal. The line passes through the centroid of the points, its direction is the eigenvector of the largest
+        /// eigenvalue of the covariance matrix of the centered points. Throws an <see cref="ApplicationException"/> when
+        /// fewer than two points are given.
+        /// </summary>
+        /// <param name="points">the points to fit, at least two</param>
+        /// <param name="location">a point on the fitted line (the centroid of the points)</param>
+        /// <param name="direction">direction of the fitted line (normalized)</param>
+        /// <returns>the maximum distance of a point from the fitted line, 0.0 when the points are exactly collinear</returns>
+        public static double LineFit(GeoPoint[] points, out GeoPoint location, out GeoVector direction)
+        {
+            if (points.Length < 2) throw new ApplicationException("Invalid parameter at LineFit: points must contain at least two points");
+            location = new GeoPoint(points);
+            Matrix cov = new DenseMatrix(3, 3);
+            for (int i = 0; i < points.Length; i++)
+            {
+                GeoVector v = points[i] - location;
+                double[] c = { v.x, v.y, v.z };
+                for (int j = 0; j < 3; j++)
+                {
+                    for (int k = 0; k < 3; k++) cov[j, k] += c[j] * c[k];
+                }
+            }
+            Evd<double> evd = cov.Evd(Symmetricity.Symmetric);
+            int maxind = 0; // don't rely on the order of the eigenvalues
             for (int i = 1; i < 3; i++)
             {
-                if (svd.S[i] > svd.S[maxind]) maxind = i;
+                if (evd.EigenValues[i].Real > evd.EigenValues[maxind].Real) maxind = i;
             }
-            direction = new GeoVector(svd.VT[0, maxind], svd.VT[1, maxind], svd.VT[2, maxind]);
-            location = new GeoPoint(points);
-            double d = 0.0;
+            direction = new GeoVector(evd.EigenVectors[0, maxind], evd.EigenVectors[1, maxind], evd.EigenVectors[2, maxind]);
             double dl = direction.Length;
-            if (dl > 0.0)
+            if (!(dl > 0.0)) return double.MaxValue;
+            direction = (1.0 / dl) * direction;
+            double d = 0.0;
+            for (int i = 0; i < points.Length; i++)
             {
-                for (int i = 0; i < points.Length; i++)
-                {
-                    d = Math.Max(((points[i] - location) ^ direction).Length / dl, d);
-                    double dd = Geometry.DistPL(points[i], location, direction);
-                }
-                return d;
+                d = Math.Max(d, ((points[i] - location) ^ direction).Length);
             }
-            return double.MaxValue;
+            return d;
         }
+        /// <summary>
+        /// Expresses the point <paramref name="p"/> in the 2d coordinate system given by its origin <paramref name="sysLoc"/>
+        /// and its axis vectors <paramref name="sysDirx"/> and <paramref name="sysDiry"/>, which need not be perpendicular or
+        /// normalized: finds (u,v) with p = sysLoc + u*sysDirx + v*sysDiry.
+        /// </summary>
+        /// <param name="p">the point in global coordinates</param>
+        /// <param name="sysLoc">origin of the coordinate system</param>
+        /// <param name="sysDirx">direction of the x-axis of the coordinate system</param>
+        /// <param name="sysDiry">direction of the y-axis of the coordinate system</param>
+        /// <returns>the coordinates (u,v) of the point in that system</returns>
+        /// <exception cref="GeometryException">when the axis vectors are linearly dependent</exception>
         public static GeoPoint2D GetPosition(GeoPoint2D p, GeoPoint2D sysLoc, GeoVector2D sysDirx, GeoVector2D sysDiry)
         {
             Matrix m = DenseMatrix.OfRowArrays(sysDirx, sysDiry);
@@ -3430,16 +3691,74 @@ namespace CADability
             else throw new GeometryException("no solution: linear dependant coordinate system");
         }
         /// <summary>
-        /// Computes the vector <paramref name="toRebase"/> in the base given by <paramref name="sysDirx"/>, <paramref name="sysDiry"/> and <paramref name="sysDirz"/>.
+        /// Decomposes <paramref name="d"/> into d = s*u + t*v + r*(u×v), i.e. finds the least-squares coefficients of the
+        /// part of <paramref name="d"/> in the plane spanned by <paramref name="u"/> and <paramref name="v"/>. Returns true
+        /// if u and v are linearly independent. If they are (nearly) collinear, d is projected onto the longer of the two
+        /// (1D least squares), the coefficient of the other one is 0, and false is returned.
         /// </summary>
-        /// <param name="toRebase"></param>
-        /// <param name="sysDirx"></param>
-        /// <param name="sysDiry"></param>
-        /// <param name="sysDirz"></param>
-        /// <returns></returns>
+        /// <param name="u">First direction spanning the plane; need not be normalized.</param>
+        /// <param name="v">Second direction spanning the plane; need not be normalized or perpendicular to <paramref name="u"/>.</param>
+        /// <param name="d">The vector to decompose.</param>
+        /// <param name="s">Receives the coefficient of <paramref name="u"/>.</param>
+        /// <param name="t">Receives the coefficient of <paramref name="v"/>.</param>
+        /// <param name="eps">Relative tolerance for the determinant of the Gram matrix (scaled by the squared lengths of
+        /// u and v), below which u and v are treated as collinear.</param>
+        /// <returns>true if u and v are linearly independent, false in the degenerate case.</returns>
+        public static bool DecomposeInPlane(GeoVector u, GeoVector v, GeoVector d, out double s, out double t, double eps = 1e-12)
+        {
+            // Gram-Matrix G = [[a, b],[b, c]]
+            double a = u * u;
+            double b = u * v;
+            double c = v * v;
+            double bu = u * d;
+            double bv = v * d;
+
+            // Determinante von G
+            double det = a * c - b * b;
+
+            // Skalen-invariante Toleranz
+            double scale = Math.Max(Math.Max(a, c), 1.0);
+            if (Math.Abs(det) > eps * scale * scale)
+            {
+                // Cramersche Regel
+                s = (bu * c - bv * b) / det;
+                t = (bv * a - bu * b) / det;
+                return true;
+            }
+            else
+            {
+                // u und v (fast) kollinear -> projeziere auf die "stärkere" Richtung
+                if (a >= c && a > eps)
+                {
+                    s = bu / a;
+                    t = 0.0;
+                }
+                else if (c > eps)
+                {
+                    s = 0.0;
+                    t = bv / c;
+                }
+                else
+                {
+                    // u und v sind praktisch Nullvektoren
+                    s = t = 0.0;
+                }
+                return false;
+            }
+        }
+        /// <summary>
+        /// Computes the coordinates of the vector <paramref name="toRebase"/> in the base given by <paramref name="sysDirx"/>,
+        /// <paramref name="sysDiry"/> and <paramref name="sysDirz"/>. Each coordinate is the projection onto one axis, so
+        /// the result is only correct for a base of mutually perpendicular axes.
+        /// </summary>
+        /// <param name="toRebase">The vector to express in the new base.</param>
+        /// <param name="sysDirx">x-axis of the base; need not be normalized, must not be the null vector.</param>
+        /// <param name="sysDiry">y-axis of the base, perpendicular to the other axes, must not be the null vector.</param>
+        /// <param name="sysDirz">z-axis of the base, perpendicular to the other axes, must not be the null vector.</param>
+        /// <returns>The coordinates of <paramref name="toRebase"/> with respect to the three axes.</returns>
         public static GeoVector ReBase(GeoVector toRebase, GeoVector sysDirx, GeoVector sysDiry, GeoVector sysDirz)
         {
-            return new GeoVector(toRebase * sysDirx / sysDirx.LengthSqared, toRebase * sysDiry / sysDiry.LengthSqared, toRebase * sysDirz / sysDirz.LengthSqared);
+            return new GeoVector(toRebase * sysDirx / sysDirx.LengthSquared, toRebase * sysDiry / sysDiry.LengthSquared, toRebase * sysDirz / sysDirz.LengthSquared);
             //Matrix m = new Matrix(sysDirx, sysDiry, sysDirz);
             //Matrix s = m.SaveSolveTranspose(new Matrix(toRebase));
             //if (s != null)
@@ -3448,6 +3767,18 @@ namespace CADability
             //}
             //else throw new GeometryException("no solution: linear dependent coordinate system");
         }
+        /// <summary>
+        /// Expresses the vector <paramref name="toRebase"/> in the base given by the three vectors, i.e. finds (a,b,c) with
+        /// toRebase = a*sysDirx + b*sysDiry + c*sysDirz by solving the linear system. Unlike
+        /// <see cref="ReBase(GeoVector, GeoVector, GeoVector, GeoVector)"/> this is also correct for a base whose vectors
+        /// are not perpendicular to each other. The base vectors must be linearly independent.
+        /// </summary>
+        /// <param name="toRebase">the vector to express in the base</param>
+        /// <param name="sysDirx">first base vector</param>
+        /// <param name="sysDiry">second base vector</param>
+        /// <param name="sysDirz">third base vector</param>
+        /// <returns>the coefficients (a,b,c) as a vector</returns>
+        /// <exception cref="GeometryException">when no solution is found</exception>
         public static GeoVector ReBaseX(GeoVector toRebase, GeoVector sysDirx, GeoVector sysDiry, GeoVector sysDirz)
         {
             Matrix m = DenseMatrix.OfColumnArrays(sysDirx, sysDiry, sysDirz);
@@ -3458,6 +3789,18 @@ namespace CADability
             }
             else throw new GeometryException("no solution: linear dependent coordinate system");
         }
+        /// <summary>
+        /// Converts a 3d direction into a 2d direction in the (u,v) system of a surface or plane whose u- and v-axis have
+        /// the 3d directions <paramref name="dirx"/> and <paramref name="diry"/>: the result (a,b) satisfies
+        /// a*dirx + b*diry = the component of <paramref name="toConvert"/> in the plane spanned by dirx and diry, the
+        /// component along the normal dirx^diry is dropped. Used e.g. to turn the 3d direction of a curve on a surface
+        /// into a direction in the parameter space of the surface. Throws a <see cref="ModOpException"/> when
+        /// <paramref name="dirx"/> and <paramref name="diry"/> are parallel.
+        /// </summary>
+        /// <param name="dirx">3d direction of the u-axis</param>
+        /// <param name="diry">3d direction of the v-axis</param>
+        /// <param name="toConvert">the 3d direction to convert</param>
+        /// <returns>the direction in the (u,v) system</returns>
         public static GeoVector2D Dir2D(GeoVector dirx, GeoVector diry, GeoVector toConvert)
         {
             ModOp fromUnitPlane = new ModOp(dirx, diry, dirx ^ diry, GeoPoint.Origin);
@@ -3682,13 +4025,12 @@ namespace CADability
             return res;
         }
 
-        private static List<Pair<int, int>> GetPairList(int n)
+        private static List<(int I, int J)> GetPairList(int n)
         {
-            List<Pair<int, int>> res = new List<Pair<int, int>>();
+            List<(int I, int J)> res = new();
             for (int i = 0; i <= n; i++)
             {
-                Pair<int, int> p = new Pair<int, int>(i, n - i);
-                res.Add(p);
+                res.Add((i, n - i));
             }
             return res;
         }
@@ -3698,10 +4040,10 @@ namespace CADability
             List<Tripel<int, int, int>> res = new List<CADability.Tripel<int, int, int>>();
             for (int i = 0; i <= n; i++)
             {
-                List<Pair<int, int>> pairs = GetPairList(n - i);
+                var pairs = GetPairList(n - i);
                 for (int j = 0; j < pairs.Count; j++)
                 {
-                    Tripel<int, int, int> t = new Tripel<int, int, int>(i, pairs[j].First, pairs[j].Second);
+                    Tripel<int, int, int> t = new Tripel<int, int, int>(i, pairs[j].I, pairs[j].J);
                     res.Add(t);
                 }
             }
@@ -3801,23 +4143,13 @@ namespace CADability
             return res;
         }
 
-        public static void FindImplicitPolynomialForm(BoundingRect uv, ISurface surface, int maxDegree)
-        {
-            // maxDegree==6: 89 Koeffizienten, 2: 11 Koeffizienten
-            List<Tripel<int, int, int>> coeff = GetCoeff(maxDegree);
-
-            Matrix m = new DenseMatrix(coeff.Count, coeff.Count);
-            // suche coeff.Count viele gleichverteilte Punkte auf der surface
-            // für jeden Punkt gibt es eine zeile in der matrix, die mit GetPolyFormCoeff bestimmt wird.
-            // der vektor B ist 0
-            // die Lösung sind die Koeffizienten des Polynoms in x, y, und z
-
-
-            // Wenn wir später den Schnitt einer solchen Form mit einer Linie suchen, dann  muss die Linie in die Form
-            // x = a*u, y = b*u, z = c*u, Dann können wir aus den Koeffizienten mit LinearCoeff u^n, u^(n-1) .. u, const herausholen und das Polynom in u^n lösen
-
-        }
-
+        /// <summary>
+        /// Returns the smallest double that is greater than <paramref name="value"/>, i.e. the next representable floating
+        /// point number in positive direction. Used to round limits up, e.g. for the cubes of an <see cref="OctTree{T}"/>,
+        /// so that adjacent intervals have no gaps.
+        /// </summary>
+        /// <param name="value">the value</param>
+        /// <returns>the next greater double</returns>
         public static double NextDouble(double value)
         {   // from https://stackoverflow.com/questions/1245870/next-higher-lower-ieee-double-precision-number?rq=1
 
@@ -3843,7 +4175,7 @@ namespace CADability
         /// <param name="axisPnt"></param>
         /// <param name="axisDir"></param>
         /// <returns>true if a solution could be found</returns>
-        public static bool AxisThrouoghFourLines(GeoPoint[] p, GeoVector[] v, out GeoPoint[] axisPnt, out GeoVector[] axisDir)
+        public static bool AxisThroughFourLines(GeoPoint[] p, GeoVector[] v, out GeoPoint[] axisPnt, out GeoVector[] axisDir)
         {
             axisPnt = null; // preset for return false
             axisDir = null;
@@ -3929,6 +4261,19 @@ namespace CADability
             }
             return false;
         }
+        /// <summary>
+        /// Finds the points where the distance between a circle and an infinite line is locally extremal, i.e. where the
+        /// connecting line is perpendicular to both the circle and the line (there are up to four such pairs). The problem
+        /// is transformed to the unit circle and solved as a quartic equation. <paramref name="circle"/> must be a circle,
+        /// not an ellipse. The case of a line perpendicular to the plane of the circle is not implemented and yields an
+        /// empty array. See also <see cref="CircleLinePerpDist(Ellipse, GeoPoint, GeoVector)"/>, an alternative
+        /// implementation of the same task.
+        /// </summary>
+        /// <param name="circle">the circle</param>
+        /// <param name="lineLocation">a point on the line</param>
+        /// <param name="lineDirection">direction of the line</param>
+        /// <returns>pairs of points with extremal distance: the point on the circle at index 2*i, the corresponding point on
+        /// the line at index 2*i+1; an empty array if none was found</returns>
         public static GeoPoint[] CircleLineDist(Ellipse circle, GeoPoint lineLocation, GeoVector lineDirection)
         {
             Ellipse uc = circle.Clone() as Ellipse;
@@ -3948,7 +4293,7 @@ namespace CADability
             // ld = ld/ld.x  [ll=unitLineLocation, ld = unitLineDirection]
             // ll + s*ld = [0, c, e], where c=ll.y, i.e. ll.x+s*ld.x = 0; s = -ll.x/ld.x, ld.x may not be 0, it would be a line in z-direction
             List<GeoPoint> res = new List<GeoPoint>();
-            if (unitLineDirection.x != 0.0)
+            if (!Precision.SameDirection(unitLineDirection, GeoVector.ZAxis, false))
             {
                 // move the line location point along the line, so that the x component becomes 0 and scale the line direction so that the x component becomes 1
                 unitLineDirection = (1 / unitLineDirection.x) * unitLineDirection; // unitLineDirection.x should be 1 now
@@ -3957,8 +4302,25 @@ namespace CADability
                 double c = unitLineLocation.y;
                 double e = unitLineLocation.z;
                 double d = unitLineDirection.z;
-                Polynom quartic = new Polynom(1, "u4", -2 * d * e, "u3", -1 + d * d * e * e + c * c * (1 + d * d) * (1 + d * d), "u2", 2 * d * e, "u", -d * d * e * e, "");
-                double[] roots = quartic.Roots();
+                double b3 = -2 * d * e;
+                double b2 = -1 + d * d * e * e + c * c * (1 + d * d) * (1 + d * d);
+                double b1 = 2 * d * e;
+                double b0 = -d * d * e * e;
+                Polynom quartic = new Polynom(1, "u4", b3, "u3", b2, "u2", b1, "u", b0, "");
+                double[] roots;
+                const double degEps = 1e-10;
+                if (Math.Abs(b3) < degEps && Math.Abs(b2) < degEps &&
+                    Math.Abs(b1) < degEps && Math.Abs(b0) < degEps)
+                {
+                    // Polynomial degenerates to u^4 = 0: the line is tangent to the circumscribed
+                    // cylinder of the circle (de=0 and c*(1+d²)=±1). Jenkins-Traub cannot handle
+                    // this; the unique critical point is cos θ = 0, i.e., θ = ±π/2.
+                    roots = new double[] { 0.0 };
+                }
+                else
+                {
+                    roots = quartic.Roots();
+                }
 
                 double lastRoot = double.MaxValue / 2.0;
                 for (int i = 0; i < roots.Length; i++)
@@ -3977,8 +4339,10 @@ namespace CADability
                         double perpToCircle = circleToLine * tangentToCircle; // is it really perpendicular to the circle
                         double perpToLine = circleToLine * unitLineDirection; // is it really perpendicular to the circle
                         // the quartic polynom yields more results than necessary, some of them are wrong, because the equation has been squared
-                        if (Math.Abs(perpToCircle / (circleToLine.Length * tangentToCircle.Length)) < 1e-5 &&
-                            Math.Abs(perpToLine / (circleToLine.Length * unitLineDirection.Length)) < 1e-5)
+                        double cl = circleToLine.Length;
+                        if (cl < 1e-10 || // zero distance: line touches the circle at this point
+                            (Math.Abs(perpToCircle / (cl * tangentToCircle.Length)) < 1e-5 &&
+                             Math.Abs(perpToLine / (cl * unitLineDirection.Length)) < 1e-5))
                         {
                             res.Add(toWorld * onCircle);
                             res.Add(toWorld * onLine);
@@ -3991,8 +4355,10 @@ namespace CADability
                         perpToCircle = circleToLine * tangentToCircle; // is it really perpendicular to the circle
                         perpToLine = circleToLine * unitLineDirection; // is it really perpendicular to the circle
                         // the quartic polynom yields more results than necessary, some of them are wrong, because the equation has been squared
-                        if (Math.Abs(perpToCircle / (circleToLine.Length * tangentToCircle.Length)) < 1e-5 &&
-                            Math.Abs(perpToLine / (circleToLine.Length * unitLineDirection.Length)) < 1e-5)
+                        cl = circleToLine.Length;
+                        if (cl < 1e-10 || // zero distance: line touches the circle at this point
+                            (Math.Abs(perpToCircle / (cl * tangentToCircle.Length)) < 1e-5 &&
+                             Math.Abs(perpToLine / (cl * unitLineDirection.Length)) < 1e-5))
                         {
                             res.Add(toWorld * onCircle);
                             res.Add(toWorld * onLine);
@@ -4003,6 +4369,10 @@ namespace CADability
             else
             {
                 // a line in z direction. should be easy to solve
+                double a = Math.Atan2(unitLineLocation.y, unitLineLocation.x);
+                GeoPoint onCircle = new GeoPoint(Math.Cos(a), Math.Sin(a), 0);
+                res.Add(toWorld * onCircle);
+                res.Add(toWorld * new GeoPoint(unitLineLocation.x, unitLineLocation.y, 0));
             }
 #if DEBUG
             DebuggerContainer dc = new DebuggerContainer();
@@ -4015,6 +4385,19 @@ namespace CADability
 #endif
             return res.ToArray();
         }
+        /// <summary>
+        /// Finds the points where the distance between a circle and an infinite line is locally extremal, i.e. where the
+        /// connecting line is perpendicular to both the circle and the line. The parameter on the line is found as the root
+        /// of a polynomial (according to the Geometric Tools paper "Distance to Circle in 3D"), the point on the circle by
+        /// intersecting the circle with the plane perpendicular to the line at that parameter. <paramref name="circle"/>
+        /// must be a circle, not an ellipse. See also <see cref="CircleLineDist(Ellipse, GeoPoint, GeoVector)"/>.
+        /// </summary>
+        /// <param name="circle">the circle</param>
+        /// <param name="lineLocation">a point on the line</param>
+        /// <param name="lineDirection">direction of the line</param>
+        /// <returns>pairs of points with extremal distance: the point on the circle followed by the corresponding point on
+        /// the line (in the rare case that the perpendicular plane only touches the circle, the single touching point
+        /// without a partner); an empty array if none was found</returns>
         public static GeoPoint[] CircleLinePerpDist(Ellipse circle, GeoPoint lineLocation, GeoVector lineDirection)
         {   // according to https://www.geometrictools.com/Documentation/DistanceToCircle3.pdf
             GeoVector n = (circle.MajorAxis ^ circle.MinorAxis).Normalized;
@@ -4072,6 +4455,38 @@ namespace CADability
             //}
 #endif
             return res.ToArray();
+        }
+
+        /// <summary>
+        /// Tests whether the point testPoint is "near" the segment defined by startPoint and endPoint.
+        /// The point must be inside both conus defined by startPoint, endPoint and maxDeviationAngle as half angle.
+        /// </summary>
+        /// <param name="startPoint"></param>
+        /// <param name="endPoint"></param>
+        /// <param name="testPoint"></param>
+        /// <param name="maxDeviationAngle"></param>
+        /// <returns></returns>
+        public static bool IsNearSegment(GeoPoint startPoint, GeoPoint endPoint, GeoPoint testPoint, double maxDeviationAngle)
+        {
+            GeoVector u = endPoint - startPoint;
+
+            GeoVector vA = testPoint - startPoint;
+            GeoVector vB = testPoint - endPoint;
+
+            double Lu = u.Length;
+            if (Lu < Precision.eps) return false; // A und B zu nah: Strecke degener
+            double LvA = vA.Length;
+            double LvB = vB.Length;
+            if (LvA < Precision.eps || LvB < Precision.eps) return true; // C≈A oder C≈B: Winkel 0, Abstand 0
+            // Winkel via Cosinus vergleichen (keine arccos nötig)
+            double cosThetaA = (1.0 / (Lu * LvA)) * (u * vA);
+            double cosThetaB = (1.0 / (Lu * LvB)) * (-u * vB);
+            double cosAlpha = Math.Cos(maxDeviationAngle);
+
+            if (cosThetaA < cosAlpha - 1e-15) return false;
+            if (cosThetaB < cosAlpha - 1e-15) return false;
+
+            return true;
         }
     }
 }

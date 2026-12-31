@@ -6,13 +6,16 @@ using System;
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Action that arranges copies of the given objects in a rectangular grid (matrix). The user enters the number of
+    /// copies to the right, to the left, above and below the originals, the horizontal and the vertical distance between
+    /// the copies and optionally the direction of the rows (the columns are perpendicular to it in the active drawing
+    /// plane). The copies are computed in a background task and inserted into the active model as individual objects when
+    /// the action is finished. Menu id: "CopyMatrixObjects".
     /// </summary>
 
     public class CopyMatrixObjects : ConstructAction
     {
         private Block block; // das aktive Objekt
-        private Block backgroundBlock; // im Hintergrund (Task) in Arbeit
         private GeoObjectList originals;
         static private int horRight, horLeft, verUp, verDown;
         static private GeoVector dirV;
@@ -29,10 +32,10 @@ namespace CADability.Actions
             originals = new GeoObjectList(list);// liste merken
         }
 
-        private delegate void MakeBlockDelegate(int horLeft, int horRight, int verDown, int verUp, double distX, double distY);
-        private void MakeBlock(int horLeft, int horRight, int verDown, int verUp, double distX, double distY)
-        {   // läuft asynchron
-            backgroundBlock = Block.Construct();
+        private delegate Block MakeBlockDelegate(int horLeft, int horRight, int verDown, int verUp, double distX, double distY);
+        private Block MakeBlock(int horLeft, int horRight, int verDown, int verUp, double distX, double distY)
+        {   // runs in a background thread; a superseded run may still be running, so only local state is written
+            Block backgroundBlock = Block.Construct();
             for (int i = -horLeft; i <= horRight; ++i)
             {
                 if (i != 0) // i=0 ist das Original, soll nicht verdoppelt werden!
@@ -62,10 +65,11 @@ namespace CADability.Actions
                     }
                 }
             }
+            return backgroundBlock;
         }
-        private delegate void BlockDoneDelegate();
-        private void BlockDone()
-        {   // läuft im Hauptthread der Anwendung
+        private delegate void BlockDoneDelegate(Block backgroundBlock);
+        private void BlockDone(Block backgroundBlock)
+        {   // runs in the UI thread
             horDist.ReadOnly = horDist.Optional = ((horLeft == 0) & (horRight == 0));
             verDist.ReadOnly = verDist.Optional = ((verDown == 0) & (verUp == 0));
             block = backgroundBlock;
@@ -174,10 +178,8 @@ namespace CADability.Actions
         }
 
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnSetAction ()"/>
-        /// </summary>
-		public override void OnSetAction()
+        /// <inheritdoc/>
+        public override void OnSetAction()
         {
             base.TitleId = "CopyMatrixObjects";
 
@@ -240,18 +242,14 @@ namespace CADability.Actions
             showMatrix();
         }
 
-        /// <summary>
-        /// Implements <see cref="Action.GetID"/>.
-        /// </summary>
+        /// <inheritdoc/>
         public override string GetID()
         {
             return "CopyMatrixObjects";
         }
 
-        /// <summary>
-        /// Overrides <see cref="CADability.Actions.ConstructAction.OnDone ()"/>
-        /// </summary>
-		public override void OnDone()
+        /// <inheritdoc/>
+        public override void OnDone()
         {
             using (base.Frame.Project.Undo.UndoFrame)
             {

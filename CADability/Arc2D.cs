@@ -27,6 +27,16 @@ namespace CADability.Curve2D
             this.start = start;
             this.sweep = sweep;
         }
+        /// <summary>
+        /// Constructs a circular arc from its start point to its end point. Only the directions from the center to the points are
+        /// used, so the points need not lie exactly on the circle. The arc runs counterclockwise or clockwise as
+        /// <paramref name="counterclock"/> says; when the two points coincide, the arc is a full circle in that direction.
+        /// </summary>
+        /// <param name="center">center of the arc</param>
+        /// <param name="radius">radius of the arc</param>
+        /// <param name="StartPoint">start point (only its direction from the center is used)</param>
+        /// <param name="EndPoint">end point (only its direction from the center is used)</param>
+        /// <param name="counterclock">true for a counterclockwise arc, false for a clockwise arc</param>
         public Arc2D(GeoPoint2D center, double radius, GeoPoint2D StartPoint, GeoPoint2D EndPoint, bool counterclock)
             : base(center, radius)
         {
@@ -42,6 +52,14 @@ namespace CADability.Curve2D
             if (counterclock && sweep <= 0.0) sweep += 2.0 * Math.PI;
             if (!counterclock && sweep >= 0.0) sweep -= 2.0 * Math.PI;
         }
+        /// <summary>
+        /// Creates the arc that starts at <paramref name="sp"/>, passes through <paramref name="mp"/> and ends at <paramref name="ep"/>.
+        /// The direction of the arc follows from the position of <paramref name="mp"/>.
+        /// </summary>
+        /// <param name="sp">start point</param>
+        /// <param name="mp">a point on the arc between the start point and the end point</param>
+        /// <param name="ep">end point</param>
+        /// <returns>the arc, or null when the three points are colinear</returns>
         static public Arc2D From3Points(GeoPoint2D sp, GeoPoint2D mp, GeoPoint2D ep)
         {
             GeoPoint2D c;
@@ -53,6 +71,17 @@ namespace CADability.Curve2D
             }
             return null;
         }
+        /// <summary>
+        /// Creates the arc from <paramref name="sp"/> to <paramref name="ep"/> whose center is the intersection of the normals to the
+        /// given tangent directions at the two points. The radius is the distance from the center to <paramref name="sp"/>, so the arc
+        /// is tangential to <paramref name="sd"/> at the start point; it passes through <paramref name="ep"/> only if the data are
+        /// consistent, i.e. both points have the same distance from the center.
+        /// </summary>
+        /// <param name="sp">start point</param>
+        /// <param name="sd">tangent direction at the start point</param>
+        /// <param name="ep">end point</param>
+        /// <param name="ed">tangent direction at the end point</param>
+        /// <returns>the arc, or null when the two normals are parallel</returns>
         static public Arc2D From2PointsAndTangents(GeoPoint2D sp, GeoVector2D sd, GeoPoint2D ep, GeoVector2D ed)
         {
             if (Geometry.IntersectLL(sp, sd.ToLeft(), ep, ed.ToLeft(), out GeoPoint2D mp))
@@ -63,6 +92,9 @@ namespace CADability.Curve2D
             else return null;
         }
 
+        /// <summary>
+        /// The angle of the start point in radians, measured counterclockwise from the positive x-axis about the center.
+        /// </summary>
         public double StartParameter
         {
             get
@@ -81,6 +113,10 @@ namespace CADability.Curve2D
                 start = value;
             }
         }
+        /// <summary>
+        /// The angle of the end point in radians: <see cref="StartParameter"/> plus the signed sweep angle. It is not normalized,
+        /// so it may be negative or exceed 2*pi.
+        /// </summary>
         public double EndParameter
         {
             get
@@ -88,6 +124,10 @@ namespace CADability.Curve2D
                 return start + sweep;
             }
         }
+        /// <summary>
+        /// The signed sweep angle of the arc, positive for a counterclockwise and negative for a clockwise arc; its magnitude may be
+        /// up to 2*pi (a full circle). The same value as <see cref="Sweep"/>, as a <see cref="CADability.SweepAngle"/>.
+        /// </summary>
         public SweepAngle SweepAngle
         {
             get
@@ -95,6 +135,10 @@ namespace CADability.Curve2D
                 return sweep;
             }
         }
+        /// <summary>
+        /// The area of the circular segment enclosed by the arc and its chord (the line from the start point to the end point):
+        /// r*r*(|sweep| - sin(|sweep|))/2. Always positive, regardless of the direction of the arc.
+        /// </summary>
         public double SegmentArea
         {
             get
@@ -102,18 +146,12 @@ namespace CADability.Curve2D
                 return Radius * Radius * (Math.Abs(sweep.Radian) - Math.Sin(Math.Abs(sweep.Radian))) / 2.0;
             }
         }
+        /// <inheritdoc/>
         public override string ToString()
         {
             return "Arc2D: (" + Center.DebugString + ") " + Radius.ToString(DebugFormat.Coordinate) + ", " + this.StartPoint.DebugString + "->" + this.EndPoint.DebugString + " start: " + this.start.ToString() + " sweep: " + this.sweep.ToString();
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Parallel (double, bool, double, double)"/>
-        /// </summary>
-        /// <param name="Dist"></param>
-        /// <param name="approxSpline"></param>
-        /// <param name="precision"></param>
-        /// <param name="roundAngle"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D Parallel(double Dist, bool approxSpline, double precision, double roundAngle)
         {
             Arc2D res;
@@ -125,11 +163,7 @@ namespace CADability.Curve2D
             res.UserData.CloneFrom(this.UserData);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.PositionOf (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double PositionOf(GeoPoint2D p)
         {	// noch ausprobieren!
             Angle a = new Angle(p, Center);
@@ -167,28 +201,21 @@ namespace CADability.Curve2D
                 return ax;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.PointAt (double)"/>
-        /// </summary>
-        /// <param name="Position"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D PointAt(double Position)
         {
             Angle a;
             a = start + Position * sweep;
             return new GeoPoint2D(Center, Radius, a);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.DirectionAt (double)"/>
-        /// </summary>
-        /// <param name="Position"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector2D DirectionAt(double Position)
         {
             GeoVector2D r = (Length / Radius) * (PointAt(Position) - Center); // introduced factor (31.1.18) because of HelicalSurface, NewtonLineIntersection
             if (sweep > 0.0) return r.ToLeft();
             else return r.ToRight();
         }
+        /// <inheritdoc/>
         public override double Length
         {
             get
@@ -196,7 +223,9 @@ namespace CADability.Curve2D
                 return Radius * Math.Abs(sweep);
             }
         }
+        /// <inheritdoc/>
         public override double Sweep { get { return sweep; } }
+        /// <inheritdoc/>
         public override bool IsClosed
         {
             get
@@ -204,21 +233,17 @@ namespace CADability.Curve2D
                 return Math.Abs(sweep.Radian) > Math.PI && Precision.IsEqual(StartPoint, EndPoint);
             }
         }
+        /// <inheritdoc/>
         public override bool TryPointDeriv2At(double position, out GeoPoint2D point, out GeoVector2D deriv, out GeoVector2D deriv2)
         {
+            // PointAt is the angle start + position * sweep for either orientation, so the derivatives are
+            // simply the derivatives of that. The branch for a negative sweep used to evaluate at -par, the
+            // angle mirrored at the x axis, and so reported a point that is not the point of this position
+            // at all - together with the derivatives belonging to that other point.
             double par = start + position * sweep.Radian;
-            if (sweep.Radian > 0)
-            {
-                point = new GeoPoint2D(Center.x + Radius * Math.Cos(par), Center.y + Radius * Math.Sin(par));
-                deriv = (sweep.Radian) * new GeoVector2D(-Radius * Math.Sin(par), Radius * Math.Cos(par));
-                deriv2 = (sweep.Radian) * (sweep.Radian) * new GeoVector2D(-Radius * Math.Cos(par), -Radius * Math.Sin(par));
-            }
-            else
-            {
-                point = new GeoPoint2D(Center.x + Radius * Math.Cos(-par), Center.y + Radius * Math.Sin(-par));
-                deriv = Math.Abs(sweep.Radian) * new GeoVector2D(Radius * Math.Sin(-par), -Radius * Math.Cos(-par));
-                deriv2 = (sweep.Radian) * (sweep.Radian) * new GeoVector2D(-Radius * Math.Cos(-par), -Radius * Math.Sin(-par));
-            }
+            point = new GeoPoint2D(Center.x + Radius * Math.Cos(par), Center.y + Radius * Math.Sin(par));
+            deriv = (sweep.Radian) * new GeoVector2D(-Radius * Math.Sin(par), Radius * Math.Cos(par));
+            deriv2 = (sweep.Radian) * (sweep.Radian) * new GeoVector2D(-Radius * Math.Cos(par), -Radius * Math.Sin(par));
             return true;
         }
         internal void Close()
@@ -226,10 +251,7 @@ namespace CADability.Curve2D
             if (sweep > 0) sweep = Math.PI * 2.0;
             else sweep = -Math.PI * 2.0;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.GetExtent ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override BoundingRect GetExtent()
         {
             int StartQuadrant = start.Quadrant;
@@ -288,12 +310,7 @@ namespace CADability.Curve2D
             res.MinMax(EndPoint);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.HitTest (ref BoundingRect, bool)"/>
-        /// </summary>
-        /// <param name="Rect"></param>
-        /// <param name="IncludeControlPoints"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool HitTest(ref BoundingRect Rect, bool IncludeControlPoints)
         {
             if (sweep < 0)
@@ -302,8 +319,11 @@ namespace CADability.Curve2D
             }
             ClipRect clr = new ClipRect(Rect);
 
-            int StartQuadrant = start.Quadrant;
-            int EndQuadrant = (start + sweep).Quadrant;
+            // Angle.Quadrant rounds angles just below a quadrant boundary up and may yield 4 for an angle just below 2*pi.
+            // The switch statements below only know 0..3: with 4 they fell into the default case and tested a whole
+            // quarter circle that doesn't belong to the arc (UniteBug30)
+            int StartQuadrant = start.Quadrant % 4;
+            int EndQuadrant = (start + sweep).Quadrant % 4;
             int numQuads;
             if (sweep < 0.0) numQuads = StartQuadrant - EndQuadrant;
             else numQuads = EndQuadrant - StartQuadrant;
@@ -435,21 +455,14 @@ namespace CADability.Curve2D
             }
             return false;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D Clone()
         {
             Arc2D res = new Arc2D(Center, Radius, start, sweep);
             res.UserData.CloneFrom(this.UserData);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.CloneReverse (bool)"/>
-        /// </summary>
-        /// <param name="reverse"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D CloneReverse(bool reverse)
         {
             ICurve2D res;
@@ -458,10 +471,7 @@ namespace CADability.Curve2D
             res.UserData.CloneFrom(this.UserData);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Copy (ICurve2D)"/>
-        /// </summary>
-        /// <param name="toCopyFrom"></param>
+        /// <inheritdoc/>
         public override void Copy(ICurve2D toCopyFrom)
         {
             Arc2D c = toCopyFrom as Arc2D;
@@ -469,25 +479,27 @@ namespace CADability.Curve2D
             sweep = c.sweep;
             base.Copy(toCopyFrom);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Reverse ()"/>
-        /// </summary>
+        /// <inheritdoc/>
         public override void Reverse()
         {
             start = start + sweep;
             sweep = -sweep;
         }
         /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Trim (double, double)"/>
+        /// Keeps start and end point but uses the complementary part of the full circle: an arc that
+        /// sweeps counterclockwise becomes the clockwise arc between the same two points and vice versa.
         /// </summary>
-        /// <param name="startPos"></param>
-        /// <param name="endPos"></param>
-        /// <returns></returns>
+        public void Complement()
+        {
+            if (sweep < 0) sweep = sweep + 2 * Math.PI;
+            else sweep = sweep - 2 * Math.PI;
+        }
+        /// <inheritdoc/>
         public override ICurve2D Trim(double startPos, double endPos)
         {
-	        //If both parameters are 0.0d, this would produce an invalid arc
-			if (startPos == 0.0d && endPos == 0.0d)
-		        return null;
+            //If both parameters are 0.0d, this would produce an invalid arc
+            if (startPos == 0.0d && endPos == 0.0d)
+                return null;
 
             Arc2D res = new Arc2D(Center, Radius, start, sweep);
             Angle st = start + startPos * sweep;
@@ -501,11 +513,7 @@ namespace CADability.Curve2D
 
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.MakeGeoObject (Plane)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IGeoObject MakeGeoObject(Plane p)
         {
             Plane ploc = p;
@@ -516,12 +524,7 @@ namespace CADability.Curve2D
             e.SweepParameter = sweep;
             return e;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Project (Plane, Plane)"/>
-        /// </summary>
-        /// <param name="fromPlane"></param>
-        /// <param name="toPlane"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D Project(Plane fromPlane, Plane toPlane)
         {
             Plane ploc = fromPlane;
@@ -532,6 +535,7 @@ namespace CADability.Curve2D
             e.SweepParameter = sweep;
             return e.GetProjectedCurve(toPlane);
         }
+        /// <inheritdoc/>
         public override GeoPoint2D StartPoint
         {
             get
@@ -557,6 +561,7 @@ namespace CADability.Curve2D
                 if (!counterclock && sweep > 0.0) sweep -= 2.0 * Math.PI;
             }
         }
+        /// <inheritdoc/>
         public override GeoPoint2D EndPoint
         {
             get
@@ -591,6 +596,7 @@ namespace CADability.Curve2D
                 if (!counterclock && sweep > 0.0) sweep -= 2.0 * Math.PI;
             }
         }
+        /// <inheritdoc/>
         public override GeoVector2D StartDirection
         {
             get
@@ -601,6 +607,7 @@ namespace CADability.Curve2D
                 return a.Direction;
             }
         }
+        /// <inheritdoc/>
         public override GeoVector2D EndDirection
         {
             get
@@ -611,46 +618,17 @@ namespace CADability.Curve2D
                 return a.Direction;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.MinDistance (ICurve2D)"/>
-        /// </summary>
-        /// <param name="Other"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double MinDistance(ICurve2D Other)
         {
             return base.MinDistance(Other); // dort wird gleichermaßen für Bogen und Kreis gerechnet
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.AddToGraphicsPath (System.Drawing.Drawing2D.GraphicsPath, bool)"/>
-        /// </summary>
-        /// <param name="path"></param>
-        /// <param name="forward"></param>
-        public override void AddToGraphicsPath(System.Drawing.Drawing2D.GraphicsPath path, bool forward)
-        {
-            if (forward)
-            {
-                path.AddArc((float)(Center.x - Radius), (float)(Center.y - Radius), (float)(2 * Radius),
-                    (float)(2 * Radius), (float)(start.Degree), (float)(sweep.Degree));
-            }
-            else
-            {
-                path.AddArc((float)(Center.x - Radius), (float)(Center.y - Radius), (float)(2 * Radius),
-                    (float)(2 * Radius), (float)((start + sweep).Degree), (float)(-sweep.Degree));
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.GetExtendedHitTest ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IQuadTreeInsertable GetExtendedHitTest()
         {
             return new Circle2D(Center, Radius);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.ReinterpretParameter (ref double)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool ReinterpretParameter(ref double p)
         {
             if (p < 0.0 || p > 1.0)
@@ -685,12 +663,7 @@ namespace CADability.Curve2D
             }
             return false;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Approximate (bool, double)"/>
-        /// </summary>
-        /// <param name="linesOnly"></param>
-        /// <param name="maxError"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D Approximate(bool linesOnly, double maxError)
         {
             if (linesOnly)
@@ -706,6 +679,26 @@ namespace CADability.Curve2D
         /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.GetArea ()"/>
         /// </summary>
         /// <returns></returns>
+        /// <summary>
+        /// Overrides <see cref="CADability.Curve2D.Circle2D.GetAreaFromPoint (GeoPoint2D)"/>.
+        /// <para>
+        /// Without this override an arc inherits the implementation of the full circle, which returns the
+        /// area of the WHOLE circle when the reference point lies inside it and zero when it does not -
+        /// neither has anything to do with the area an arc sweeps out. A 90 degree arc of radius 5 seen
+        /// from (1,1) came back as 19.63 instead of 14.63.
+        /// </para>
+        /// <para>
+        /// The reference point enters the integrand only linearly, so its contribution telescopes to the
+        /// end points: <c>A(p) = A(0) - (p.x*(ey-sy) - p.y*(ex-sx)) / 2</c>. Written out for a straight
+        /// segment this is exactly <see cref="Line2D.GetAreaFromPoint"/>.
+        /// </para>
+        /// </summary>
+        public override double GetAreaFromPoint(GeoPoint2D p)
+        {
+            GeoPoint2D sp = StartPoint, ep = EndPoint;
+            return GetArea() - (p.x * (ep.y - sp.y) - p.y * (ep.x - sp.x)) / 2.0;
+        }
+        /// <inheritdoc/>
         public override double GetArea()
         {   // es geht um die Fläche vom NUllpunkt aus gesehen
             GeoPoint2D startPoint = StartPoint;
@@ -714,11 +707,7 @@ namespace CADability.Curve2D
             double seg = Radius * Radius * (sweep - Math.Sin(sweep)); // das gilt nur bis 180° oder?
             return (triangle + seg) / 2.0;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Intersect (ICurve2D)"/>
-        /// </summary>
-        /// <param name="IntersectWith"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2DWithParameter[] Intersect(ICurve2D IntersectWith)
         {
             GeoPoint2DWithParameter[] res = base.Intersect(IntersectWith);
@@ -728,21 +717,12 @@ namespace CADability.Curve2D
             }
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.Intersect (GeoPoint2D, GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="StartPoint"></param>
-        /// <param name="EndPoint"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2DWithParameter[] Intersect(GeoPoint2D StartPoint, GeoPoint2D EndPoint)
         {
             return Intersect(new Line2D(StartPoint, EndPoint));
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.GetModified (ModOp2D)"/>
-        /// </summary>
-        /// <param name="m"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D GetModified(ModOp2D m)
         {
             // es ist wichtig hier zu überschreiben, die Basisfunktionalität macht aus einem 360°
@@ -768,50 +748,10 @@ namespace CADability.Curve2D
             }
             else
             {
-                //double sw = sweep;
-                //if (m.Determinant < 0.0) sw = -sw;
-                GeoVector2D majorAxis;
-                GeoVector2D minorAxis;
-                GeoPoint2D left, right, bottom, top;
-                bool cc = sweep > 0.0;
-                if (m.Determinant < 0.0)
-                {
-                    cc = !cc;
-                }
-                majorAxis = m * (Radius * GeoVector2D.XAxis);
-                minorAxis = m * (Radius * GeoVector2D.YAxis);
-                if (Math.Abs(majorAxis.Length - minorAxis.Length) < (majorAxis.Length + minorAxis.Length) * 1e-6)
-                {
-                    return new Arc2D(m * Center, Math.Abs(m.Factor * Radius), m * StartPoint, m * EndPoint, cc);
-                }
-                Geometry.PrincipalAxis(m * Center, m * (Radius * GeoVector2D.XAxis), m * (Radius * GeoVector2D.YAxis), out majorAxis, out minorAxis, out left, out right, out bottom, out top, false);
-                double a1 = GeoVector2D.Area(m * (Radius * GeoVector2D.XAxis), m * (Radius * GeoVector2D.YAxis));
-                double a2 = GeoVector2D.Area(majorAxis, minorAxis);
-                // geändert wg. Fehler in IsIsogonal Fall, noch nicht getestet
-                EllipseArc2D res = EllipseArc2D.Create(m * Center, majorAxis, minorAxis, m * StartPoint, m * EndPoint, cc);
-                double rpos = res.PositionOf(m*this.PointAt(0.5));
-                if (rpos < 0 || rpos>1) 
-                {
-                    res = EllipseArc2D.Create(m * Center, majorAxis, minorAxis, m * StartPoint, m * EndPoint, !cc);
-                }
-                return res;
-
-                //if (m.Determinant < 0.0)
-                //{
-                //    return new EllipseArc2D(m * Center, m * (Radius * GeoVector2D.XAxis), m * (Radius * GeoVector2D.YAxis), start + sweep, sw, left, right, bottom, top);
-                //}
-                //else
-                //{
-                //    return new EllipseArc2D(m * Center, m * (Radius * GeoVector2D.XAxis), m * (Radius * GeoVector2D.YAxis), start, sw, left, right, bottom, top);
-                //}
+                return ModifiedArc(m, Center, Radius, start.Radian, sweep, false);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.GetFused (ICurve2D, double)"/>
-        /// </summary>
-        /// <param name="toFuseWith"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve2D GetFused(ICurve2D toFuseWith, double precision)
         {
             if (toFuseWith is Circle2D && !(toFuseWith is Arc2D))
@@ -873,11 +813,7 @@ namespace CADability.Curve2D
             }
             return null;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.Curve2D.GeneralCurve2D.TangentPointsToAngle (GeoVector2D)"/>
-        /// </summary>
-        /// <param name="direction"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override double[] TangentPointsToAngle(GeoVector2D direction)
         {
             List<double> res = new List<double>();
@@ -895,8 +831,13 @@ namespace CADability.Curve2D
         }
         internal override void GetTriangulationPoints(out GeoPoint2D[] interpol, out double[] interparam)
         {
-            int n = (int)Math.Floor(Math.Abs(sweep) / (Math.PI / 2.0)) + 1;
-            if (n == 1) n = 2;
+            // At least one subdivision per 90 degrees, so that a triangle of the triangulation can
+            // enclose its piece of the arc. Floor + 1 undercounts as soon as the quotient falls just
+            // short of a whole number, which a sweep assembled from two angles easily does
+            // (180 degrees arriving as 1.9999999999999996 gave a single segment for a half circle).
+            // Ceiling is the count that "at least every 90 degrees" asks for and rounds the safe way.
+            int n = (int)Math.Ceiling(Math.Abs(sweep) / (Math.PI / 2.0)) + 1;
+            if (n == 1) n = 2; // a sweep of exactly 0 still needs a start and an end point
             interparam = new double[n];
             for (int i = 0; i < n; i++)
             {
@@ -923,10 +864,11 @@ namespace CADability.Curve2D
         }
 
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public override void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             base.GetObjectData(info, context);

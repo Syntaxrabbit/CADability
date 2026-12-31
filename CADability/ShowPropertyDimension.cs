@@ -3,18 +3,17 @@ using CADability.GeoObject;
 using System;
 using System.Collections.Generic;
 using MouseEventArgs = CADability.Substitutes.MouseEventArgs;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.UserInterface
 {
     /// <summary>
-    /// 
+    /// The property page entry of a <see cref="Dimension"/>. Depending on the dimension type it shows the dimension
+    /// points, the position and direction of the dimension line, the texts (dimension text, tolerances, prefix and
+    /// postfixes) and text positions of each segment, and for radius, diameter and angle dimensions the center, the
+    /// radius and the start and end angles. The points, text positions and angles are also displayed as hot spots
+    /// that can be dragged in the view.
     /// </summary>
     internal class ShowPropertyDimension : PropertyEntryImpl, IDisplayHotSpots, IIndexedGeoPoint, ICommandHandler, IGeoObjectShowProperty
     {
@@ -185,10 +184,7 @@ namespace CADability.UserInterface
                 postfixAlt[i].OnSetValue = value => dimension.SetPostfixAlt(currentIndex, value);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="PropertyEntryImpl.Added"/>
-        /// </summary>
-        /// <param name="page"></param>
+        /// <inheritdoc/>
         public override void Added(IPropertyPage page)
         {
             dimension.DidChangeEvent += DimensionDidChange;
@@ -213,8 +209,8 @@ namespace CADability.UserInterface
             get
             {
                 List<MenuWithHandler> items = new List<MenuWithHandler>(MenuResource.LoadMenuDefinition("MenuId.Object.Dimension", false, this));
-                CreateContextMenueEvent?.Invoke(this, items);
-                dimension.GetAdditionalContextMenue(this, Frame, items);
+                CreateContextMenuEvent?.Invoke(this, items);
+                dimension.GetAdditionalContextMenu(this, Frame, items);
                 return items.ToArray();
             }
         }
@@ -445,16 +441,16 @@ namespace CADability.UserInterface
             {
                 if (args.EventState == StateChangedArgs.State.OpenSubEntries)
                 {
-                    for (int i = 0; i < points.SubEntriesCount; ++i)
+                    for (int i = 0; i < points.SubItems.Length; ++i)
                     {
-                        if (points.SubEntries[i] is IHotSpot hsp) HotspotChangedEvent(hsp, HotspotChangeMode.Visible);
+                        if (points.SubItems[i] is IHotSpot hsp) HotspotChangedEvent(hsp, HotspotChangeMode.Visible);
                     }
                 }
                 else if (args.EventState == StateChangedArgs.State.CollapseSubEntries)
                 {
-                    for (int i = 0; i < points.SubEntriesCount; ++i)
+                    for (int i = 0; i < points.SubItems.Length; ++i)
                     {
-                        if (points.SubEntries[i] is IHotSpot hsp) HotspotChangedEvent(hsp, HotspotChangeMode.Invisible);
+                        if (points.SubItems[i] is IHotSpot hsp) HotspotChangedEvent(hsp, HotspotChangeMode.Invisible);
                     }
                 }
             }
@@ -752,7 +748,7 @@ namespace CADability.UserInterface
 
         #endregion
         #region IGeoObjectShowProperty Members
-        public event CreateContextMenueDelegate CreateContextMenueEvent;
+        public event CreateContextMenuDelegate CreateContextMenuEvent;
         IGeoObject IGeoObjectShowProperty.GetGeoObject()
         {
             return dimension;
@@ -786,11 +782,11 @@ namespace CADability.UserInterface
             }
             if (sender == dimLineRef)
             {
-                if (args.EventState == StateChangedArgs.State.Selected || args.EventState == StateChangedArgs.State.SubEntrySelected)
+                if (args.EventState == StateChangedArgs.State.Selected)
                 {
                     HotspotChangedEvent(dimLineRef, HotspotChangeMode.Selected);
                 }
-                else if (args.EventState == StateChangedArgs.State.UnSelected || args.EventState == StateChangedArgs.State.SubEntrySelected)
+                else if (args.EventState == StateChangedArgs.State.UnSelected)
                 {
                     HotspotChangedEvent(dimLineRef, HotspotChangeMode.Deselected);
                 }

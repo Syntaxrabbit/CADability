@@ -7,7 +7,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
-using System.Runtime.Serialization.Formatters.Binary;
 using System.Runtime.Serialization;
 using System.Runtime.CompilerServices;
 
@@ -16,12 +15,12 @@ using System.Runtime.CompilerServices;
 namespace CADability
 {
     /// <summary>
-    /// Ein Kontainer für den DebuggerVisualizer, der verschiedene Dinge (Punkte, Vektoren, GeoObjekte) im Zusammenhang
-    /// darstellen kann.
-    /// Wenn man spontan Arrays von etwas darstellbarem zeigen will, dann in CommandWindow gehen und ??DebuggerContainer.Show(array) eingeben
-    /// </summary>    
+    /// A container for the debugger visualizer that shows several things (points, vectors, curves, faces and other
+    /// GeoObjects) together in one view. To look at an array of displayable objects on the fly, enter
+    /// <c>??DebuggerContainer.Show(array)</c> in the immediate window of the debugger.
+    /// </summary>
     [Serializable()]
-    public class DebuggerContainer : IDebuggerVisualizer
+    internal class DebuggerContainer : IDebuggerVisualizer
     {
         public static System.Drawing.Color FromInt(int c)
         {
@@ -147,8 +146,8 @@ namespace CADability
                 CADability.GeoObject.Path path = (go as CADability.GeoObject.Path);
                 for (int i = 0; i < path.CurveCount; ++i)
                 {
-                    (path.Curves[i] as IGeoObject).UserData.Add("Debug", ip);
-                    toShow.Add(path.Curves[i] as IGeoObject);
+                    path.Curves[i].UserData.Add("Debug", ip);
+                    toShow.Add(path.Curves[i]);
                 }
             }
         }
@@ -249,7 +248,7 @@ namespace CADability
         {
             get
             {
-                BoundingCube bc = toShow.GetExtent();
+                BoundingBox bc = toShow.GetExtent();
                 ModOp mop;
                 if (bc.Xmax - bc.Xmin > bc.Ymax - bc.Ymin)
                 {
@@ -303,7 +302,7 @@ namespace CADability
                     res.Add(l);
                 }
                 else if (obji is IGeoObject) res.Add(obji as IGeoObject);
-                else if (obji is Edge && (obji as Edge).Curve3D != null) res.Add((obji as Edge).Curve3D as IGeoObject, (obji as Edge).GetHashCode());
+                else if (obji is Edge && (obji as Edge).Curve3D != null) res.Add((obji as Edge).Curve3D, (obji as Edge).GetHashCode());
                 else if (obji is ICurve2D) res.Add(obji as ICurve2D, System.Drawing.Color.Red, i);
                 else if (obji is Vertex) res.Add((obji as Vertex).DebugPoint, (obji as Vertex).GetHashCode());
                 else if (obji is IDebuggerVisualizer) res.Add((obji as IDebuggerVisualizer).GetList());
@@ -327,7 +326,6 @@ namespace CADability
             return res;
         }
 
-        [CLSCompliant(false)]
         public static DebuggerContainer Show(GeoPoint[,] points)
         {
             DebuggerContainer res = new DebuggerContainer();
@@ -344,23 +342,15 @@ namespace CADability
             }
             return res;
         }
-        public static object SerializeAndDeserialize(ISerializable obj)
+        /// <summary>
+        /// Writes the collected objects into a new project file, e.g. to inspect them outside the debugger.
+        /// </summary>
+        /// <param name="filename">The path of the project file to write</param>
+        public void WriteToFile(string filename)
         {
-            BinaryFormatter formatter = new BinaryFormatter(null, new StreamingContext(StreamingContextStates.File, null));
-            formatter.AssemblyFormat = System.Runtime.Serialization.Formatters.FormatterAssemblyStyle.Simple;
-            // formatter.TypeFormat = System.Runtime.Serialization.Formatters.FormatterTypeStyle.XsdString; // XsdString macht das wechseln von .NET Frameworks schwierig
-            MemoryStream ms = new MemoryStream();
-            formatter.Serialize(ms, obj);
-            formatter = new BinaryFormatter();
-            ms.Seek(0, SeekOrigin.Begin);
-            try
-            {
-                return formatter.Deserialize(ms);
-            }
-            catch
-            {
-                return null;
-            }
+            Project pr = Project.CreateSimpleProject();
+            pr.GetActiveModel().Add(toShow);
+            pr.WriteToFile(filename);
         }
 
         internal void Add(IEnumerable<Edge> edges, Face onThisFace, double arrowsize, System.Drawing.Color clr, int debugHint)

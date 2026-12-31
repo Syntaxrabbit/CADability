@@ -7,7 +7,9 @@ using System.Collections;
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Action that mirrors the given objects. The user chooses the mirror by picking a point (reflection at that point), a
+    /// line or a plane; a boolean input decides whether the originals are kept (copy) or replaced. The mirrored objects are
+    /// shown as feedback while the input is made. Menu id: "ReflectObjects".
     /// </summary>
     public class ReflectObjects : ConstructAction
     {
@@ -107,6 +109,7 @@ namespace CADability.Actions
         }
 
 
+        /// <inheritdoc/>
         public override void OnSetAction()
         {
             base.ActiveObject = block;
@@ -134,10 +137,10 @@ namespace CADability.Actions
 
 
             base.SetInput(reflectPoint, reflectLine, reflectPlane, copy);
-            BoundingCube result = BoundingCube.EmptyBoundingCube;
+            BoundingBox result = BoundingBox.Empty;
             foreach (IGeoObject go in originals)
             {
-                result.MinMax(go.GetBoundingCube());
+                result.MinMax(go.GetBoundingBox());
             }
             GeoPoint blockCenter = result.GetCenter();
             block.RefPoint = blockCenter;
@@ -150,17 +153,16 @@ namespace CADability.Actions
 
 
 
+        /// <inheritdoc/>
         public override string GetID()
         {
             return "ReflectObjects";
         }
 
+        /// <inheritdoc/>
         public override void OnDone()
         {
-            // ist die Shift Taste gehalten, so werden Kopien gemacht, d.h. der die Elemente
-            // des blocks werden eingefügt. Ansonsten werden die original-Objekte verändert
-            // TODO: Feedback über Cursor bei Shift-Taste fehlt noch
-            // TODO: die neuen oder veränderten Objekte sollten markiert sein.
+            // reflection inverses the orientation of the objects. For Shells and Solids this is probably not intended. So we reverse the orientation after modification
             using (Frame.Project.Undo.UndoFrame)
             {
                 if (((Frame.UIService.ModifierKeys & Keys.Shift) != 0) || copyObject)
@@ -177,6 +179,23 @@ namespace CADability.Actions
                 else
                 {
                     originals.Modify(reflectModOp);
+                    if (reflectModOp.Determinant < 0)
+                    {
+                        foreach (IGeoObject go in originals)
+                        {
+                            if (go is Solid sld)
+                            {
+                                for (int i = 0; i < sld.Shells.Length; i++)
+                                {
+                                    sld.Shells[i].ReverseOrientation();
+                                }
+                            }
+                            else if (go is Shell sh)
+                            {
+                                sh.ReverseOrientation();
+                            }
+                        }
+                    }
                 }
             }
             base.ActiveObject = null; // damit es nicht gleich eingefügt wird

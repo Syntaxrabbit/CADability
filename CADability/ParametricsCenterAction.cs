@@ -8,6 +8,14 @@ using System.Text.RegularExpressions;
 
 namespace CADability.Actions
 {
+    /// <summary>
+    /// Interactive parametric modification of a solid: a set of faces of a shell (e.g. a hole or a boss) is moved so that it is
+    /// centered between other faces, edges or vertices of the shell which the user picks; a ratio other than 0.5 places it at that
+    /// fraction of the distance. Optionally a named <see cref="ParametricCenterProperty"/> is added to the shell so that the relation
+    /// is kept when other parametrics are applied. Created with the faces to center and started from the context menu of the
+    /// selected faces ("MenuId.Center"); when finished, the solid is replaced in the model by the modified one. Its id is
+    /// "Constr.Parametrics.Center".
+    /// </summary>
     public class ParametricsCenterAction : ConstructAction
     {
         public Shell shell; // the shell beeing manipulated by this action
@@ -18,7 +26,6 @@ namespace CADability.Actions
 
         private BRepObjectInput centerOnObjects;
         private GeoObjectInput facesToCenter;
-        private BRepObjectInput definingCenterPosition; // what is to be centered? a vertex, an axis or the extent of the faces?
         private DoubleInput ratioInput; // normally 0.5, bot may be between 0 and 1
         private StringInput nameInput; // Name for the Parametrics when added to the shell
         private BooleanInput preserveInput; // preserve this value, when other parametrics are applied
@@ -27,6 +34,7 @@ namespace CADability.Actions
         private Parametric parametric;
         private bool validResult = false;
 
+        /// <inheritdoc/>
         public override string GetID()
         {
             return "Constr.Parametrics.Center";
@@ -40,6 +48,7 @@ namespace CADability.Actions
             centerOntoObjects = new HashSet<object>();
         }
 
+        /// <inheritdoc/>
         public override void OnSetAction()
         {
             base.TitleId = "Constr.Parametrics.Center";
@@ -85,6 +94,7 @@ namespace CADability.Actions
             FeedBack.SelectOutline = false;
 
         }
+        /// <inheritdoc/>
         public override void OnDone()
         {
             if (validResult)
@@ -130,7 +140,7 @@ namespace CADability.Actions
             GeoVector normal = GeoVector.NullVector; // this vector defines a plane for the movement
             GeoPoint startPoint = GeoPoint.Invalid, endPoint = GeoPoint.Invalid;
             // preliminary: only extent implemented
-            BoundingCube ext = new BoundingCube(facesToBeCentered);
+            BoundingBox ext = new BoundingBox(facesToBeCentered);
             pointToCenter = ext.GetCenter();
             if (centerOntoObjects.Count() == 1)
             {   // if we have a single axis, this is the center, regardless of ratio

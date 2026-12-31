@@ -6,7 +6,8 @@ using MouseEventArgs = CADability.Substitutes.MouseEventArgs;
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Construction of a circle in the active drawing plane by its center and its radius (or diameter).
+    /// Menu id: "Constr.Circle.Center.Radius".
     /// </summary>
     internal class ConstrCircleCenterRadius : ConstructAction
     {
@@ -63,7 +64,7 @@ namespace CADability.Actions
             return (Geometry.Dist(MousePosition, circle.Center) * 2.0);
         }
 
-        internal override void InputChanged(object activeInput)
+        protected override void InputChanged(object activeInput)
         {
             if (activeInput == diam)
             {
@@ -93,6 +94,7 @@ namespace CADability.Actions
             circCenter = new GeoPointInput("Constr.Circle.Center");
             circCenter.DefaultGeoPoint = ConstrDefaults.DefaultArcCenter;
             circCenter.DefinesBasePoint = true;
+            circCenter.canOverrideDrawingPlane = true;
             circCenter.SetGeoPointEvent += new ConstructAction.GeoPointInput.SetGeoPointDelegate(Center);
 
             rad = new LengthInput("Constr.Circle.Radius");

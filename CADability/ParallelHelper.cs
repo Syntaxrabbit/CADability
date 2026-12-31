@@ -5,7 +5,13 @@ using System.Threading;
 
 namespace CADability
 {
-    public class ParallelHelper
+    /// <summary>
+    /// Helper for code running in parallel: <see cref="LockMultipleObjects"/> acquires the monitors of several objects and releases
+    /// them when the returned object is disposed. All callers must pass the objects in the same order (e.g. sorted by an id),
+    /// because the locks are taken in the given order and no deadlock avoidance is done. Used when the faces of a STEP file are
+    /// built in parallel. Internal helper, not an entry point of the API.
+    /// </summary>
+    internal class ParallelHelper
     {
 #if DEBUG
         //private static string lmfa = ""; // to have an object to lock access to maxFailedAttempts
@@ -14,8 +20,10 @@ namespace CADability
 #endif
         class LockMultiple : IDisposable
         {
-            object[] lockedObjects;
-            string lockdbg;
+            readonly object[] lockedObjects;
+#if DEBUG
+            readonly string lockdbg; // only for the debug list of held locks
+#endif
             //            public LockMultiple(params object[] toLock)
             //            {
             //                lockedObjects = (object[])toLock.Clone();

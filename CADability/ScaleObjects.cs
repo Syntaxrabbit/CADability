@@ -2,18 +2,16 @@
 using CADability.GeoObject;
 using CADability.Substitutes;
 using System;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Scales (or copies and scales) the selected objects. The user enters the fixed point, the scaling factor (either
+    /// directly or by a start point and an end point whose distances from the fixed point define the factor) or,
+    /// if distortion is chosen, separate factors for x, y and z, and decides whether the originals are scaled or
+    /// copies are created. Menu id: "ScaleObjects".
     /// </summary>
     public class ScaleObjects : ConstructAction
     {
@@ -23,7 +21,7 @@ namespace CADability.Actions
         private double faktorX;
         private double faktorY;
         private double faktorZ;
-        private BoundingCube cube; // der umgebende Quader
+        private BoundingBox cube; // der umgebende Quader
         private bool dis; // Verzerrung ja
         private DoubleInput fac;
         private DoubleInput fac1;
@@ -81,7 +79,7 @@ namespace CADability.Actions
             double divMBx; // Abstand MousePosition zu Referenzpunt in x-Richtung
             double divMBy; // Abstand MousePosition zu Referenzpunt in y-Richtung
             double divMBz; // Abstand MousePosition zu Referenzpunt in z-Richtung
-            BoundingCube cubeLoc = cube; // der umgebende Kubus der Objekte
+            BoundingBox cubeLoc = cube; // der umgebende Kubus der Objekte
             cubeLoc.MinMax(base.BasePoint); // der Punkt kommt noch mit dazu, kann ja auch ausserhalb liegen
             // es wird ein Faktor gebildet aus: (Abstand rect-Rand und Referenzpunkt) und (Abstand MousePos. und Referenzpunkt),
             // getrennt für alle vier Quadranten
@@ -291,7 +289,7 @@ namespace CADability.Actions
             if (!up) // also beim Drücken, nicht beim Loslassen
             {
                 // statt des umgebenden Kubus der Objekte ist es nun der definierter Punkt p
-                cube = BoundingCube.EmptyBoundingCube;
+                cube = BoundingBox.Empty;
                 cube.MinMax(base.BasePoint); // der FixPunkt 
                 cube.MinMax(MousePosition); // der Skalierungspunkt kommt dazu
                 startPoint = MousePosition; // den Runterdrückpunkt merken
@@ -313,7 +311,7 @@ namespace CADability.Actions
         {
             // statt des umgebenden Rechtecks der Objekte ist es nun der definierter Punkt p
             startPoint = p;
-            cube = BoundingCube.EmptyBoundingCube;
+            cube = BoundingBox.Empty;
             cube.MinMax(base.BasePoint); // der FixPunkt 
             cube.MinMax(p); // der Skalierungspunkt kommt hinzu
         }
@@ -362,6 +360,7 @@ namespace CADability.Actions
             copyObject = val;
         }
 
+        /// <inheritdoc/>
         public override void OnSetAction()
         {
             base.ActiveObject = block;
@@ -430,10 +429,10 @@ namespace CADability.Actions
             copy.SetBooleanEvent += new CADability.Actions.ConstructAction.BooleanInput.SetBooleanDelegate(SetCopy);
 
             // erstmal wird das umgebende Rechteck bestimmt
-            cube = BoundingCube.EmptyBoundingCube;
+            cube = BoundingBox.Empty;
             foreach (IGeoObject go in originals)
             {
-                cube.MinMax(go.GetBoundingCube());
+                cube.MinMax(go.GetBoundingBox());
             }
             GeoPoint blockCenter = cube.GetCenter();
             block.RefPoint = blockCenter;
@@ -443,11 +442,13 @@ namespace CADability.Actions
             base.OnSetAction();
         }
 
+        /// <inheritdoc/>
         public override string GetID()
         {
             return "ScaleObjects";
         }
 
+        /// <inheritdoc/>
         public override void OnDone()
         {
             // ist die Shift Taste gehalten, so werden Kopien gemacht, d.h. der die Elemente

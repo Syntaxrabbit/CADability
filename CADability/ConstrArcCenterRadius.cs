@@ -7,7 +7,9 @@ using MouseEventArgs = CADability.Substitutes.MouseEventArgs;
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Construction of a circular arc in the active drawing plane by its center, its radius (or diameter), the start
+    /// angle and the end angle (both entered as directions from the center) and the direction of the arc
+    /// (counterclockwise or clockwise). Menu id: "Constr.Arc.CenterRadius".
     /// </summary>
     internal class ConstrArcCenterRadius : ConstructAction
     {
@@ -130,7 +132,7 @@ namespace CADability.Actions
             return mindist != double.MaxValue;
         }
 
-        internal override void InputChanged(object activeInput)
+        protected override void InputChanged(object activeInput)
         {
             if (activeInput == diamInput)
             {
@@ -165,6 +167,7 @@ namespace CADability.Actions
 
             centerInput = new GeoPointInput("Constr.Arc.Center");
             centerInput.DefaultGeoPoint = ConstrDefaults.DefaultArcCenter;
+            centerInput.canOverrideDrawingPlane= true;
             centerInput.DefinesBasePoint = true;
             centerInput.SetGeoPointEvent += new ConstructAction.GeoPointInput.SetGeoPointDelegate(Center);
 

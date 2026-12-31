@@ -4,7 +4,10 @@
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Construction of a rectangle (a closed <see cref="Polyline"/>) by two diagonally opposite corners. The user picks the first
+    /// corner and the diagonal corner; one side of the rectangle is parallel to the x-direction of the active drawing plane, the
+    /// other side goes from the foot point of the second corner on that direction to the second corner. Started with the menu id
+    /// "Constr.Rect.Rect2DiagonalPoints".
     /// </summary>
     internal class ConstrRect2DiagonalPoints : ConstructAction
     {
@@ -44,6 +47,8 @@ namespace CADability.Actions
 
         public override void OnSetAction()
         {
+            if (ConstrDefaults.DefaultRectWidth <= 0.0) ConstrDefaults.DefaultRectWidth.Length = 1.0;
+            if (ConstrDefaults.DefaultRectHeight <= 0.0) ConstrDefaults.DefaultRectHeight.Length = 1.0;
             line = Polyline.Construct();
             line.SetRectangle(ConstrDefaults.DefaultStartPoint, ConstrDefaults.DefaultRectWidth * base.ActiveDrawingPlane.DirectionX, ConstrDefaults.DefaultRectHeight * base.ActiveDrawingPlane.DirectionY);
 
@@ -54,6 +59,7 @@ namespace CADability.Actions
             startPointInput.DefaultGeoPoint = ConstrDefaults.DefaultStartPoint;
             startPointInput.DefinesBasePoint = true;
             startPointInput.SetGeoPointEvent += new ConstructAction.GeoPointInput.SetGeoPointDelegate(StartPoint);
+            startPointInput.canOverrideDrawingPlane = true;
 
             secondPointInput = new GeoPointInput("Rect.DiagonalPoint");
             secondPointInput.SetGeoPointEvent += new ConstructAction.GeoPointInput.SetGeoPointDelegate(SecondPoint);

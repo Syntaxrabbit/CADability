@@ -55,14 +55,14 @@ namespace CADability
             return scale * original.PositionOf(p);
         }
 
-        public void DerivationAt(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv)
+        public void DerivativeAt(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv)
         {
-            original.DerivationAt(unscale * uv, out location, out du, out dv); // du und dv noch skalieren?
+            original.DerivativeAt(unscale * uv, out location, out du, out dv); // du und dv noch skalieren?
         }
 
-        public void Derivation2At(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv)
+        public void Derivative2At(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv)
         {
-            original.Derivation2At(unscale * uv, out location, out du, out dv, out duu, out dvv, out duv); // du und dv noch skalieren?
+            original.Derivative2At(unscale * uv, out location, out du, out dv, out duu, out dvv, out duv); // du und dv noch skalieren?
         }
 
         public IDualSurfaceCurve[] GetPlaneIntersection(PlaneSurface pl, double umin, double umax, double vmin, double vmax, double precision)
@@ -228,12 +228,12 @@ namespace CADability
             throw new NotImplementedException();
         }
 
-        public bool HitTest(BoundingCube cube, double umin, double umax, double vmin, double vmax)
+        public bool HitTest(BoundingBox cube, double umin, double umax, double vmin, double vmax)
         {
             throw new NotImplementedException();
         }
 
-        public bool HitTest(BoundingCube cube, out GeoPoint2D uv)
+        public bool HitTest(BoundingBox cube, out GeoPoint2D uv)
         {
             throw new NotImplementedException();
         }
@@ -253,7 +253,7 @@ namespace CADability
             throw new NotImplementedException();
         }
 
-        public BoundingCube GetPatchExtent(BoundingRect uvPatch, bool rough)
+        public BoundingBox GetPatchExtent(BoundingRect uvPatch, bool rough)
         {
             throw new NotImplementedException();
         }
@@ -273,11 +273,19 @@ namespace CADability
             throw new NotImplementedException();
         }
 
+        public BoundingRect Domain
+        {
+            get { throw new NotImplementedException(); }
+            set { throw new NotImplementedException(); }
+        }
+        public bool HasDomain
+        {
+            get { throw new NotImplementedException(); }
+        }
         public void SetBounds(BoundingRect boundingRect)
         {
             throw new NotImplementedException();
         }
-
         public GeoPoint2D[] PerpendicularFoot(GeoPoint fromHere)
         {
             throw new NotImplementedException();
@@ -356,6 +364,8 @@ namespace CADability
         {
             return original.GetDistance(p);
         }
+        public bool MayIntersectSegment(GeoPoint a, GeoPoint b) { return true; }
+
         public bool IsExtruded(GeoVector direction)
         {
             return original.IsExtruded(direction);
@@ -366,10 +376,6 @@ namespace CADability
             throw new NotImplementedException();
         }
 
-        public MenuWithHandler[] GetContextMenuForParametrics(IFrame frame, Face face)
-        {
-            throw new NotImplementedException();
-        }
         public IPropertyEntry GetPropertyEntry(IFrame frame)
         {
             return new GroupProperty("ScaledSurface", new IPropertyEntry[0]);
@@ -383,6 +389,11 @@ namespace CADability
         public bool IsRotated(Axis rotationAxis)
         {
             return original.IsRotated(rotationAxis);
+        }
+
+        public bool IsCurveOnSurface(ICurve curve)
+        {
+            throw new NotImplementedException();
         }
     }
 }

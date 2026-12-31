@@ -14,11 +14,21 @@ namespace CADability.GeoObject
     /// be defined by a startParameter and an endParameter. 
     /// </summary>
     [Serializable()]
-    public class SurfaceOfLinearExtrusion : ISurfaceImpl, ISerializable, IExportStep
+    public class SurfaceOfLinearExtrusion : ISurfaceImpl, ISerializable, IExportStep, IJsonSerialize
     {
         private ICurve basisCurve;
         private GeoVector direction;
         private double curveStartParameter, curveEndParameter;
+        /// <summary>
+        /// Creates the surface swept by <paramref name="basisCurve"/> moved along <paramref name="direction"/>. The point at (u, v)
+        /// is the point of the curve plus v·direction; u runs from <paramref name="curveStartParameter"/> at the start point of the
+        /// curve to <paramref name="curveEndParameter"/> at its end point. Pass 0 and 1 unless a different u interval is required
+        /// (e.g. by an imported file). The curve is used as it is, not copied.
+        /// </summary>
+        /// <param name="basisCurve">the curve to extrude; its tangents must not be parallel to <paramref name="direction"/></param>
+        /// <param name="direction">direction of the extrusion; its length is the distance one v unit covers</param>
+        /// <param name="curveStartParameter">u value of the start point of the curve</param>
+        /// <param name="curveEndParameter">u value of the end point of the curve</param>
         public SurfaceOfLinearExtrusion(ICurve basisCurve, GeoVector direction, double curveStartParameter, double curveEndParameter)
         {
             this.basisCurve = basisCurve;
@@ -33,6 +43,10 @@ namespace CADability.GeoObject
             // Leztlich ist es nur eine Forderung von OpenCascade, bei CADability könnten start- und
             // endparameter immer 0.0 und 1.0 sein.
         }
+        /// <summary>
+        /// The curve that is moved along <see cref="Direction"/> to generate this surface (the curve at v = 0). It is the object
+        /// the surface works with, not a copy; do not modify it.
+        /// </summary>
         public ICurve BasisCurve
         {
             get
@@ -40,6 +54,9 @@ namespace CADability.GeoObject
                 return basisCurve;
             }
         }
+        /// <summary>
+        /// The direction of the extrusion. Its length is the distance one v unit covers; the surface is unbounded in v.
+        /// </summary>
         public GeoVector Direction
         {
             get
@@ -47,6 +64,13 @@ namespace CADability.GeoObject
                 return direction;
             }
         }
+        /// <summary>
+        /// Simplifies the basis curve of an imported surface: a <see cref="BSpline"/> whose weights are all almost 1 loses its
+        /// weights, and a non-planar curve is replaced by its projection into the plane through its start point perpendicular to
+        /// <see cref="Direction"/>, which describes the same surface. The latter may change the u parameterization, so this must
+        /// not be called when 2d curves (e.g. of edges) already refer to the surface; the STEP import (<see cref="Face"/>) calls
+        /// it for the surface of an imported face before the 2d curves of the edges are computed.
+        /// </summary>
         public void Simplify()
         {
             if (basisCurve is BSpline bsp)
@@ -63,7 +87,7 @@ namespace CADability.GeoObject
                         }
                     }
                     // there are some very special cases, where the weights are 0.99999999 instead of 1 and make calculation unnecessary difficult
-                    if (almostNoWeights) bsp.SetData(bsp.degree, bsp.Poles, null, bsp.Knots, bsp.Multiplicities, bsp.IsClosed);
+                    if (almostNoWeights) bsp.SetData(bsp.degree, bsp.Poles, null, bsp.Knots, bsp.Multiplicities, bsp.IsPeriodic);
                 }
             }
             if (basisCurve.GetPlanarState() != PlanarState.Planar)
@@ -73,6 +97,7 @@ namespace CADability.GeoObject
                 basisCurve = projected.MakeGeoObject(pl) as ICurve;
             }
         }
+        /// <inheritdoc/>
         public override ISurface GetOffsetSurface(double offset)
         {
             if (basisCurve.GetPlanarState() != PlanarState.NonPlanar && !(basisCurve is BSpline))
@@ -96,31 +121,25 @@ namespace CADability.GeoObject
                         ICurve2D c2dp = c2d.Parallel(offset, false, Precision.eps, Math.PI);
                         if (c2dp != null) return new SurfaceOfLinearExtrusion(c2dp.MakeGeoObject(pln) as ICurve, direction, curveStartParameter, curveEndParameter);
                     }
-                    catch (Exception ex) { } // some curves don't implement Parallel (e.g. EllipseArc2D)
+                    catch (Exception) { } // some curves don't implement Parallel (e.g. EllipseArc2D)
                 }
             }
             return new OffsetSurface(this, offset);
         }
         #region ISurfaceImpl overrides
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Clone ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ISurface Clone()
         {
             SurfaceOfLinearExtrusion res = new SurfaceOfLinearExtrusion(basisCurve.Clone(), direction, curveStartParameter, curveEndParameter);
-            res.usedArea = usedArea;
+            res.domain = domain;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.PointAt (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint PointAt(GeoPoint2D uv)
         {
             if (IsUPeriodic)
             {
+                uv.x = Periodic.Near(uv.x, curveEndParameter, UPeriod);
                 while (uv.x > curveEndParameter) uv.x -= UPeriod;
                 while (uv.x < curveStartParameter) uv.x += UPeriod;
             }
@@ -128,11 +147,7 @@ namespace CADability.GeoObject
             GeoPoint res = basisCurve.PointAt(pos);
             return res + (uv.y * direction);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.PositionOf (GeoPoint)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D PositionOf(GeoPoint p)
         {
             if (basisCurve.GetPlanarState() == PlanarState.Planar)
@@ -156,7 +171,9 @@ namespace CADability.GeoObject
                     //    throw new ApplicationException("error in SurfaceOfLinearExtrusion.PositionOf");
                     //}
 #endif
-                    return new GeoPoint2D(curveStartParameter + u * (curveEndParameter - curveStartParameter), v);
+                    GeoPoint2D res = new GeoPoint2D(curveStartParameter + u * (curveEndParameter - curveStartParameter), v);
+                    if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, ref res); // must be adjusted to domain
+                    return res;
                 }
             }
             Plane pl = new Plane(basisCurve.StartPoint, direction);
@@ -164,15 +181,13 @@ namespace CADability.GeoObject
             double uu = projected.PositionOf(pl.Project(p)); // assuming the projected curve and the basisCurve have the same parameter space (which is true for NURBS)
             GeoPoint start = basisCurve.PointAt(uu);
             double vv = Geometry.LinePar(start, direction, p);
-            return new GeoPoint2D(uu, vv);
+            GeoPoint2D uvres = new GeoPoint2D(uu, vv);
+            if (!domain.IsEmpty()) SurfaceHelper.AdjustPeriodic(this, domain, ref uvres); // must be adjusted to domain
+            return uvres;
             // GeoPoint2D res = base.PositionOf(p);
             // return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.UDirection (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector UDirection(GeoPoint2D uv)
         {
             double pos = (uv.x - curveStartParameter) / (curveEndParameter - curveStartParameter);
@@ -180,28 +195,22 @@ namespace CADability.GeoObject
             // das ist oft nicht der Fall. Man muss also PointAtParam und DirectionAtParam implementieren
             return (curveEndParameter - curveStartParameter) * basisCurve.DirectionAt(pos);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.VDirection (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector VDirection(GeoPoint2D uv)
         {
             return direction;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetNormal (GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="uv"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoVector GetNormal(GeoPoint2D uv)
         {
             return UDirection(uv) ^ VDirection(uv);
         }
-        public override void Derivation2At(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv)
+        /// <inheritdoc/>
+        public override void Derivative2At(GeoPoint2D uv, out GeoPoint location, out GeoVector du, out GeoVector dv, out GeoVector duu, out GeoVector dvv, out GeoVector duv)
         {
             if (IsUPeriodic)
             {
+                uv.x = Periodic.Near(uv.x, curveEndParameter, UPeriod);
                 while (uv.x > curveEndParameter) uv.x -= UPeriod;
                 while (uv.x < curveStartParameter) uv.x += UPeriod;
             }
@@ -214,16 +223,7 @@ namespace CADability.GeoObject
             dvv = GeoVector.NullVector;
             duv = du;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetZMinMax (Projection, double, double, double, double, ref double, ref double)"/>
-        /// </summary>
-        /// <param name="p"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <param name="zMin"></param>
-        /// <param name="zMax"></param>
+        /// <inheritdoc/>
         public override void GetZMinMax(Projection p, double umin, double umax, double vmin, double vmax, ref double zMin, ref double zMax)
         {
             GeoVector offset1 = vmin * direction;
@@ -238,11 +238,7 @@ namespace CADability.GeoObject
                 zMax = Math.Max(zMax, bp.z);
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Make3dCurve (ICurve2D)"/>
-        /// </summary>
-        /// <param name="curve2d"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve Make3dCurve(ICurve2D curve2d)
         {
             if (curve2d is Curve2DAspect)
@@ -250,17 +246,7 @@ namespace CADability.GeoObject
                 ICurve res = (curve2d as Curve2DAspect).Get3DCurve(this);
                 if (res != null) return res;
             }
-            if (curve2d is ProjectedCurve pc)
-            {
-                if (pc.Surface is SurfaceOfLinearExtrusion)
-                {
-                    BoundingRect otherBounds = new BoundingRect(PositionOf(pc.Surface.PointAt(pc.StartPoint)), PositionOf(pc.Surface.PointAt(pc.EndPoint)));
-                    if (pc.Surface.SameGeometry(pc.GetExtent(), this, otherBounds, Precision.eps, out ModOp2D notneeded))
-                    {
-                        return pc.Curve3DFromParams; // if trimmed or reversed still returns the correct 3d curve (but trimmed and/or reversed)
-                    }
-                }
-            }
+            if (Curve3dOfProjected(curve2d) is ICurve onThisSurface) return onThisSurface;
             if (curve2d is Line2D)
             {
                 Line2D l2d = curve2d as Line2D;
@@ -325,10 +311,7 @@ namespace CADability.GeoObject
             }
             return base.Make3dCurve(curve2d);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.CopyData (ISurface)"/>
-        /// </summary>
-        /// <param name="CopyFrom"></param>
+        /// <inheritdoc/>
         public override void CopyData(ISurface CopyFrom)
         {
             SurfaceOfLinearExtrusion cc = CopyFrom as SurfaceOfLinearExtrusion;
@@ -340,35 +323,23 @@ namespace CADability.GeoObject
                 this.curveEndParameter = cc.curveEndParameter;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.Modify (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
+        /// <inheritdoc/>
         public override void Modify(ModOp m)
         {
-            boxedSurfaceEx = null;
+            parallelepipedHull = null;
             basisCurve = basisCurve.CloneModified(m);
             direction = m * direction;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetModified (ModOp)"/>
-        /// </summary>
-        /// <param name="m"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ISurface GetModified(ModOp m)
         {
             ISurface res = Clone();
             res.Modify(m);
-            (res as ISurfaceImpl).usedArea = usedArea;
+            (res as ISurfaceImpl).Domain = domain;
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.HitTest (BoundingCube, out GeoPoint2D)"/>
-        /// </summary>
-        /// <param name="bc"></param>
-        /// <param name="uv"></param>
-        /// <returns></returns>
-        public override bool HitTest(BoundingCube bc, out GeoPoint2D uv)
+        /// <inheritdoc/>
+        public override bool HitTest(BoundingBox bc, out GeoPoint2D uv)
         {
             Plane p = new Plane(GeoPoint.Origin, direction);
             PlaneSurface ps = new PlaneSurface(p);
@@ -419,22 +390,14 @@ namespace CADability.GeoObject
             }
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.ReverseOrientation ()"/>
-        /// </summary>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ModOp2D ReverseOrientation()
         {   // wir drehen einfach die Y-Richtung um
-            boxedSurfaceEx = null;
+            parallelepipedHull = null;
             direction = -direction;
             return new ModOp2D(1.0, 0.0, 0.0, 0.0, -1.0, 0.0);
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetLineIntersection (GeoPoint, GeoVector)"/>
-        /// </summary>
-        /// <param name="startPoint"></param>
-        /// <param name="direction"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override GeoPoint2D[] GetLineIntersection(GeoPoint startPoint, GeoVector direction)
         {
             if (Precision.SameDirection(this.direction, direction, false))
@@ -460,16 +423,7 @@ namespace CADability.GeoObject
                 return res;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetPlaneIntersection (PlaneSurface, double, double, double, double, double)"/>
-        /// </summary>
-        /// <param name="pl"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <param name="precision"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override IDualSurfaceCurve[] GetPlaneIntersection(PlaneSurface pl, double umin, double umax, double vmin, double vmax, double precision)
         {
             if (Precision.IsPerpendicular(pl.Plane.Normal, direction, false))
@@ -484,7 +438,7 @@ namespace CADability.GeoObject
                     {
                         ICurve c3d = FixedU(pos, vmin, vmax);
                         Line2D l2d = new Line2D(new GeoPoint2D(pos, vmin), new GeoPoint2D(pos, vmax));
-                        DualSurfaceCurve dsc = new DualSurfaceCurve(c3d, this, l2d, pl, c3d.GetProjectedCurve(pl.Plane));
+                        DualSurfaceCurve dsc = new DualSurfaceCurve(c3d, this, l2d, pl, pl.GetProjectedCurve(c3d, 0.0)); // the uv system of the PlaneSurface may differ from that of its Plane
                         res.Add(dsc);
                     }
                 }
@@ -503,11 +457,37 @@ namespace CADability.GeoObject
                     }
                     double v = cp.Distance(pl.Plane.Location) / direction.Length;
                     Line2D l2d = new Line2D(new GeoPoint2D(curveStartParameter, v), new GeoPoint2D(curveEndParameter, v));
-                    DualSurfaceCurve dsc = new DualSurfaceCurve(basisCurve.CloneModified(ModOp.Translate(v * direction)), this, l2d, pl, basisCurve.GetProjectedCurve(pl.Plane));
+                    ICurve c3d = basisCurve.CloneModified(ModOp.Translate(v * direction));
+                    // the uv system of the PlaneSurface may differ from that of its Plane (e.g. the faces of Make3D.MakeBox are scaled), so project with the surface
+                    DualSurfaceCurve dsc = new DualSurfaceCurve(c3d, this, l2d, pl, pl.GetProjectedCurve(c3d, 0.0));
                     return new IDualSurfaceCurve[] { dsc };
                 }
             }
-            // keine Lösung gefunden
+            if (basisCurve is Ellipse elli)
+            {   // the extrusion of an ellipse is an elliptical cylinder, the intersection with a plane is an ellipse (or empty, or a point, or a line)
+                // create 5 points as intersection of the ellipse and the plane
+                List<GeoPoint> points = new List<GeoPoint>();
+                for (int i = 0; i < 5; i++)
+                {
+                    GeoPoint pe = elli.PointAtParam(i * Math.PI / 2.5);
+                    if (pl.Plane.Intersect(pe, direction, out GeoPoint pi))
+                    {
+                        points.Add(pi);
+                    }
+                }
+                // make an ellipse from these 5 points
+                if (points.Count == 5)
+                {
+                    Ellipse intsElli = Ellipse.FromFivePoints(points.ToArray(), true);
+                    if (intsElli != null && intsElli.MajorRadius / intsElli.MinorRadius < 100)
+                    {   // dont return degenerated ellipses
+                        DualSurfaceCurve dsc = new DualSurfaceCurve(intsElli, this, this.GetProjectedCurve(intsElli, 0.0), pl, pl.GetProjectedCurve(intsElli, 0.0));
+                        return new IDualSurfaceCurve[] { dsc };
+                    }
+
+                }
+            }
+            // no special case, use general approach
             double[] upos = basisCurve.GetSavePositions();
             InterpolatedDualSurfaceCurve.SurfacePoint[] sp = new InterpolatedDualSurfaceCurve.SurfacePoint[upos.Length];
             for (int i = 0; i < upos.Length; ++i)
@@ -522,11 +502,12 @@ namespace CADability.GeoObject
                     sp[i] = new InterpolatedDualSurfaceCurve.SurfacePoint(p3d, new GeoPoint2D(pos, v), ips[0]);
                 }
             }
-            InterpolatedDualSurfaceCurve idsc = new InterpolatedDualSurfaceCurve(this, pl, sp, true);
-            return new IDualSurfaceCurve[] { idsc.ToDualSurfaceCurve() };
+            InterpolatedDualSurfaceCurve idsc = new InterpolatedDualSurfaceCurve(this, pl, sp, false);
+            return [idsc.ToDualSurfaceCurve()];
             //return base.GetPlaneIntersection(pl, umin, umax, vmin, vmax, precision);
         }
 
+        /// <inheritdoc/>
         public override IDualSurfaceCurve[] GetDualSurfaceCurves(BoundingRect thisBounds, ISurface other, BoundingRect otherBounds, List<GeoPoint> seeds, List<Tuple<double, double, double, double>> extremePositions)
         {
             if (other is PlaneSurface ps)
@@ -538,6 +519,7 @@ namespace CADability.GeoObject
             }
             return base.GetDualSurfaceCurves(thisBounds, other, otherBounds, seeds, extremePositions);
         }
+        /// <inheritdoc/>
         public override bool IsUPeriodic
         {
             get
@@ -545,6 +527,7 @@ namespace CADability.GeoObject
                 return basisCurve.IsClosed || Precision.IsEqual(basisCurve.StartPoint, basisCurve.EndPoint);
             }
         }
+        /// <inheritdoc/>
         public override bool IsVPeriodic
         {
             get
@@ -552,6 +535,7 @@ namespace CADability.GeoObject
                 return false;
             }
         }
+        /// <inheritdoc/>
         public override double UPeriod
         {
             get
@@ -560,6 +544,7 @@ namespace CADability.GeoObject
                 return 0.0;
             }
         }
+        /// <inheritdoc/>
         public override double VPeriod
         {
             get
@@ -567,15 +552,7 @@ namespace CADability.GeoObject
                 return 0.0;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.GetSafeParameterSteps (double, double, double, double, out double[], out double[])"/>
-        /// </summary>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <param name="intu"></param>
-        /// <param name="intv"></param>
+        /// <inheritdoc/>
         public override void GetSafeParameterSteps(double umin, double umax, double vmin, double vmax, out double[] intu, out double[] intv)
         {
             double[] sp = basisCurve.GetSavePositions();
@@ -590,26 +567,14 @@ namespace CADability.GeoObject
             intu = lintu.ToArray();
             intv = new double[] { vmin, vmax };
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.FixedU (double, double, double)"/>
-        /// </summary>
-        /// <param name="u"></param>
-        /// <param name="vmin"></param>
-        /// <param name="vmax"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve FixedU(double u, double vmin, double vmax)
         {
             Line res = Line.Construct();
             res.SetTwoPoints(PointAt(new GeoPoint2D(u, vmin)), PointAt(new GeoPoint2D(u, vmax)));
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.FixedV (double, double, double)"/>
-        /// </summary>
-        /// <param name="v"></param>
-        /// <param name="umin"></param>
-        /// <param name="umax"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override ICurve FixedV(double v, double umin, double umax)
         {
             double pos1 = (umin - curveStartParameter) / (curveEndParameter - curveStartParameter);
@@ -618,15 +583,7 @@ namespace CADability.GeoObject
             res.Trim(pos1, pos2);
             return res;
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.GeoObject.ISurfaceImpl.SameGeometry (BoundingRect, ISurface, BoundingRect, double, out ModOp2D)"/>
-        /// </summary>
-        /// <param name="thisBounds"></param>
-        /// <param name="other"></param>
-        /// <param name="otherBounds"></param>
-        /// <param name="precision"></param>
-        /// <param name="firstToSecond"></param>
-        /// <returns></returns>
+        /// <inheritdoc/>
         public override bool SameGeometry(BoundingRect thisBounds, ISurface other, BoundingRect otherBounds, double precision, out ModOp2D firstToSecond)
         {
             if (other is SurfaceOfLinearExtrusion)
@@ -652,6 +609,7 @@ namespace CADability.GeoObject
             }
             return base.SameGeometry(thisBounds, other, otherBounds, precision, out firstToSecond);
         }
+        /// <inheritdoc/>
         public override CADability.GeoObject.RuledSurfaceMode IsRuled
         {
             get
@@ -659,10 +617,12 @@ namespace CADability.GeoObject
                 return RuledSurfaceMode.ruledInV;
             }
         }
+        /// <inheritdoc/>
         public override bool IsVanishingProjection(Projection p, double umin, double umax, double vmin, double vmax)
         {
             return Precision.SameDirection(p.Direction, direction, false);
         }
+        /// <inheritdoc/>
         public override void GetNaturalBounds(out double umin, out double umax, out double vmin, out double vmax)
         {   // there is no limit in v, and there is no good handling of semi-infinite bounds
             // base.GetNaturalBounds(out umin, out umax, out vmin, out vmax);
@@ -671,10 +631,12 @@ namespace CADability.GeoObject
             umin = curveStartParameter;
             umax = curveEndParameter;
         }
+        /// <inheritdoc/>
         public override bool IsExtruded(GeoVector direction)
         {
             return Precision.SameDirection(this.direction, direction, false);
         }
+        /// <inheritdoc/>
         public override ISurface GetCanonicalForm(double precision, BoundingRect? bounds)
         {
             ICurve testWith = basisCurve;
@@ -708,6 +670,7 @@ namespace CADability.GeoObject
             }
             return null;
         }
+        /// <inheritdoc/>
         public override bool CanStretch => true;
 #if DEBUG
         public override GeoObjectList DebugGrid
@@ -722,19 +685,20 @@ namespace CADability.GeoObject
                     ModOp m = ModOp.Translate((double)i / n * this.direction);
                     ICurve crv = basisCurve.CloneModified(m);
                     crv.Trim(curveStartParameter, curveEndParameter);
-                    res.Add(crv as IGeoObject);
+                    res.Add(crv);
                 }
                 return res;
 
             }
         }
 #endif
+        /// <inheritdoc/>
         public override IPropertyEntry GetPropertyEntry(IFrame frame)
         {
             List<IPropertyEntry> se = new List<IPropertyEntry>();
-            if (basisCurve is IGeoObject go)
+            if (basisCurve is not null)
             {
-                se.Add(go.GetShowProperties(frame) as IPropertyEntry);
+                se.Add(basisCurve.GetPropertyEntry(frame) as IPropertyEntry);
             }
             GeoVectorProperty dir = new GeoVectorProperty(frame, "SurfaceOfLinearExtrusion.Direction");
             dir.ReadOnly = true;
@@ -744,6 +708,12 @@ namespace CADability.GeoObject
         }
         #endregion
         #region ISerializable Members
+        /// <summary>
+        /// Constructor for the legacy binary deserialization (<see cref="System.Runtime.Serialization.ISerializable"/>). Files are
+        /// written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
+        /// </summary>
+        /// <param name="info">the data of the object</param>
+        /// <param name="context">the source of the deserialization</param>
         protected SurfaceOfLinearExtrusion(SerializationInfo info, StreamingContext context)
         {
             basisCurve = info.GetValue("BasisCurve", typeof(ICurve)) as ICurve;
@@ -759,9 +729,38 @@ namespace CADability.GeoObject
             info.AddValue("CurveEndParameter", curveEndParameter, typeof(double));
         }
 
+        /// <summary>
+        /// Empty constructor for the JSON deserialization (<see cref="IJsonSerialize"/>); the data is set by
+        /// <see cref="SetObjectData(IJsonReadData)"/>.
+        /// </summary>
+        protected SurfaceOfLinearExtrusion() { } // for IJsonSerialize
+        /// <summary>
+        /// Writes the basis curve, the direction and the u interval for the JSON serialization (<see cref="IJsonSerialize"/>).
+        /// </summary>
+        /// <param name="data">receives the properties</param>
+        public void GetObjectData(IJsonWriteData data)
+        {
+            data.AddProperty("BasisCurve", basisCurve);
+            data.AddProperty("Direction", direction);
+            data.AddProperty("CurveStartParameter", curveStartParameter);
+            data.AddProperty("CurveEndParameter", curveEndParameter);
+        }
+        /// <summary>
+        /// Reads the data written by <see cref="GetObjectData(IJsonWriteData)"/> for the JSON deserialization
+        /// (<see cref="IJsonSerialize"/>).
+        /// </summary>
+        /// <param name="data">provides the properties</param>
+        public void SetObjectData(IJsonReadData data)
+        {
+            basisCurve = data.GetProperty<ICurve>("BasisCurve");
+            direction = data.GetProperty<GeoVector>("Direction");
+            curveStartParameter = data.GetProperty<double>("CurveStartParameter");
+            curveEndParameter = data.GetProperty<double>("CurveEndParameter");
+        }
+
         int IExportStep.Export(ExportStep export, bool topLevel)
         {
-            int ns = (basisCurve as IExportStep).Export(export, false);
+            int ns = export.WriteCurve(basisCurve);
             int nd = (direction.Normalized as IExportStep).Export(export, false);
             int nv = export.WriteDefinition("VECTOR( '', #" + nd.ToString() + ", " + export.ToString(direction.Length) + ")");
             return export.WriteDefinition("SURFACE_OF_LINEAR_EXTRUSION('',#" + ns.ToString() + ",#" + nv.ToString() + ")");

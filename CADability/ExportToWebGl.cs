@@ -1,7 +1,7 @@
-﻿#if !WEBASSEMBLY
-using CADability.Attribute;
+﻿using CADability.Attribute;
 using CADability.GeoObject;
 using System;
+using FontStyle = CADability.Substitutes.FontStyle;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -13,23 +13,51 @@ using System.Text;
 
 namespace CADability
 {
-    public struct WebGLData
+    /// <summary>
+    /// A triangle mesh with a single colour, as <see cref="IConvertForWebGL"/> objects provide it to <see cref="ExportToWebGl"/>.
+    /// </summary>
+    internal struct WebGLData
     {
+        /// <summary>
+        /// The vertices of the mesh in model coordinates.
+        /// </summary>
         public GeoPoint[] vertices;
+        /// <summary>
+        /// The normals at the vertices, one per entry of <see cref="vertices"/>.
+        /// </summary>
         public GeoVector[] normals;
+        /// <summary>
+        /// Indices into <see cref="vertices"/>, three per triangle.
+        /// </summary>
         public int[] indices;
+        /// <summary>
+        /// The colour of the mesh as an ARGB value (see <see cref="System.Drawing.Color.ToArgb"/>).
+        /// </summary>
         public int color;
     }
-    public interface IConvertForWebGL
+    /// <summary>
+    /// Implemented by <see cref="IGeoObject"/>s that are not among the types <see cref="ExportToWebGl"/> handles itself and
+    /// want to take part in the export: the exporter first asks for <see cref="Data"/> and uses the meshes when there are any,
+    /// otherwise it exports <see cref="Conversion"/> in place of the object.
+    /// </summary>
+    internal interface IConvertForWebGL
     {
+        /// <summary>
+        /// A standard object (solid, shell, face, curve, text, block...) that represents this object in the export; used when
+        /// <see cref="Data"/> is null or empty. May be null, then the object itself is exported as far as its type allows.
+        /// </summary>
         IGeoObject Conversion { get; }
+        /// <summary>
+        /// Ready-made triangle meshes for the object, each with its own colour; null or empty when <see cref="Conversion"/> is
+        /// to be used instead.
+        /// </summary>
         WebGLData[] Data { get; }
     }
 
     /// <summary>
     /// Export a Model as a WebGl based html file.
     /// </summary>
-    public class ExportToWebGl
+    internal class ExportToWebGl
     {
         [DataContract]
         class GenData : IComparer<Color>
@@ -396,9 +424,9 @@ namespace CADability
                     set { } // wird benötig wg. DataMember
                 }
                 /// <summary>
-                /// Liste von Indizes in das VertexArray vtx.
-                /// Wie diese Indizes zu verwenden sind, also tripel für Dreiecke, Paare für Linien u.s.w.
-                /// entscheiden die Intervalle tri, lin, pnt, edg
+                /// The element array: a list of indices into the vertex array <see cref="vtx"/>. How the indices are to
+                /// be interpreted (triples for triangles, pairs for lines, single indices for points) is defined by the
+                /// index ranges <see cref="tri"/>, <see cref="lin"/>, <see cref="pnt"/> and <see cref="edg"/>.
                 /// </summary>
                 [DataMember]
                 public int[] elt
@@ -517,7 +545,7 @@ namespace CADability
             [DataMember]
             public List<MemSeg> msg;
             [DataMember]
-            public BoundingCube ext;
+            public BoundingBox ext;
             [DataMember]
             public GeoVector ipd; // initialProjectionDirection
             [DataMember]
@@ -785,7 +813,7 @@ namespace CADability
                     {
                         if (edge.Curve3D != null)
                         {
-                            glItem sub = parse(edge.Curve3D as IGeoObject);
+                            glItem sub = parse(edge.Curve3D);
                             if (sub != null && sub.chunk != null)
                             {
                                 sub.chunk.mode = chunk.vmode.edges;
@@ -812,7 +840,7 @@ namespace CADability
                     {
                         if (edge.Curve3D != null)
                         {
-                            glItem sub = parse(edge.Curve3D as IGeoObject);
+                            glItem sub = parse(edge.Curve3D);
                             if (sub != null && sub.chunk != null)
                             {
                                 sub.chunk.mode = chunk.vmode.edges;
@@ -1237,6 +1265,14 @@ namespace CADability
 
             return true;
         }
+        /// <summary>
+        /// Converts the model and returns the JSON data the html template embeds (the value of the
+        /// <c>%%CADability-WebGL-Data%%</c> placeholder), for callers that build the page themselves instead of using
+        /// <see cref="WriteToFile"/>. <see cref="InitialProjectionDirection"/> is included.
+        /// </summary>
+        /// <param name="escapeQuote">true to remove backslashes and escape the double quotes, so that the result can be embedded as a
+        /// string literal in a script; false for the plain JSON</param>
+        /// <returns>the JSON text</returns>
         public string GetData(bool escapeQuote)
         {
             data.ipd = InitialProjectionDirection;
@@ -1245,4 +1281,3 @@ namespace CADability
         }
     }
 }
-#endif

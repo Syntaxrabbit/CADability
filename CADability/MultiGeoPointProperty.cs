@@ -54,7 +54,7 @@ namespace CADability.UserInterface
         bool MayDelete(int index);
     }
     /// <summary>
-    /// A <see cref="IShowProperty"/> implementation that displays a list of <see cref="GeoPoint"/>s.
+    /// A <see cref="IPropertyEntry"/> implementation that displays a list of <see cref="GeoPoint"/>s.
     /// The communication with the object that owns that list is performed via a <see cref="IIndexedGeoPoint"/>
     /// interface, which must be provided in the constructor. This show property lets the user add
     /// and remove GeoPoints to or from the list or modify existing GeoPoints in the list.
@@ -63,7 +63,7 @@ namespace CADability.UserInterface
     public class MultiGeoPointProperty : PropertyEntryImpl
     {
         private readonly IIndexedGeoPoint controlledObject;
-        private MenuWithHandler[] prependContextMenue;
+        private MenuWithHandler[] prependContextMenu;
         private bool displayZComponent;
         private IPropertyEntry[] subEntries; 
         /// <summary>
@@ -76,12 +76,13 @@ namespace CADability.UserInterface
         /// edit box. ResourceId+".ShortInfo": a short tooltip text ResourceId+"DetailedInfo":
         /// a longer tooltip text.
         /// </param>
+        /// <param name="frame">The <see cref="IFrame"/> this property belongs to, used to access the project</param>
         public MultiGeoPointProperty(IIndexedGeoPoint controlledObject, string resourceId, IFrame frame)
         {
             this.Frame = frame;
             this.resourceIdInternal = resourceId;
             this.controlledObject = controlledObject;
-            prependContextMenue = null;
+            prependContextMenu = null;
             MultipleChoiceSetting formattingZValue = Settings.GlobalSettings.GetValue("Formatting.Coordinate.ZValue") as MultipleChoiceSetting;
             if (formattingZValue != null && formattingZValue.CurrentSelection >= 0)
             {
@@ -92,6 +93,10 @@ namespace CADability.UserInterface
                 displayZComponent = true;
             }
         }
+        /// <summary>
+        /// Whether the z coordinate of the points is displayed. Initialized from the setting "Formatting.Coordinate.ZValue"
+        /// and passed on to the <see cref="GeoPointProperty"/> sub entries when they are created.
+        /// </summary>
         public bool DisplayZComponent
         {
             get
@@ -103,15 +108,19 @@ namespace CADability.UserInterface
                 displayZComponent = value;
             }
         }
-        public MenuWithHandler[] PrependContextMenue
+        /// <summary>
+        /// Additional menu items which are inserted at the beginning of the context menu of each point entry (passed on as
+        /// <see cref="EditableProperty{T}.PrependContextMenu"/> to the sub entries when they are created), or null.
+        /// </summary>
+        public MenuWithHandler[] PrependContextMenu
         {
             get
             {
-                return prependContextMenue;
+                return prependContextMenu;
             }
             set
             {
-                prependContextMenue = value;
+                prependContextMenu = value;
             }
         }
         /// <summary>
@@ -126,11 +135,12 @@ namespace CADability.UserInterface
                 if (gpp != null) gpp.Refresh();
             }
         }
+        /// <inheritdoc/>
         public override void Refresh()
         {
             if (propertyPage == null) return;
             bool wasOpen = false;
-            if (subEntries != null && propertyPage.IsOpen(this))
+            if (subEntries != null && (this as IPropertyEntry).IsOpen)
             {
                 wasOpen = true;
                 propertyPage.OpenSubEntries(this, false);
@@ -142,7 +152,7 @@ namespace CADability.UserInterface
                     (subEntries[i] as IPropertyEntry).Removed(propertyPage);
                 }
                 subEntries = null;
-                IShowProperty[] se = SubEntries;
+                IPropertyEntry[] se = SubItems;
                 for (int i = 0; i < subEntries.Length; i++)
                 {
                     (subEntries[i] as IPropertyEntry).Added(propertyPage);
@@ -171,29 +181,27 @@ namespace CADability.UserInterface
         }
         
         /// <summary>
-        /// Opens the subentries in the treeview.
+        /// Selects the sub entry of the point with the given index in the property page, provided this entry is displayed and
+        /// expanded. The construction actions use it to move the focus to the point currently being entered.
         /// </summary>
-        /// <param name="open">true: open, false: close</param>
-        public void ShowOpen(bool open)
-        {
-            if (propertyPage != null) propertyPage.OpenSubEntries(this, open);
-        }
+        /// <param name="index">Index of the point</param>
         public void SetFocusToIndex(int index)
         {
             if (propertyPage != null && subEntries != null && subEntries.Length > index)
             {
-                if (propertyPage.IsOpen(this))
+                if ((this as IPropertyEntry).IsOpen)
                 {
                     propertyPage.SelectEntry(subEntries[index] as IPropertyEntry);
                 }
             }
         }
         
-#region IShowPropertyImpl Overrides
+#region IPropertyEntry overrides
+        /// <inheritdoc/>
         public override void Added(IPropertyPage propertyPage)
         {
             base.Added(propertyPage);
-            IShowProperty[] sub = SubEntries;
+            IPropertyEntry[] sub = SubItems;
             for (int i = 0; i < sub.Length; ++i)
             {
                 GeoPointProperty gpp = sub[i] as GeoPointProperty;
@@ -203,43 +211,45 @@ namespace CADability.UserInterface
                 }
             }
         }
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
             {
-	            if (subEntries != null) 
-		            return subEntries;
+                if (subEntries != null) 
+                    return subEntries;
 
-	            subEntries = new IPropertyEntry[controlledObject.GetGeoPointCount()];
+                subEntries = new IPropertyEntry[controlledObject.GetGeoPointCount()];
                 for (int i = 0; i < subEntries.Length; ++i)
                 {
-	                int currentIndex = i;
-	                GeoPointProperty gpp = new GeoPointProperty(this.Frame, resourceIdInternal + ".Point");
-					//TODO: Remove this line and update ModifyWithMouse
-					gpp.UserData["Index"] = i;
+                    int currentIndex = i;
+                    GeoPointProperty gpp = new GeoPointProperty(this.Frame, resourceIdInternal + ".Point");
+                    //TODO: Remove this line and update ModifyWithMouse
+                    gpp.UserData["Index"] = i;
                     gpp.OnGetValue = () => OnGetGeoPoint(currentIndex);
                     gpp.OnSetValue = p => controlledObject.SetGeoPoint(currentIndex, p);
-	                gpp.ModifyWithMouse += ModifyWithMouse;
-	                gpp.SelectionChangedEvent += OnPointSelectionChanged;
-	                gpp.FilterCommandEvent += OnFilterSinglePointCommand;
-	                gpp.ContextMenuId = "MenuId.IndexedPoint";
-	                gpp.PrependContextMenu = prependContextMenue; // zusätzliches Menue
-	                gpp.DisplayZComponent = displayZComponent;
-	                string lt = StringTable.GetString(resourceIdInternal + ".Point.Label");
-	                if (lt.IndexOf("{0") >= 0)
-	                {
-		                try
-		                {
-			                gpp.LabelText = string.Format(lt, i + 1);
-		                }
-		                catch (FormatException) { } // geht halt nicht, Original bleibt
-	                }
-	                subEntries[i] = gpp;
+                    gpp.ModifyWithMouse += ModifyWithMouse;
+                    gpp.SelectionChangedEvent += OnPointSelectionChanged;
+                    gpp.FilterCommandEvent += OnFilterSinglePointCommand;
+                    gpp.ContextMenuId = "MenuId.IndexedPoint";
+                    gpp.PrependContextMenu = prependContextMenu; // zusätzliches Menue
+                    gpp.DisplayZComponent = displayZComponent;
+                    string lt = StringTable.GetString(resourceIdInternal + ".Point.Label");
+                    if (lt.IndexOf("{0") >= 0)
+                    {
+                        try
+                        {
+                            gpp.LabelText = string.Format(lt, i + 1);
+                        }
+                        catch (FormatException) { } // geht halt nicht, Original bleibt
+                    }
+                    subEntries[i] = gpp;
                 }
                 return subEntries;
 
             }
         }
+        /// <inheritdoc/>
         public override PropertyEntryType Flags => PropertyEntryType.GroupTitle | PropertyEntryType.HasSubEntries;
         #endregion
 

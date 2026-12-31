@@ -1,13 +1,8 @@
 ﻿using CADability.GeoObject;
 using CADability.UserInterface;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using System.Numerics;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
@@ -85,7 +80,7 @@ namespace CADability.Actions
                 {
                     Face fc = TheGeoObjects[i] as Face;
                     // man könnte hier den Tangentialpunkt bestimmen, vorläufig nur mit Ebenen Flächen
-                    //BoundingCube bc = fc.GetBoundingCube();
+                    //BoundingBox bc = fc.GetBoundingBox();
                     //bc.GetCenter();
                     //Edge e = new Edge(null,
                     //fc.Intersect(

@@ -183,10 +183,7 @@ namespace CADability.UserInterface
         }
 
         #region PropertyEntryImpl Overrides
-        /// <summary>
-        /// Overrides <see cref="PropertyEntryImpl.Added"/>
-        /// </summary>
-        /// <param name="page"></param>
+        /// <inheritdoc/>
         public override void Added(IPropertyPage page)
         {
             base.Added(page);
@@ -194,6 +191,7 @@ namespace CADability.UserInterface
             ellipse.UserData.UserDataAddedEvent += OnUserDataAdded;
             ellipse.UserData.UserDataRemovedEvent += OnUserDataAdded;
         }
+        /// <inheritdoc/>
         public override void Removed(IPropertyPage page)
         {
             base.Removed(page);
@@ -208,6 +206,7 @@ namespace CADability.UserInterface
             propertyPage.Refresh(this);
         }
 
+        /// <inheritdoc/>
         public override string LabelText
         {
             get
@@ -218,19 +217,22 @@ namespace CADability.UserInterface
                     return StringTable.GetString("Ellipse.Object.Label");
             }
         }
+        /// <inheritdoc/>
         public override PropertyEntryType Flags => PropertyEntryType.Selectable | PropertyEntryType.ContextMenu | PropertyEntryType.GroupTitle | PropertyEntryType.HasSubEntries;
 
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
             {
                 List<MenuWithHandler> items = new List<MenuWithHandler>(MenuResource.LoadMenuDefinition("MenuId.Object.Ellipse", false, this));
-                CreateContextMenueEvent?.Invoke(this, items);
-                ellipse.GetAdditionalContextMenue(this, Frame, items);
+                CreateContextMenuEvent?.Invoke(this, items);
+                ellipse.GetAdditionalContextMenu(this, Frame, items);
                 return items.ToArray();
             }
         }
 
+        /// <inheritdoc/>
         public override IPropertyEntry[] SubItems
         {
             get
@@ -270,6 +272,7 @@ namespace CADability.UserInterface
             }
         }
 
+        /// <inheritdoc/>
         public override void Opened(bool isOpen)
         {
             if (HotspotChangedEvent != null)
@@ -509,7 +512,6 @@ namespace CADability.UserInterface
             switch (args.EventState)
             {
                 case StateChangedArgs.State.Selected:
-                case StateChangedArgs.State.SubEntrySelected:
                 {
                     if (sender == startPointProperty)
                     {
@@ -660,7 +662,7 @@ namespace CADability.UserInterface
 
         #endregion
         #region IGeoObjectShowProperty Members
-        public event CreateContextMenueDelegate CreateContextMenueEvent;
+        public event CreateContextMenuDelegate CreateContextMenuEvent;
         IGeoObject IGeoObjectShowProperty.GetGeoObject()
         {
             return ellipse;

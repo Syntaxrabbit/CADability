@@ -1,14 +1,10 @@
-﻿using CADability.Actions;
+using CADability.Actions;
 using CADability.GeoObject;
 using System;
 using System.Collections;
 using System.IO;
 using System.Runtime.Serialization;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-#else
 using System.Drawing;
-#endif
 
 
 namespace CADability
@@ -81,10 +77,11 @@ namespace CADability
             }
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             // sollte nicht drankommen
@@ -94,11 +91,15 @@ namespace CADability
     }
 
     /// <summary>
-    /// Exception Klasse für die Methoden der Klasse Settings
+    /// Exception thrown by the methods of the <see cref="Settings"/> class, e.g. when a setting is accessed with an invalid name.
     /// </summary>
 
     public class SettingsException : System.Exception
     {
+        /// <summary>
+        /// Creates the exception with the given message.
+        /// </summary>
+        /// <param name="Info">The message (<see cref="Exception.Message"/>)</param>
         public SettingsException(string Info)
             : base(Info)
         {
@@ -109,8 +110,17 @@ namespace CADability
     /// A setting has been changed
     /// </summary>
     public delegate void SettingChangedDelegate(string Name, object NewValue);
+    /// <summary>
+    /// Implemented by objects that can be values of a <see cref="Settings"/> object and can be changed interactively,
+    /// e.g. <see cref="BooleanProperty"/>, <see cref="ColorSetting"/>, <see cref="MultipleChoiceSetting"/> and Settings
+    /// itself (for sub settings). The containing Settings object subscribes to the event to notice changes of its values
+    /// and forwards them as its own <see cref="Settings.SettingChangedEvent"/>.
+    /// </summary>
     public interface ISettingChanged
     {
+        /// <summary>
+        /// Raised when the value has been changed. The handler receives the name of the setting and the new value.
+        /// </summary>
         event SettingChangedDelegate SettingChangedEvent;
     }
     /// <summary>
@@ -121,31 +131,19 @@ namespace CADability
     public delegate void ValueChangedDelegate(object sender, object NewValue);
 
 
-    public class SettingsGlobalFileName
-    {
-        public delegate string GetGlobalSettingsFileNameDelegate();
-        static public event GetGlobalSettingsFileNameDelegate GetGlobalSettingsFileName;
-        static public bool neverSaveGlobalSettings = false;
-        internal static string GetName()
-        {
-            if (GetGlobalSettingsFileName != null) return GetGlobalSettingsFileName();
-            return null;
-        }
-    }
-
     /// <summary>
     /// This class is used to give access and store information that influences global behavior of the
     /// CADability system.
     /// There is a static variable <see cref="Settings.GlobalSettings"/>. This is the only use of settings in CADability.
     /// This class behaves as a hierarchical dictionary. The keys are strings, which may have the form "mainkey.subkey"
     /// The values are objects, i.e. any kind of data.
-    /// If the objects implement the IShowProperty interface they are displayed in the global setting tab of the controlcenter.
+    /// If the objects implement the IPropertyEntry interface they are displayed in the global setting tab of the controlcenter.
     /// There are some classes like <see cref="ColorSetting"/>, <see cref="IntegerProperty"/>, <see cref="DoubleProperty"/>,
     /// <see cref="StringProperty"/> which can be used as a setting value. If you instead simply use a double or string value
     /// the setting will be only available to programming code but not to the user in the ControlCenter.
     /// </summary>
     [Serializable()]
-    public class Settings : IShowPropertyImpl, ISerializable, ISettingChanged, IAttributeListContainer, IDeserializationCallback, IJsonSerialize, IJsonSerializeDone
+    public class Settings : PropertyEntryImpl, ISerializable, ISettingChanged, IAttributeListContainer, IDeserializationCallback, IJsonSerialize, IJsonSerializeDone
     {
         private Hashtable entries; // Zugriff auf die Settings über den Namen
         [Serializable()]
@@ -174,27 +172,76 @@ namespace CADability
             }
         }
         private ArrayList sortedEntries; // enthält (Name,Value)-Paare, MasterDaten
+        // Guards every change of entries and sortedEntries and every enumeration of them. The global settings are read by
+        // background threads (a project created in a task clones the attribute lists, an import reads its settings) while
+        // the user interface or the application changes them. Hashtable allows reading by key beside a single writer, so
+        // GetValue and ContainsSetting do without the lock; but enumerating while another thread adds, removes or replaces
+        // a value throws "Collection was modified", two writers at the same time can corrupt the table, and ArrayList allows
+        // neither. One lock for all settings objects: changes are rare, and sub settings never wait for each other in a
+        // different order. No event is raised and no value is changed while it is held, because handlers may wait for
+        // other threads.
+        private static readonly object entriesSync = new object();
         private bool modified;
         private bool deserialized; // leider notwendig um das deserialisieren und den callback in eine vernünftige ordnung zu bringen
+        /// <summary>
+        /// Internal state: the name (key) of this Settings object within the Settings object that contains it as sub settings,
+        /// null for a root object like the global settings. It qualifies the names passed to
+        /// <see cref="SettingChangedEvent"/> ("mainkey.subkey").
+        /// </summary>
         protected string myName; // Name dieses Settings, wenn in einem anderen Setting anthalten
-        private static Settings globalSettings;
+        // The global settings are loaded when they are first used, and again after they were released, by whichever
+        // thread comes first: a background task of a construct action as well as the thread of the user interface. Loading
+        // assigns globalSettings at its start and then fills it, and what it calls reads the settings through
+        // GlobalSettings again. So globalSettings may be incomplete and is used only inside lock (globalSettingsSync), which
+        // the loading thread holds (it enters it again); the other threads read loadedGlobalSettings, which is set when the
+        // settings are complete.
+        private static readonly object globalSettingsSync = new object();
+        private static Settings globalSettings; // possibly still being loaded, guarded by globalSettingsSync
+        private static Settings loadedGlobalSettings; // globalSettings once it is complete, read without the lock
+        private static int loadingGlobalSettings; // > 0 while globalSettings is being loaded, guarded by globalSettingsSync
+        /// <summary>
+        /// Called inside lock (globalSettingsSync) when loading the global settings ends: makes them visible to the other
+        /// threads, unless this was a nested step of loading.
+        /// </summary>
+        private static void EndLoadingGlobalSettings()
+        {
+            if (--loadingGlobalSettings == 0) Volatile.Write(ref loadedGlobalSettings, globalSettings);
+        }
         /// <summary>
         /// The global settings contain many different settings or configurations for the program execution.
         /// The settings are displayed in the "global" tab of the controlcenter. User code may add or remove settings.
         /// <see cref="Settings.AddSetting"/>.
+        /// Loading them sets <see cref="StringTable.ActiveLanguage"/> from the "Language" setting, which the user chooses
+        /// in the control center. An application that determines the language itself sets
+        /// <see cref="StringTable.LanguageFromGlobalSettings"/> to false before the first access; see
+        /// <see cref="UseGlobalSettingsFile"/> for where the settings are stored.
         /// </summary>
         public static Settings GlobalSettings
         {
             get
             {
-                if (globalSettings == null) Reload();
-                return globalSettings;
+                Settings res = Volatile.Read(ref loadedGlobalSettings);
+                if (res != null) return res;
+                lock (globalSettingsSync)
+                {   // a second thread waits here until the first one has loaded the settings completely
+                    if (globalSettings == null) Reload();
+                    return globalSettings;
+                }
             }
             set
             {
-                globalSettings = value;
+                lock (globalSettingsSync)
+                {
+                    globalSettings = value;
+                    if (loadingGlobalSettings == 0) Volatile.Write(ref loadedGlobalSettings, value);
+                }
             }
         }
+        /// <summary>
+        /// Writes the global settings (<see cref="GlobalSettings"/>) in JSON format to the given file, overwriting an existing
+        /// file. <see cref="SaveGlobalSettings()"/> uses the standard file.
+        /// </summary>
+        /// <param name="FileName">The name of the file to write</param>
         public static void SaveGlobalSettings(string FileName)
         {
             Stream stream = File.Open(FileName, FileMode.Create);
@@ -202,35 +249,109 @@ namespace CADability
             js.ToStream(stream, GlobalSettings);
             stream.Close();
         }
+        /// <summary>
+        /// Writes the global settings to the file set with <see cref="UseGlobalSettingsFile"/>. Without such a file it does
+        /// nothing. The frame calls it when it is disposed, so that changes made in the control center persist.
+        /// </summary>
         public static void SaveGlobalSettings()
         {
-            //Assembly ThisAssembly = Assembly.GetExecutingAssembly();
-            //int lastSlash = ThisAssembly.Location.LastIndexOf('\\');
-            //SaveGlobalSettings(ThisAssembly.Location.Substring(0, lastSlash + 1) + "CADability.GlobalSettings.bin");
-            if (SettingsGlobalFileName.neverSaveGlobalSettings) return;
-            InitGlobalSettingsFileName();
-            SaveGlobalSettings(GlobalSettingsFileName);
+            string fileName = GlobalSettingsFileName;
+            if (fileName == null) return;
+            string directory = System.IO.Path.GetDirectoryName(fileName);
+            if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+            SaveGlobalSettings(fileName);
         }
+        /// <summary>
+        /// The file the global settings are read from and written to, set with <see cref="UseGlobalSettingsFile"/>. Null,
+        /// the default, means that they are neither read nor written: CADability starts with default settings and does
+        /// not touch the file system on its own.
+        /// </summary>
+        public static string GlobalSettingsFileName { get; private set; }
+        /// <summary>
+        /// True once the application has called <see cref="UseGlobalSettingsFile"/>, also with null. CADability.Forms then
+        /// leaves the choice to it instead of using <see cref="DefaultGlobalSettingsFileName"/>.
+        /// </summary>
+        internal static bool GlobalSettingsFileChosen { get; private set; }
+        /// <summary>
+        /// The usual place of the global settings file of a desktop application: "CADability.GlobalSettings.json" in the
+        /// local application data folder of the user, or in the documents folder if there is none. CADability.Forms uses it.
+        /// </summary>
+        public static string DefaultGlobalSettingsFileName
+        {
+            get
+            {
+                string path = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (string.IsNullOrEmpty(path)) path = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+                return System.IO.Path.Combine(path, "CADability.GlobalSettings.json");
+            }
+        }
+        /// <summary>
+        /// Reads the global settings from <paramref name="fileName"/> from now on and writes them there with
+        /// <see cref="SaveGlobalSettings()"/>, e.g. <see cref="DefaultGlobalSettingsFileName"/>. Null stops reading and
+        /// writing. Global settings that are already loaded are released, and the next access to <see cref="GlobalSettings"/>
+        /// reads the file; settings it does not have get their default values, and if it does not exist or cannot be read,
+        /// all settings start with their defaults. Call it at the start of the application, before the settings are used,
+        /// because objects that were made with the previous settings keep them.
+        /// </summary>
+        /// <param name="fileName">The full path of the file, or null</param>
+        public static void UseGlobalSettingsFile(string fileName)
+        {
+            lock (globalSettingsSync)
+            {
+                GlobalSettingsFileChosen = true;
+                GlobalSettingsFileName = string.IsNullOrWhiteSpace(fileName) ? null : fileName;
+                globalSettings?.Dispose();
+                GlobalSettings = null;
+            }
+        }
+        /// <summary>
+        /// Reads the global settings from the given JSON file and makes them the <see cref="GlobalSettings"/>, disposing the
+        /// previous ones. The active language of the <see cref="StringTable"/> is set from the "Language" setting of the file
+        /// before the file is read a second time, so that language dependent choices are built correctly; if
+        /// <see cref="StringTable.LanguageFromGlobalSettings"/> is false, the active language is left as it is. Exceptions (file
+        /// not found, invalid content) are propagated. Usually an application calls <see cref="UseGlobalSettingsFile"/>
+        /// instead: then the settings are read when <see cref="GlobalSettings"/> is first used, with default settings if the
+        /// file cannot be read and with the settings added that are missing in the file; this method alone does not add
+        /// them, and <see cref="SaveGlobalSettings()"/> does not write to <paramref name="FileName"/>.
+        /// </summary>
+        /// <param name="FileName">The name of the file to read</param>
         public static void LoadGlobalSettings(string FileName)
+        {
+            lock (globalSettingsSync)
+            {
+                ++loadingGlobalSettings; // the other threads keep the previous settings until the new ones are read
+                try
+                {
+                    ReadGlobalSettings(FileName);
+                }
+                finally
+                {
+                    EndLoadingGlobalSettings();
+                }
+            }
+        }
+        private static void ReadGlobalSettings(string FileName)
         {
             Stream stream = null;
             try
             {
-                stream = File.Open(FileName, FileMode.Open);
+                stream = File.Open(FileName, FileMode.Open, FileAccess.Read, FileShare.Read);
                 JsonSerialize jsonSerialize = new JsonSerialize();
                 if (globalSettings != null) globalSettings.Dispose();
                 GlobalSettings = (Settings)jsonSerialize.FromStream(stream);
-                // die Sprache muss vor DeserializationDone gesetzt sein, denn dort werden bereits Comboboxen generiert
-                int lid = GlobalSettings.GetLanguageId();
-                StringTable.SetActiveLanguage(lid);
-                //finishDeserialization.DeserializationDone();
+                // The language must be set before DeserializationDone, because the choices are already built there.
+                // If the application determines the language, the choices are built in the active language.
+                if (StringTable.LanguageFromGlobalSettings)
+                {
+                    int lid = GlobalSettings.GetLanguageId();
+                    StringTable.SetActiveLanguage(lid);
+                }
                 GlobalSettings.resourceIdInternal = "GlobalSettings";
                 GlobalSettings.modified = false;
                 // und nochmal einlesen, jetzt mit der richtigen SparchID
                 stream.Seek(0, SeekOrigin.Begin);
                 jsonSerialize = new JsonSerialize();
                 GlobalSettings = (Settings)jsonSerialize.FromStream(stream);
-                // FinishDeserialization kommt wohl nicht mehr dran...
                 GlobalSettings.resourceIdInternal = "GlobalSettings";
                 GlobalSettings.modified = false;
             }
@@ -239,38 +360,38 @@ namespace CADability
                 stream?.Close();
             }
         }
-        static string GlobalSettingsFileName;
-        static void InitGlobalSettingsFileName()
-        {
-            string filename = "\\CADability.GlobalSettings.json";
-            GlobalSettingsFileName = SettingsGlobalFileName.GetName();
-            if (GlobalSettingsFileName == null)
-            {
-                string path = Directory.GetCurrentDirectory();
-                FileInfo fi = new FileInfo(path + filename);
-                DirectoryInfo di = new DirectoryInfo(path);
-                if (!fi.Exists || (di.Attributes & FileAttributes.ReadOnly) != 0)
-                {   // wenns ihn noch nicht gibt, dann bei LocalApplicationData machen
-                    path = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                    di = new DirectoryInfo(path);
-                    if (!di.Exists || (di.Attributes & FileAttributes.ReadOnly) != 0)
-                    {
-                        path = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-                    }
-                }
-                GlobalSettingsFileName = path + filename;
-            }
-        }
         static Settings()
-        {
-            Reload();
-        }
-        internal static void Reload()
         {
             try
             {
-                InitGlobalSettingsFileName();
-                LoadGlobalSettings(GlobalSettingsFileName);
+                Reload();
+            }
+            catch (TypeInitializationException ex)
+            {
+                FrameImpl.MainFrame?.UIService.ShowMessageBox(ex.InnerException.Message, "TypeInitializationException", MessageBoxButtons.OK);
+            }
+        }
+        internal static void Reload()
+        {
+            lock (globalSettingsSync)
+            {
+                ++loadingGlobalSettings; // the settings are incomplete until all missing ones are added
+                try
+                {
+                    LoadOrCreateGlobalSettings();
+                }
+                finally
+                {
+                    EndLoadingGlobalSettings();
+                }
+            }
+        }
+        private static void LoadOrCreateGlobalSettings()
+        {
+            try
+            {
+                // without a file chosen by the application the settings start with their defaults
+                if (GlobalSettingsFileName != null && File.Exists(GlobalSettingsFileName)) LoadGlobalSettings(GlobalSettingsFileName);
             }
             catch(Exception ex)
             {
@@ -291,9 +412,17 @@ namespace CADability
             // für die Darstellung im ControlCenter
             GlobalSettings.resourceIdInternal = "GlobalSettings";
 
-            // die Sprache muss als erstes stehen, da einige der folgenden properties schon auf die Stringtable
-            // zurückgreifen und dazu die activelanguage gesetzt sein muss
-            if (!GlobalSettings.ContainsSetting("Language"))
+            // The language must come first, because some of the following settings already use the StringTable, which
+            // needs the active language. If the application determines the language, no "Language" setting is added and
+            // an existing one is not applied, but kept unchanged for other applications sharing the file.
+            if (!StringTable.LanguageFromGlobalSettings)
+            {
+                if (GlobalSettings.GetValue("Language") is MultipleChoiceSetting mcs)
+                {
+                    mcs.choices = StringTable.GetLanguageNames();
+                }
+            }
+            else if (!GlobalSettings.ContainsSetting("Language"))
             {
                 string[] values = StringTable.GetLanguageNames();
                 MultipleChoiceSetting mcs = new MultipleChoiceSetting("Language.Selected", "Language", values);
@@ -313,9 +442,6 @@ namespace CADability
                 }
             }
             AddMissingSettings();
-        }
-        public static void AllowOpenCascadeMultiThreading(bool allow)
-        {
         }
         internal static void AddMissingSettings()
         {
@@ -373,7 +499,7 @@ namespace CADability
 
             if (!GlobalSettings.ContainsSetting("DefaultModelSize"))
             {
-                GlobalSettings.AddSetting("DefaultModelSize", new BoundingCube(0, 100, 0, 100, 0, 100));
+                GlobalSettings.AddSetting("DefaultModelSize", new BoundingBox(0, 100, 0, 100, 0, 100));
             }
             if (!GlobalSettings.ContainsSetting("Formatting"))
             {
@@ -556,20 +682,13 @@ namespace CADability
                 DxfDwgSetting.resourceIdInternal = "DxfDwg";
                 DxfDwgSetting.myName = "DxfDwg";
                 GlobalSettings.AddSetting("DxfDwg", DxfDwgSetting);
-                MultipleChoiceSetting mcsFormat = new MultipleChoiceSetting("DxfDwg.Format", "Format");
-                mcsFormat.CurrentSelection = 0;
-                DxfDwgSetting.AddSetting("Format", mcsFormat);
                 MultipleChoiceSetting mcsVersion = new MultipleChoiceSetting("DxfDwg.Version", "Version");
                 mcsVersion.CurrentSelection = 7;
                 DxfDwgSetting.AddSetting("Version", mcsVersion);
             }
-            if (!GlobalSettings.ContainsSetting("DxfDwg.Text"))
-            {
-                Settings DxfDwgSetting = GlobalSettings.GetSubSetting("DxfDwg");
-                MultipleChoiceSetting mcsText = new MultipleChoiceSetting("DxfDwg.Text", "Text");
-                mcsText.CurrentSelection = 0;
-                DxfDwgSetting.AddSetting("Text", mcsText);
-            }
+            // "Format" (DWG/DXF/DXB) and "Text" (Fit/Original) were never read, the export dialog chooses the format
+            if (GlobalSettings.ContainsSetting("DxfDwg.Format")) GlobalSettings.RemoveSetting("DxfDwg.Format");
+            if (GlobalSettings.ContainsSetting("DxfDwg.Text")) GlobalSettings.RemoveSetting("DxfDwg.Text");
             if (!GlobalSettings.ContainsSetting("DxfDwg.ImportDimension"))
             {
                 Settings DxfDwgSetting = GlobalSettings.GetSubSetting("DxfDwg");
@@ -610,6 +729,19 @@ namespace CADability
                 BooleanProperty preferNonPeriodic = new BooleanProperty("StepImport.PreferNonPeriodic", "YesNo.Values", "PreferNonPeriodic");
                 preferNonPeriodic.BooleanValue = false;
                 StepImportSetting.AddSetting("PreferNonPeriodic", preferNonPeriodic);
+            }
+            if (!GlobalSettings.ContainsSetting("SvgImport"))
+            {
+                Settings SvgImportSetting = new Settings();
+                SvgImportSetting.resourceIdInternal = "SvgImport";
+                SvgImportSetting.myName = "SvgImport";
+                GlobalSettings.AddSetting("SvgImport", SvgImportSetting);
+                BooleanProperty strokeToFaces = new BooleanProperty("SvgImport.StrokeToFaces", "YesNo.Values", "StrokeToFaces");
+                strokeToFaces.BooleanValue = true;
+                SvgImportSetting.AddSetting("StrokeToFaces", strokeToFaces);
+                BooleanProperty respectPaintOrder = new BooleanProperty("SvgImport.RespectPaintOrder", "YesNo.Values", "RespectPaintOrder");
+                respectPaintOrder.BooleanValue = true;
+                SvgImportSetting.AddSetting("RespectPaintOrder", respectPaintOrder);
             }
             if (!GlobalSettings.ContainsSetting("Grid"))
             {
@@ -765,10 +897,12 @@ namespace CADability
         /// </summary>
         public static void ShutDown()
         {
-            // GlobalSettings.OnApplicationExit(null, null);
-            // Application.ApplicationExit -= new EventHandler(GlobalSettings.OnApplicationExit);
             GlobalSettings = null;
         }
+        /// <summary>
+        /// Creates an empty settings object. Sub settings are created automatically by
+        /// <see cref="AddSetting(string, object)"/> with a dotted name; the deserialization also uses this constructor.
+        /// </summary>
         public Settings()
         {
             entries = new Hashtable();
@@ -776,22 +910,33 @@ namespace CADability
             modified = false;
         }
 
-        //~Settings()
-        //{
-        //    if (this == GlobalSettings)
-        //    {
-        //        GlobalSettings.Dispose();
-        //    }
-        //}
-
+        /// <summary>
+        /// Creates an empty settings object with the given resource id, which determines the label and the tooltip when the
+        /// settings are shown in the control center (see <see cref="PropertyEntryImpl.resourceIdInternal"/>).
+        /// </summary>
+        /// <param name="ResourceID">The resource id for the <see cref="StringTable"/></param>
         public Settings(string ResourceID)
         {
             entries = new Hashtable();
             sortedEntries = new ArrayList();
             modified = false;
             resourceIdInternal = ResourceID;
+            myName = ResourceID;
         }
 
+        /// <summary>
+        /// Adds a setting with the given name and value, replacing an existing setting of that name. A name of the form
+        /// "mainkey.subkey" puts the value into the sub settings "mainkey", which are created if necessary. Values that
+        /// implement <see cref="ISettingChanged"/> are observed so that their changes raise <see cref="SettingChangedEvent"/>,
+        /// attribute lists (<see cref="IAttributeList"/>) get this object as their owner. Raises
+        /// <see cref="SettingChangedEvent"/> with the new value and marks the settings as modified. The settings keep the
+        /// order in which they were added, which is the order of display in the control center.
+        /// </summary>
+        /// <param name="Name">The name (key) of the setting, dotted for sub settings</param>
+        /// <param name="Value">The value. An object implementing <see cref="IPropertyEntry"/> (e.g. <see cref="BooleanProperty"/>,
+        /// <see cref="IntegerProperty"/>, <see cref="DoubleProperty"/>, <see cref="ColorSetting"/>,
+        /// <see cref="MultipleChoiceSetting"/>) is shown and can be edited in the control center; a plain value (bool, int,
+        /// double, string) is only accessible by code</param>
         public void AddSetting(string Name, object Value)
         {
             string[] Parts = Name.Split(new Char[] { '.' }, 2); // beim 1. Punkt auftrennen
@@ -801,33 +946,40 @@ namespace CADability
                 // überschreibt bestehenden. Vollständigkeitshalber müsste der bestehende 
                 // die events abmelden
                 RemoveSetting(Name);
-                entries[Name] = Value;
-                sortedEntries.Add(new Pair(Name, Value));
-                ISettingChanged sc = Value as ISettingChanged;
-                if (sc != null) sc.SettingChangedEvent += new SettingChangedDelegate(OnSettingChanged);
-
-                IAttributeList al = Value as IAttributeList;
-                if (al != null) al.Owner = this;
-
-                INotifyModification nm = Value as INotifyModification;
-                if (nm != null) nm.DidModifyEvent += new DidModifyDelegate(OnDidModify);
+                lock (entriesSync)
+                {   // another thread may have added the same name since RemoveSetting
+                    RemoveEntry(Name);
+                    entries[Name] = Value;
+                    sortedEntries.Add(new Pair(Name, Value));
+                }
+                Observe(Value);
             }
             else if (Parts.Length == 2)
             {
-                Settings SubSettings = entries[Parts[0]] as Settings;
-                if (SubSettings == null)
+                Settings SubSettings;
+                lock (entriesSync)
                 {
-                    SubSettings = new Settings();
-                    SubSettings.myName = Parts[0];
-                    entries[Parts[0]] = SubSettings;
-                    sortedEntries.Add(new Pair(Parts[0], SubSettings));
-
+                    SubSettings = entries[Parts[0]] as Settings;
+                    if (SubSettings == null)
+                    {
+                        SubSettings = new Settings();
+                        SubSettings.myName = Parts[0];
+                        RemoveEntry(Parts[0]);
+                        entries[Parts[0]] = SubSettings;
+                        sortedEntries.Add(new Pair(Parts[0], SubSettings));
+                    }
                 }
                 SubSettings.AddSetting(Parts[1], Value);
             }
 
             if (SettingChangedEvent != null) SettingChangedEvent(Name, Value);
         }
+        /// <summary>
+        /// Removes the setting with the given name (dotted names address sub settings). Raises
+        /// <see cref="SettingChangedEvent"/> with a null value before the setting is removed. Nothing happens if there is
+        /// no such setting.
+        /// </summary>
+        /// <param name="Name">The name of the setting</param>
         public void RemoveSetting(string Name)
         {
             //TODO: fehlt noch events entfernen
@@ -837,16 +989,7 @@ namespace CADability
                 if (entries.Contains(Name))
                 {
                     OnSettingChanged(Name, null);
-                    entries.Remove(Name);
-                    for (int i = 0; i < sortedEntries.Count; ++i)
-                    {
-                        Pair p = sortedEntries[i] as Pair;
-                        if (p.Name == Name)
-                        {
-                            sortedEntries.RemoveAt(i);
-                            break;
-                        }
-                    }
+                    lock (entriesSync) RemoveEntry(Name);
                 }
             }
             else
@@ -858,6 +1001,67 @@ namespace CADability
                 }
             }
         }
+        /// <summary>
+        /// Adds the direct entry <paramref name="name"/> like <see cref="AddSetting(string, object)"/>, but only if there is
+        /// no entry of that name: when two threads add the same missing entry at the same time, both use the one added
+        /// first. Returns false if there already was one.
+        /// </summary>
+        private bool AddSettingIfMissing(string name, object value)
+        {
+            lock (entriesSync)
+            {
+                if (entries.ContainsKey(name)) return false;
+                entries[name] = value;
+                sortedEntries.Add(new Pair(name, value));
+            }
+            modified = true;
+            Observe(value);
+            SettingChangedEvent?.Invoke(name, value);
+            return true;
+        }
+        /// <summary>
+        /// Subscribes to the change events of a value that was just added and makes this object the owner of an attribute list.
+        /// </summary>
+        private void Observe(object value)
+        {
+            ISettingChanged sc = value as ISettingChanged;
+            if (sc != null) sc.SettingChangedEvent += new SettingChangedDelegate(OnSettingChanged);
+
+            IAttributeList al = value as IAttributeList;
+            if (al != null) al.Owner = this;
+
+            INotifyModification nm = value as INotifyModification;
+            if (nm != null) nm.DidModifyEvent += new DidModifyDelegate(OnDidModify);
+        }
+        /// <summary>
+        /// Removes the direct entry <paramref name="name"/> from <see cref="entries"/> and <see cref="sortedEntries"/>, if
+        /// there is one. Called inside lock (entriesSync).
+        /// </summary>
+        private void RemoveEntry(string name)
+        {
+            entries.Remove(name);
+            for (int i = 0; i < sortedEntries.Count; ++i)
+            {
+                Pair p = sortedEntries[i] as Pair;
+                if (p.Name == name)
+                {
+                    sortedEntries.RemoveAt(i);
+                    break;
+                }
+            }
+        }
+        /// <summary>
+        /// Returns a copy of <see cref="sortedEntries"/>, so that it can be enumerated while other threads change the settings.
+        /// </summary>
+        private Pair[] SortedEntriesSnapshot()
+        {
+            lock (entriesSync) return (Pair[])sortedEntries.ToArray(typeof(Pair));
+        }
+        /// <summary>
+        /// Checks whether a setting with the given name exists (dotted names address sub settings).
+        /// </summary>
+        /// <param name="Name">The name of the setting</param>
+        /// <returns>true if the setting exists</returns>
         public bool ContainsSetting(string Name)
         {
             string[] Parts = Name.Split(new Char[] { '.' }, 2); // beim 1. Punkt auftrennen
@@ -879,34 +1083,45 @@ namespace CADability
             }
             return false;
         }
+        /// <summary>
+        /// Changes the order of the settings, which is the order of display in the control center: the setting
+        /// <paramref name="toMove"/> is placed directly before or after the setting <paramref name="moveTo"/>. Both names
+        /// must be direct entries of this settings object (not dotted); if one of them does not exist, nothing happens.
+        /// </summary>
+        /// <param name="toMove">The name of the setting to move</param>
+        /// <param name="moveTo">The name of the setting that marks the new position</param>
+        /// <param name="setBefore">true to place it before <paramref name="moveTo"/>, false to place it after</param>
         public void RearrangeSetting(string toMove, string moveTo, bool setBefore)
         {
-            Pair sourcePair = null;
-            Pair targetPair = null;
-            foreach (Pair p in sortedEntries)
+            lock (entriesSync)
             {
-                if (p.Name == toMove)
+                Pair sourcePair = null;
+                Pair targetPair = null;
+                foreach (Pair p in sortedEntries)
                 {
-                    sourcePair = p;
+                    if (p.Name == toMove)
+                    {
+                        sourcePair = p;
+                    }
+                    else if (p.Name == moveTo)
+                    {
+                        targetPair = p;
+                    }
                 }
-                else if (p.Name == moveTo)
+                if (sourcePair != null && targetPair != null)
                 {
-                    targetPair = p;
+                    sortedEntries.Remove(sourcePair);
+                    int ind = sortedEntries.IndexOf(targetPair);
+                    if (!setBefore) ++ind;
+                    sortedEntries.Insert(ind, sourcePair);
                 }
-            }
-            if (sourcePair != null && targetPair != null)
-            {
-                sortedEntries.Remove(sourcePair);
-                int ind = sortedEntries.IndexOf(targetPair);
-                if (!setBefore) ++ind;
-                sortedEntries.Insert(ind, sourcePair);
             }
         }
         internal int GetLanguageId()
         {   // das wird aufgerufen wenn das Objekt noch nicht DeserializationDone bekommen hat. Aber
             // sortedEntries sollte schon existieren
             if (sortedEntries == null) return -1;
-            foreach (Pair p in sortedEntries)
+            foreach (Pair p in SortedEntriesSnapshot())
             {
                 if (p.Name == "Language")
                 {
@@ -919,6 +1134,15 @@ namespace CADability
             }
             return -1;
         }
+        /// <summary>
+        /// Returns the value of the setting with the given name. A dotted name ("mainkey.subkey") addresses a setting in the
+        /// sub settings "mainkey". The value is the object as it was added: a plain value or a property object like
+        /// <see cref="BooleanProperty"/>; the typed methods <see cref="GetBoolValue(string, bool)"/>,
+        /// <see cref="GetIntValue(string, int)"/>, <see cref="GetDoubleValue(string, double)"/> and
+        /// <see cref="GetStringValue(string, string)"/> unwrap it.
+        /// </summary>
+        /// <param name="Name">The name of the setting</param>
+        /// <returns>The value, or null if there is no such setting</returns>
         public object GetValue(string Name)
         {
             // wenn der Name mit Punkten getrennt ist, so handelt es sich um SubSettings
@@ -931,62 +1155,95 @@ namespace CADability
             }
             return null;
         }
+        /// <summary>
+        /// Returns the setting with the given name as a double. The setting may be stored as a double or as a
+        /// <see cref="DoubleProperty"/>.
+        /// </summary>
+        /// <param name="name">The name of the setting (dotted for sub settings)</param>
+        /// <param name="defaultValue">The value to return if the setting does not exist or has another type</param>
+        /// <returns>The value of the setting or <paramref name="defaultValue"/></returns>
         public double GetDoubleValue(string name, double defaultValue)
         {
             object o = GetValue(name);
             if (o is double d) 
-	            return d;
+                return d;
             if (o is DoubleProperty property) 
-	            return property.GetDouble();
+                return property.GetDouble();
 
             return defaultValue;
         }
+        /// <summary>
+        /// Returns the setting with the given name as an int. The setting may be stored as an int, a double (truncated), an
+        /// <see cref="IntegerProperty"/> or a <see cref="MultipleChoiceSetting"/> (the index of the current selection).
+        /// </summary>
+        /// <param name="name">The name of the setting (dotted for sub settings)</param>
+        /// <param name="defaultValue">The value to return if the setting does not exist or has another type</param>
+        /// <returns>The value of the setting or <paramref name="defaultValue"/></returns>
         public int GetIntValue(string name, int defaultValue)
         {
             object o = GetValue(name);
             switch (o)
             {
-	            case int i:
-		            return i;
-	            case double d:
-		            return (int)d;
-	            case IntegerProperty property:
-		            return (int)property;
-	            case MultipleChoiceSetting setting:
-		            return setting.CurrentSelection;
-	            default:
-		            return defaultValue;
+                case int i:
+                    return i;
+                case double d:
+                    return (int)d;
+                case IntegerProperty property:
+                    return (int)property;
+                case MultipleChoiceSetting setting:
+                    return setting.CurrentSelection;
+                default:
+                    return defaultValue;
             }
         }
+        /// <summary>
+        /// Returns the setting with the given name as a bool. The setting may be stored as a bool or as a
+        /// <see cref="BooleanProperty"/>.
+        /// </summary>
+        /// <param name="name">The name of the setting (dotted for sub settings)</param>
+        /// <param name="defaultValue">The value to return if the setting does not exist or has another type</param>
+        /// <returns>The value of the setting or <paramref name="defaultValue"/></returns>
         public bool GetBoolValue(string name, bool defaultValue)
         {
             object o = GetValue(name);
             switch (o)
             {
-	            case bool b:
-		            return b;
-	            case BooleanProperty property:
-		            return property.BooleanValue;
-	            default:
-		            return defaultValue;
+                case bool b:
+                    return b;
+                case BooleanProperty property:
+                    return property.BooleanValue;
+                default:
+                    return defaultValue;
             }
         }
+        /// <summary>
+        /// Returns the setting with the given name as a string. A <see cref="StringProperty"/> yields its text, any other
+        /// existing value is converted with ToString().
+        /// </summary>
+        /// <param name="name">The name of the setting (dotted for sub settings)</param>
+        /// <param name="defaultValue">The value to return if the setting does not exist</param>
+        /// <returns>The value of the setting or <paramref name="defaultValue"/></returns>
         public string GetStringValue(string name, string defaultValue)
         {
             object o = GetValue(name);
             if (o is StringProperty property) 
-	            return property.GetString();
+                return property.GetString();
             if (o != null) 
-	            return o.ToString();
+                return o.ToString();
             return defaultValue;
         }
+        /// <summary>
+        /// Returns the names of all settings, one entry per setting in display order; the entries of a sub settings object
+        /// follow its own entry with dotted names (e.g. "Snap.Circle30"), so every entry is a valid name for
+        /// <see cref="GetValue(string)"/>. <see cref="Dispose"/> uses it to unsubscribe from all settings.
+        /// </summary>
+        /// <returns>One name per setting</returns>
         public string[] GetAllKeys()
         {
             List<string> res = new List<string>();
-            for (int i = 0; i < sortedEntries.Count; i++)
+            foreach (Pair p in SortedEntriesSnapshot())
             {
-                Pair p = sortedEntries[i] as Pair;
-                res.Add(p.Name + " (" + p.Value.ToString() + ")");
+                res.Add(p.Name);
                 if (p.Value is Settings settings)
                 {
                     string[] sub = settings.GetAllKeys();
@@ -998,6 +1255,17 @@ namespace CADability
             }
             return res.ToArray();
         }
+        /// <summary>
+        /// Sets the value of the setting with the given name (dotted names address sub settings, which are created if
+        /// necessary). A setting that does not exist is added (<see cref="AddSetting(string, object)"/>). If the existing
+        /// setting is a property object (<see cref="BooleanProperty"/>, <see cref="IntegerProperty"/>,
+        /// <see cref="DoubleProperty"/>, <see cref="ColorSetting"/>, <see cref="MultipleChoiceSetting"/>), the plain value
+        /// (bool, int, double, <see cref="Color"/>, index of the selection) is set into that object, otherwise the value is
+        /// replaced. A null value is ignored. Raises <see cref="SettingChangedEvent"/> and marks the settings as modified.
+        /// </summary>
+        /// <param name="name">The name of the setting</param>
+        /// <param name="newValue">The new value</param>
+        /// <exception cref="SettingsException">if the type of the new value does not fit the existing setting, or the name is invalid</exception>
         public void SetValue(string name, object newValue)
         {
             SetValue(name, newValue, false);
@@ -1009,54 +1277,57 @@ namespace CADability
             string[] Parts = name.Split(new Char[] { '.' }, 2); // beim 1. Punkt auftrennen
             if (Parts.Length == 2)
             {
+                object existing = entries[Parts[0]];
+                if (existing == null) AddSettingIfMissing(Parts[0], new Settings());
+                else if (!(existing is Settings)) AddSetting(Parts[0], new Settings()); // replaces a plain value of that name
                 Settings SubSettings = entries[Parts[0]] as Settings;
-                if (SubSettings == null) AddSetting(Parts[0], new Settings());
-                SubSettings = entries[Parts[0]] as Settings;
                 if (SubSettings != null) SubSettings.SetValue(Parts[1], NewValue, false);
             }
             else if (Parts.Length == 1)
             {
+                object existing = entries[name];
                 if (NewValue == null)
                 {
                 }
-                else if (entries.ContainsKey(name))
+                else if (existing != null)
                 {
-                    if (NewValue.GetType() == entries[name].GetType())
+                    if (NewValue.GetType() == existing.GetType())
                     {
-                        entries[name] = NewValue; // damit sind die primitiven Typen abgedeckt
+                        ReplaceEntry(name, NewValue); // damit sind die primitiven Typen abgedeckt
                     }
                     else
                     {	// der Key existiert, aber hat einen anderen Typ. Das sind die Fälle
-                        // in denen ein IShowProperty Typ existiert. Wenn der cast von NewValue
+                        // in denen ein IPropertyEntry Typ existiert. Wenn der cast von NewValue
                         // nicht klappt, dann gibt es halt eine exception, aber das ist explizit
                         // so gewollt
-                        if (entries[name].GetType() == typeof(BooleanProperty))
+                        // The property objects are changed in place, outside the lock: they raise their events.
+                        if (existing.GetType() == typeof(BooleanProperty))
                         {
-                            ((BooleanProperty)(entries[name])).BooleanValue = (bool)NewValue;
+                            ((BooleanProperty)existing).BooleanValue = (bool)NewValue;
                         }
-                        else if (entries[name].GetType() == typeof(IntegerProperty) && NewValue is int value)
+                        else if (existing.GetType() == typeof(IntegerProperty) && NewValue is int value)
                         {
-                            ((IntegerProperty)(entries[name])).SetInt(value);
+                            ((IntegerProperty)existing).SetInt(value);
                         }
-                        else if (entries[name].GetType() == typeof(DoubleProperty) && NewValue is double newValue)
+                        else if (existing.GetType() == typeof(DoubleProperty) && NewValue is double newValue)
                         {
-                            ((DoubleProperty)(entries[name])).SetDouble(newValue);
+                            ((DoubleProperty)existing).SetDouble(newValue);
                         }
-                        else if (entries[name].GetType() == typeof(ColorSetting))
+                        else if (existing.GetType() == typeof(ColorSetting))
                         {
-                            ((ColorSetting)(entries[name])).Color = (Color)NewValue;
+                            ((ColorSetting)existing).Color = (Color)NewValue;
                         }
-                        else if (entries[name].GetType() == typeof(MultipleChoiceSetting))
+                        else if (existing.GetType() == typeof(MultipleChoiceSetting))
                         {
-                            ((MultipleChoiceSetting)(entries[name])).SetSelection((int)NewValue);
+                            ((MultipleChoiceSetting)existing).SetSelection((int)NewValue);
                         }
-                        else if (entries[name].GetType() == typeof(bool) && NewValue is BooleanProperty)
+                        else if (existing.GetType() == typeof(bool) && NewValue is BooleanProperty)
                         {
-                            entries[name] = NewValue;
+                            ReplaceEntry(name, NewValue);
                         }
-                        else if (entries[name].GetType() == typeof(double) && NewValue is int)
+                        else if (existing.GetType() == typeof(double) && NewValue is int)
                         {   // maybe was read as a double from global settings
-                            entries[name] = NewValue;
+                            ReplaceEntry(name, NewValue);
                         }
                         // TODO: andere PropertyTypen implementieren
                         else
@@ -1064,17 +1335,6 @@ namespace CADability
                             throw new SettingsException("SetValue: invalid value type");
                         }
                     }
-                    // Update der sortedEntries fehlte (26.08.16)
-                    for (int i = 0; i < sortedEntries.Count; ++i)
-                    {
-                        Pair p = sortedEntries[i] as Pair;
-                        if (p.Name == name)
-                        {
-                            p.Value = entries[name];
-                            break;
-                        }
-                    }
-
                 }
                 else
                 {
@@ -1087,20 +1347,46 @@ namespace CADability
             }
         }
         /// <summary>
-        /// Wandelt das im Parameter gegebene Objekt in den Typ bool um. Werte vom Typ bool können
-        /// auf zwei Arten in den Settings gespeichert sein: einmal als primitiver bool Typ und einmal als
-        /// Booleanproperty Typ. Letzterer hat noch Informationen, wie er interaktiv durch den
-        /// Anwender in einem ShowProperty Control geändert werden kann. Wenn das gegebene Objekt
-        /// einen anderen Typ hat, dann gibt es eine InvalidCastException.
+        /// Replaces the value of the existing direct entry <paramref name="name"/> in <see cref="entries"/> and in its pair
+        /// of <see cref="sortedEntries"/>. If another thread has removed the entry in the meantime, it is added again.
         /// </summary>
-        /// <param name="TheValue">ein Objekt, gewöhnlich aus den Einstellungen</param>
-        /// <returns>der bool Wert des Objektes</returns>
+        private void ReplaceEntry(string name, object value)
+        {
+            lock (entriesSync)
+            {
+                entries[name] = value;
+                for (int i = 0; i < sortedEntries.Count; ++i)
+                {
+                    Pair p = sortedEntries[i] as Pair;
+                    if (p.Name == name)
+                    {
+                        p.Value = value;
+                        return;
+                    }
+                }
+                sortedEntries.Add(new Pair(name, value));
+            }
+        }
+        /// <summary>
+        /// Converts the given object into a bool. Values of type bool can be stored in the settings in two ways: as a primitive
+        /// bool and as a <see cref="BooleanProperty"/>, which additionally knows how it can be changed interactively by the user
+        /// in a property grid. If the given object has another type, an InvalidCastException is thrown.
+        /// </summary>
+        /// <param name="TheValue">An object, usually taken from the settings</param>
+        /// <returns>The bool value of the object</returns>
         public static bool GetBoolValue(object TheValue)
         {
             if (TheValue.GetType() == typeof(bool)) return (bool)TheValue;
             if (TheValue.GetType() == typeof(BooleanProperty)) return (bool)(BooleanProperty)TheValue;
             throw new InvalidCastException("Settings.GetBoolValue: type of parameter is invalid");
         }
+        /// <summary>
+        /// Converts an object taken from the settings into an int. An int, an <see cref="IntegerProperty"/> and a
+        /// <see cref="MultipleChoiceSetting"/> (the index of the current selection) are accepted; any other object is cast to
+        /// int, which throws an <see cref="InvalidCastException"/> when that is not possible.
+        /// </summary>
+        /// <param name="TheValue">An object, usually taken from the settings</param>
+        /// <returns>The int value of the object</returns>
         public static int GetIntValue(object TheValue)
         {
             if (TheValue.GetType() == typeof(int)) return (int)TheValue;
@@ -1108,20 +1394,38 @@ namespace CADability
             if (TheValue.GetType() == typeof(MultipleChoiceSetting)) return (TheValue as MultipleChoiceSetting).CurrentSelection;
             else return (int)TheValue; // auf die Gefahr hin, dass der cast nicht geht
         }
+        /// <summary>
+        /// Converts an object taken from the settings into a double. A double and a <see cref="DoubleProperty"/> are
+        /// accepted; any other object is cast to double, which throws an <see cref="InvalidCastException"/> when that is
+        /// not possible.
+        /// </summary>
+        /// <param name="theValue">An object, usually taken from the settings</param>
+        /// <returns>The double value of the object</returns>
         public static double GetDoubleValue(object theValue)
         {
             if (theValue is double value) 
-	            return value;
+                return value;
             if (theValue is DoubleProperty property) 
-	            return property.GetDouble();
+                return property.GetDouble();
             return (double)theValue;
         }
+        /// <summary>
+        /// Returns the sub settings (the group) with the given name, e.g. "Snap" or "Printing" for groups of the global
+        /// settings. Dotted names address nested groups.
+        /// </summary>
+        /// <param name="Name">The name of the group</param>
+        /// <returns>The sub settings, or null if there is no such setting or it is not a Settings object</returns>
         public Settings GetSubSetting(string Name)
         {
             object o = GetValue(Name);
             if (o is Settings settings) return settings;
             return null;
         }
+        /// <summary>
+        /// Whether the settings have been changed since they were loaded or saved. All modifying methods and the changes
+        /// made in the control center set it; writing the settings resets it. The global settings are saved when the frame
+        /// is disposed, regardless of this flag.
+        /// </summary>
         public bool Modified
         {
             get
@@ -1134,65 +1438,46 @@ namespace CADability
                 bool b = (this == GlobalSettings);
             }
         }
-        private IShowProperty[] ShowProperties; // die Anzeige wird hier lokal gehalten, um die TabIndizes setzen zu können
+        private IPropertyEntry[] ShowProperties; // die Anzeige wird hier lokal gehalten, um die TabIndizes setzen zu können
+        /// <summary>
+        /// Discards the cached property entries of this settings object and refreshes its display in the control center, if
+        /// it is shown there. Call it after adding or removing settings while the settings are displayed.
+        /// </summary>
         public void RefreshSubentries()
         {
             ShowProperties = null;
-            if (propertyTreeView != null)
-                propertyTreeView.Refresh(this);
+            if (propertyPage != null)
+                propertyPage.Refresh(this);
 
 
         }
-        #region IShowPropertyImpl Overrides
-        //		public override string LabelText
-        //		{
-        //			get
-        //			{
-        //				return StringTable.GetString(resourceId);
-        //			}
-        //			set
-        //			{
-        //				base.LabelText = value; // sollte nicht vorkommen
-        //			}
-        //		}
+        #region IPropertyEntry overrides
 
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyEntryType.GroupTitle;
+                PropertyEntryType flags = PropertyEntryType.Selectable;
+                flags |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (ShowProperties == null)
                 {
                     ArrayList al = new ArrayList();
-                    foreach (Pair p in sortedEntries)
+                    foreach (Pair p in SortedEntriesSnapshot())
                     {
-                        if (p.Value is IShowProperty value)
+                        if (p.Value is IPropertyEntry value)
                         {
+                            // the language is not offered to the user if the application determines it
+                            if (p.Name == "Language" && this == globalSettings && !StringTable.LanguageFromGlobalSettings) continue;
                             if (value is Settings settings)
                             {
                                 if (settings.resourceIdInternal == null) continue;
@@ -1201,12 +1486,13 @@ namespace CADability
                             al.Add(value);
                         }
                     }
-                    ShowProperties = (IShowProperty[])al.ToArray(typeof(IShowProperty));
+                    ShowProperties = (IPropertyEntry[])al.ToArray(typeof(IPropertyEntry));
                 }
                 return ShowProperties;
             }
         }
-        public override void Added(IPropertyPage propertyTreeView)
+        /// <inheritdoc/>
+        public override void Added(IPropertyPage propertyPage)
         {
             if (ShowProperties != null)
             {
@@ -1219,9 +1505,10 @@ namespace CADability
                     }
                 }
             }
-            base.Added(propertyTreeView);
+            base.Added(propertyPage);
         }
-        public override void Removed(IPropertyPage propertyTreeView)
+        /// <inheritdoc/>
+        public override void Removed(IPropertyPage propertyPage)
         {
             if (ShowProperties != null)
             {
@@ -1233,9 +1520,15 @@ namespace CADability
                     }
                 }
             }
-            base.Removed(propertyTreeView);
+            base.Removed(propertyPage);
 
         }
+        /// <summary>
+        /// Releases the global settings: if this object is the <see cref="GlobalSettings"/>, it unsubscribes from the events of
+        /// its values and sets <see cref="GlobalSettings"/> to null, so that they are reloaded from the file on the next
+        /// access. For other settings objects it does nothing. The frame calls it when it is disposed, after saving the
+        /// settings.
+        /// </summary>
         public void Dispose()
         {
             if (GlobalSettings == this)
@@ -1252,14 +1545,6 @@ namespace CADability
                 GlobalSettings = null;
             }
         }
-        public override string HelpLink
-        {
-            get
-            {
-                return base.HelpLink;
-            }
-        }
-
         #endregion
         #region ISerializable Members
         /// <summary>
@@ -1295,25 +1580,42 @@ namespace CADability
             deserialized = false;
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public void GetObjectData(SerializationInfo info, StreamingContext context)
         {
-            info.AddValue("SortedEntries", sortedEntries, sortedEntries.GetType());
+            ArrayList copy;
+            lock (entriesSync) copy = new ArrayList(sortedEntries); // the serializer enumerates it later
+            info.AddValue("SortedEntries", copy, copy.GetType());
             info.AddValue("ResourceId", resourceIdInternal, typeof(string));
             info.AddValue("Name", myName, typeof(string));
             modified = false;
         }
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.GetObjectData(IJsonWriteData)"/>: writes the settings as name/value pairs in
+        /// display order (sub settings recursively), the resource id and the name of this settings object. Resets
+        /// <see cref="Modified"/>.
+        /// </summary>
+        /// <param name="data">Receives the data</param>
         public virtual void GetObjectData(IJsonWriteData data)
         {
-            data.AddProperty("SortedEntries", sortedEntries);
+            ArrayList copy;
+            lock (entriesSync) copy = new ArrayList(sortedEntries); // the serializer enumerates it later
+            data.AddProperty("SortedEntries", copy);
             data.AddProperty("ResourceId", resourceIdInternal);
             data.AddProperty("Name", myName);
             modified = false;
         }
 
+        /// <summary>
+        /// Implements <see cref="IJsonSerialize.SetObjectData(IJsonReadData)"/>: reads the data written by
+        /// <see cref="GetObjectData(IJsonWriteData)"/> and registers for <see cref="SerializationDone(JsonSerialize)"/>,
+        /// where the lookup table and the event subscriptions are built.
+        /// </summary>
+        /// <param name="data">The data to read from</param>
         public virtual void SetObjectData(IJsonReadData data)
         {
             sortedEntries = data.GetProperty<ArrayList>("SortedEntries");
@@ -1321,6 +1623,11 @@ namespace CADability
             myName = data.GetProperty<string>("Name");
             data.RegisterForSerializationDoneCallback(this);
         }
+        /// <summary>
+        /// Implements <see cref="IJsonSerializeDone.SerializationDone(JsonSerialize)"/>: called when all objects of the file
+        /// have been read; completes the deserialization (<see cref="OnDeserialization()"/>).
+        /// </summary>
+        /// <param name="jsonSerialize">The serializer</param>
         public virtual void SerializationDone(JsonSerialize jsonSerialize)
         {
             OnDeserialization();
@@ -1328,6 +1635,12 @@ namespace CADability
 
         #endregion
         #region IDeserializationCallback Members
+        /// <summary>
+        /// Completes the deserialization (binary or JSON): builds the lookup table of the settings from the stored ordered
+        /// list (or, for very old files, the list from the table), subscribes to the change events of the values, makes this
+        /// object the owner of the attribute lists it contains and resets <see cref="Modified"/>. Does nothing when called
+        /// a second time.
+        /// </summary>
         protected void OnDeserialization()
         {
             if (deserialized) return;
@@ -1402,6 +1715,12 @@ namespace CADability
 
         #region ISettingChanged Members
 
+        /// <summary>
+        /// Raised when a setting has been added, removed or changed, by the methods of this class or interactively in the
+        /// control center. The handler receives the name of the setting, qualified with the names of the sub settings
+        /// ("mainkey.subkey"), and the new value (null when the setting was removed). CADability itself listens to this
+        /// event of the <see cref="GlobalSettings"/>, e.g. the frame and the views.
+        /// </summary>
         public event CADability.SettingChangedDelegate SettingChangedEvent;
 
         #endregion
@@ -1415,72 +1734,68 @@ namespace CADability
         {
             get
             {
-                int res = 0;
-                foreach (DictionaryEntry list in entries)
-                {
-                    if (list.Value is IAttributeList)
-                        res++;
-                }
-                return res;
+                return AttributeLists().Length;
             }
         }
         IAttributeList IAttributeListContainer.List(int keyIndex)
         {
-            int i = 0;
-            foreach (DictionaryEntry list in entries)
-            {
-                if (list.Value is IAttributeList value)
-                {
-                    if (i == keyIndex)
-                        return value;
-                    i++;
-                }
-            }
-            return null;
+            KeyValuePair<string, IAttributeList>[] lists = AttributeLists();
+            return keyIndex >= 0 && keyIndex < lists.Length ? lists[keyIndex].Value : null;
         }
         string IAttributeListContainer.ListKeyName(int keyIndex)
         {
-            int i = 0;
-            foreach (DictionaryEntry list in entries)
+            KeyValuePair<string, IAttributeList>[] lists = AttributeLists();
+            return keyIndex >= 0 && keyIndex < lists.Length ? lists[keyIndex].Key : null;
+        }
+        /// <summary>
+        /// Returns the attribute lists of these settings with their keys, in the order of <see cref="IAttributeListContainer.List(int)"/>.
+        /// The lists are taken in one step: a caller that goes through them with <see cref="IAttributeListContainer.ListCount"/>,
+        /// <see cref="IAttributeListContainer.List(int)"/> and <see cref="IAttributeListContainer.ListKeyName(int)"/> while
+        /// another thread adds a setting can get a list and the key of another one, because adding may reorder the table.
+        /// </summary>
+        internal KeyValuePair<string, IAttributeList>[] AttributeLists()
+        {
+            List<KeyValuePair<string, IAttributeList>> res = new List<KeyValuePair<string, IAttributeList>>();
+            lock (entriesSync)
             {
-                if (list.Value is IAttributeList)
+                foreach (DictionaryEntry list in entries)
                 {
-                    if (i == keyIndex)
-                        return list.Key as string;
-                    i++;
+                    if (list.Value is IAttributeList value) res.Add(new KeyValuePair<string, IAttributeList>(list.Key as string, value));
                 }
             }
-            return null;
+            return res.ToArray();
         }
         void IAttributeListContainer.Add(string KeyName, IAttributeList ToAdd)
         {
-            if (entries.ContainsKey(KeyName))
-                throw new AttributeException("KeyName already exists in Settings", AttributeException.AttributeExceptionType.InvalidArg);
-            if (ToAdd != null)
+            if (ToAdd == null)
             {
+                if (entries.ContainsKey(KeyName))
+                    throw new AttributeException("KeyName already exists in Settings", AttributeException.AttributeExceptionType.InvalidArg);
+                return;
+            }
+            lock (entriesSync)
+            {
+                if (entries.ContainsKey(KeyName))
+                    throw new AttributeException("KeyName already exists in Settings", AttributeException.AttributeExceptionType.InvalidArg);
                 entries.Add(KeyName, ToAdd);
                 sortedEntries.Add(new Pair(KeyName, ToAdd));
-                ToAdd.Owner = this;
-                if (propertyTreeView != null)
-                {
-                    ShowProperties = null;
-                    propertyTreeView.Refresh(this);
-                }
+            }
+            ToAdd.Owner = this;
+            if (propertyPage != null)
+            {
+                ShowProperties = null;
+                propertyPage.Refresh(this);
             }
         }
         void IAttributeListContainer.Remove(string KeyName)
         {
-            entries.Remove(KeyName);
-            for (int i = 0; i < sortedEntries.Count; ++i)
-            {
-                Pair p = sortedEntries[i] as Pair;
-                if (p.Name == KeyName)
-                {
-                    sortedEntries.RemoveAt(i);
-                    break;
-                }
-            }
+            lock (entriesSync) RemoveEntry(KeyName);
         }
+        /// <summary>
+        /// The colours (<see cref="CADability.Attribute.ColorList"/>) stored in these settings under the key "ColorList", or null if
+        /// there is none. The global settings contain the default attribute lists, which a new <see cref="Project"/> clones
+        /// as its initial lists.
+        /// </summary>
         public ColorList ColorList
         {
             get
@@ -1488,6 +1803,11 @@ namespace CADability
                 return GetValue("ColorList") as ColorList;
             }
         }
+        /// <summary>
+        /// The layers (<see cref="CADability.Attribute.LayerList"/>) stored in these settings under the key "LayerList", or null if
+        /// there is none. The global settings contain the default attribute lists, which a new <see cref="Project"/> clones
+        /// as its initial lists.
+        /// </summary>
         public LayerList LayerList
         {
             get
@@ -1495,6 +1815,11 @@ namespace CADability
                 return GetValue("LayerList") as LayerList;
             }
         }
+        /// <summary>
+        /// The hatch styles (<see cref="CADability.Attribute.HatchStyleList"/>) stored in these settings under the key "HatchStyleList", or null if
+        /// there is none. The global settings contain the default attribute lists, which a new <see cref="Project"/> clones
+        /// as its initial lists.
+        /// </summary>
         public HatchStyleList HatchStyleList
         {
             get
@@ -1502,6 +1827,11 @@ namespace CADability
                 return GetValue("HatchStyleList") as HatchStyleList;
             }
         }
+        /// <summary>
+        /// The dimension styles (<see cref="CADability.Attribute.DimensionStyleList"/>) stored in these settings under the key "DimensionStyleList", or null if
+        /// there is none. The global settings contain the default attribute lists, which a new <see cref="Project"/> clones
+        /// as its initial lists.
+        /// </summary>
         public DimensionStyleList DimensionStyleList
         {
             get
@@ -1509,6 +1839,11 @@ namespace CADability
                 return GetValue("DimensionStyleList") as DimensionStyleList;
             }
         }
+        /// <summary>
+        /// The line widths (<see cref="CADability.Attribute.LineWidthList"/>) stored in these settings under the key "LineWidthList", or null if
+        /// there is none. The global settings contain the default attribute lists, which a new <see cref="Project"/> clones
+        /// as its initial lists.
+        /// </summary>
         public LineWidthList LineWidthList
         {
             get
@@ -1516,6 +1851,11 @@ namespace CADability
                 return GetValue("LineWidthList") as LineWidthList;
             }
         }
+        /// <summary>
+        /// The line patterns (<see cref="CADability.Attribute.LinePatternList"/>) stored in these settings under the key "LinePatternList", or null if
+        /// there is none. The global settings contain the default attribute lists, which a new <see cref="Project"/> clones
+        /// as its initial lists.
+        /// </summary>
         public LinePatternList LinePatternList
         {
             get
@@ -1523,6 +1863,11 @@ namespace CADability
                 return GetValue("LinePatternList") as LinePatternList;
             }
         }
+        /// <summary>
+        /// The styles (<see cref="CADability.Attribute.StyleList"/>) stored in these settings under the key "StyleList", or null if
+        /// there is none. The global settings contain the default attribute lists, which a new <see cref="Project"/> clones
+        /// as its initial lists.
+        /// </summary>
         public StyleList StyleList
         {
             get

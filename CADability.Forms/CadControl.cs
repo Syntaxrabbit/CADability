@@ -23,11 +23,15 @@ namespace CADability.Forms
 
         #endregion PRIVATE FIELDS
 
+        // texts get their fonts from GDI as before issue #412, unless the application has chosen a font provider
+        static CadControl() { GdiFontProvider.MakeDefault(); }
         /// <summary>
         /// Default constructor
         /// </summary>
         public CadControl()
         {
+            // a desktop application keeps the settings of the control center, unless it has chosen a file itself
+            if (!Settings.GlobalSettingsFileChosen) Settings.UseGlobalSettingsFile(Settings.DefaultGlobalSettingsFileName);
             InitializeComponent(); // makes the cadCanvas and the propertiesExplorer
 
             cadFrame = new CadFrame(propertiesExplorer, cadCanvas, this);
@@ -48,6 +52,7 @@ namespace CADability.Forms
         /// Action that delegate the progress.
         /// In this way we can use a custom progress ui.
         /// </summary>
+        [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public Action<bool, double, string> ProgressAction
         {
             get { return cadFrame.ProgressAction; }
@@ -57,11 +62,13 @@ namespace CADability.Forms
         /// <summary>
         /// Indicates to create the menu on the parent form
         /// </summary>
+        [DefaultValue(false)]
         public bool CreateMainMenu { get; set; }
 
         /// <summary>
         /// Get or set a value indicating whether the ProperiesExplorer is displayed
         /// </summary>
+        [DefaultValue(true)]
         public bool PropertiesExplorerVisible
         {
             get { return propertiesExplorer.Visible; }
@@ -76,6 +83,7 @@ namespace CADability.Forms
         /// <summary>
         /// Get or set a value indicating whether the toolbars are displayed
         /// </summary>
+        [DefaultValue(true)]
         public bool ToolbarsVisible
         {
             get { return toolStripContainer.TopToolStripPanelVisible; }
@@ -176,8 +184,10 @@ namespace CADability.Forms
                         if (connect != null) mainMenu = connect.Invoke(null, new object[] { cadFrame, mainMenu }) as MenuWithHandler[];
                     }
                     #endregion DebuggerPlayground
-                    parentForm.Menu = MenuManager.MakeMainMenu(mainMenu);
-                    cadFrame.FormMenu = parentForm.Menu;
+                    MenuStrip menuStrip = MenuManager.MakeMainMenu(mainMenu);
+                    parentForm.Controls.Add(menuStrip);
+                    parentForm.MainMenuStrip = menuStrip;
+                    cadFrame.FormMenu = menuStrip;
                 }
                 parentForm.KeyPreview = true; // used to filter the escape key (and maybe some more?)                
                 parentForm.FormClosed += ParentForm_FormClosed;

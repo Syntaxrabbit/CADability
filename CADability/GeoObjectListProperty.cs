@@ -6,7 +6,7 @@ using System.Collections.Generic;
 
 namespace CADability.UserInterface
 {
-    internal class GeoObjectListProperty : IShowPropertyImpl, ICommandHandler
+    internal class GeoObjectListProperty : PropertyEntryImpl, ICommandHandler
     {
         ListWithEvents<IGeoObject> list;
         string contextMenuId;
@@ -23,19 +23,19 @@ namespace CADability.UserInterface
             this.contextMenuId = contextMenuId;
             this.contextHandler = contextHandler;
         }
-        #region IShowProperty implementation
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
-        public override ShowPropertyLabelFlags LabelType
+        #region IPropertyEntry implementation
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                ShowPropertyLabelFlags res = ShowPropertyLabelFlags.Selectable | ShowPropertyLabelFlags.AllowDrag;
+                PropertyEntryType res = PropertyEntryType.Selectable | PropertyEntryType.AllowDrag;
                 if (contextHandler != null)
                 {
-                    res |= ShowPropertyLabelFlags.ContextMenu;
+                    res |= PropertyEntryType.ContextMenu;
                 }
+                res |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) res |= PropertyEntryType.HasSubEntries;
                 return res;
             }
         }
@@ -51,40 +51,15 @@ namespace CADability.UserInterface
 
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>,
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
-        {
-            get
-            {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
-        IShowProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>,
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        IPropertyEntry[] subEntries;
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {
-                    List<IShowProperty> res = new List<IShowProperty>();
+                    List<IPropertyEntry> res = new List<IPropertyEntry>();
                     foreach (IGeoObject go in list)
                     {
                         SimpleNameProperty sp = new SimpleNameProperty(go.Description, go, base.resourceIdInternal, "MenuId.GeoObjectList");
@@ -97,43 +72,39 @@ namespace CADability.UserInterface
                 return subEntries;
             }
         }
-        void OnFocusChanged(IPropertyTreeView sender, IShowProperty NewFocus, IShowProperty OldFocus)
+        /// <summary>
+        /// Starts listening to the selection of the page the entry is shown in, see <see cref="OnSelectionChanged"/>.
+        /// </summary>
+        /// <param name="pp">the property page the entry was added to</param>
+        public override void Added(IPropertyPage pp)
         {
-            if (sender.FocusLeft(this, OldFocus, NewFocus))
+            if (propertyPage != null) propertyPage.OnSelectionChanged -= OnSelectionChanged;
+            base.Added(pp);
+            pp.OnSelectionChanged += OnSelectionChanged;
+        }
+        /// <summary>
+        /// Stops listening to the selection.
+        /// </summary>
+        /// <param name="pp">the property page the entry was removed from</param>
+        public override void Removed(IPropertyPage pp)
+        {
+            if (propertyPage != null) propertyPage.OnSelectionChanged -= OnSelectionChanged;
+            base.Removed(pp);
+        }
+        /// <summary>
+        /// Selecting the list in the control center selects its objects in the <see cref="AnimatedView"/>, selecting one of
+        /// its sub entries selects the object of that entry.
+        /// </summary>
+        private void OnSelectionChanged(IPropertyEntry unselected, IPropertyEntry selected)
+        {
+            if (!(Frame?.ActiveView is AnimatedView av)) return;
+            if (selected == this)
             {
+                av.SetSelectedObjects(new GeoObjectList(list.ToArray()));
             }
-            else if (sender.FocusEntered(this, OldFocus, NewFocus))
+            else if (selected is SimpleNameProperty snp && snp.Parent == this)
             {
-                if (NewFocus == this)
-                {
-                    if (Frame.ActiveView is AnimatedView)
-                    {
-                        AnimatedView av = Frame.ActiveView as AnimatedView;
-                        av.SetSelectedObjects(new GeoObjectList(list.ToArray()));
-                    }
-                }
-                else if (NewFocus is SimpleNameProperty)
-                {
-                    if (Frame.ActiveView is AnimatedView)
-                    {
-                        AnimatedView av = Frame.ActiveView as AnimatedView;
-                        av.SetSelectedObject((NewFocus as SimpleNameProperty).AssociatedObject as IGeoObject);
-                    }
-                }
-            }
-            else
-            {   // möglicherweise Änderung innerhalb der Child objects
-                if (propertyTreeView.GetParent(NewFocus) == this)
-                {
-                    if (NewFocus is SimpleNameProperty)
-                    {
-                        if (Frame.ActiveView is AnimatedView)
-                        {
-                            AnimatedView av = Frame.ActiveView as AnimatedView;
-                            av.SetSelectedObject((NewFocus as SimpleNameProperty).AssociatedObject as IGeoObject);
-                        }
-                    }
-                }
+                av.SetSelectedObject(snp.AssociatedObject as IGeoObject);
             }
         }
         bool OnUpdateCommand(SimpleNameProperty sender, string MenuId, CommandState CommandState)
@@ -178,8 +149,8 @@ namespace CADability.UserInterface
         //            }
         //        }
         //        subEntries = null;
-        //        propertyTreeView.Refresh(this);
-        //        propertyTreeView.OpenSubEntries(this, true);
+        //        propertyPage.Refresh(this);
+        //        propertyPage.OpenSubEntries(this, true);
         //    }
         //}
         //public override void OnDragEnter(DragEventArgs drgevent)

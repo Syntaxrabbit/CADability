@@ -4,18 +4,18 @@ using CADability.Substitutes;
 using CADability.UserInterface;
 using System;
 using System.Collections;
-#if WEBASSEMBLY
-using CADability.WebDrawing;
-using Point = CADability.WebDrawing.Point;
-#else
 using System.Drawing;
 using Point = System.Drawing.Point;
-#endif
 
 namespace CADability.Actions
 {
     /// <summary>
-    /// 
+    /// Action which rotates a list of objects (typically the current selection). The rotation center is the reference point, by
+    /// default the center of the extent of the objects, changeable via a hotspot; the axis is the normal of the active drawing
+    /// plane unless the user picks a line as the axis. The angle is given numerically, by the mouse (direction from the reference
+    /// point), by a start and an end point, or by a source and a target plane (the objects are rotated so that the source plane is
+    /// mapped onto the target plane); an additional offset of 0, 90, 180 or 270 degrees can be chosen. The objects are modified in
+    /// place or, if "copy" is selected or Shift is held, rotated copies are added to the model. Started with the menu id "RotateObjects".
     /// </summary>
     public class RotateObjects : ConstructAction
     {
@@ -186,6 +186,7 @@ namespace CADability.Actions
             block.Modify(m);
         }
 
+        /// <inheritdoc/>
         public override bool OnCommand(string MenuId)
         {
             switch (MenuId)
@@ -235,6 +236,7 @@ namespace CADability.Actions
             copyObject = val;
         }
 
+        /// <inheritdoc/>
         public override void OnSetAction()
         {
             //			base.ActiveObject = block;
@@ -301,10 +303,10 @@ namespace CADability.Actions
 
             base.SetInput(refPointInput, rotAngleInput, startPointInput, endPointInput, rotateLineInput, srcPlane, trgPlane, offset, copy);
 
-            BoundingCube result = BoundingCube.EmptyBoundingCube;
+            BoundingBox result = BoundingBox.Empty;
             foreach (IGeoObject go in originals)
             {
-                result.MinMax(go.GetBoundingCube());
+                result.MinMax(go.GetBoundingBox());
             }
             GeoPoint blockCenter = result.GetCenter();
             block.RefPoint = blockCenter;
@@ -397,16 +399,19 @@ namespace CADability.Actions
                 case 3: return SweepAngle.ToRight;
             }
         }
+        /// <inheritdoc/>
         public override void OnRemoveAction()
         {
             base.OnRemoveAction();
         }
 
+        /// <inheritdoc/>
         public override string GetID()
         {
             return "RotateObjects";
         }
 
+        /// <inheritdoc/>
         public override void OnDone()
         {
             // ist die Shift Taste gehalten, so werden Kopien gemacht, d.h. der die Elemente

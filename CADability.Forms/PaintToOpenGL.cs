@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -10,6 +10,7 @@ using CADability.GeoObject;
 using System.Drawing;
 using System.Windows.Forms;
 using MathNet.Numerics.LinearAlgebra.Double;
+using CADability.Printing.Gdi;
 
 
 namespace CADability.Forms
@@ -19,15 +20,16 @@ namespace CADability.Forms
         internal PaintToOpenGLException(String msg)
             : base(msg)
         {
-            if (!Settings.GlobalSettings.GetBoolValue("DontUse.WindowsForms", false))
-                MessageBox.Show(msg);
         }
     }
     /// <summary>
     /// Implementation of <see cref="IPaintTo3D"/> via OpenGL
     /// </summary>
-    public class PaintToOpenGL : IPaintTo3D
+    public class PaintToOpenGL : IPaintTo3D, IPaintTo3DFlatText
     {
+        // texts get their fonts from GDI as before issue #412, unless the application has chosen a font provider
+        static PaintToOpenGL() { GdiFontProvider.MakeDefault(); }
+
         #region IPaintTo3D data
         public static int debugNumTriangles = 0;
         public static Thread MainThread = null;
@@ -38,8 +40,7 @@ namespace CADability.Forms
         bool paintSurfaceEdges;
         bool triangulateText = true;
         bool selectMode;
-        bool delayText;
-        bool delayAll;
+        bool flatTextMode; // text glyph triangles are drawn unlit in the plain current color
         bool dontRecalcTriangulation;
         bool isBitmap; // Bitmaps verhalten sich komisch in Bezug auf DisplayListen (zumindest auf meinem Rechner, G.)
         double lineWidthFactor;
@@ -50,21 +51,19 @@ namespace CADability.Forms
         const int selectBufSize = 1000; // const ist immer auch static
         int[] selectBuf;
         int clientwidth, clientheight;
-        struct state
+        struct RenderState
         {   // der state wird in einem Stack gehalten und wieder restauriert
             // da können noch mehr Dinge dazukommen
             public bool useZBuffer;
             public bool blending;
         }
-        Stack<state> stateStack;
+        Stack<RenderState> stateStack;
         GeoVector projectionDirection;
         bool isPerspective;
         Color backgroundColor; // Die Hintergrundfarbe um sicherzustellen, dass nicht mit dieser farbe
                                // gezeichnet wird
         Color selectColor;
-        Color lastColor; // if twice the same color was selected with alpha==0, then this is color override state
         bool colorOverride = false;
-        Color overrideColor;
 
         // Glu.GLUnurbs nurbsRenderer;
         OpenGlList currentList;
@@ -74,14 +73,14 @@ namespace CADability.Forms
         byte accumBits = 0, colorBits = 32, depthBits = 16;
         static IntPtr MainRenderContext = IntPtr.Zero;
         static IntPtr LastRenderContext = IntPtr.Zero;
-        private static List<System.Drawing.Bitmap> bitmapList = null;
-        internal static List<System.Drawing.Bitmap> BitmapList
+        private static List<RasterImage> bitmapList = null;
+        internal static List<RasterImage> BitmapList
         {
             get
             {
                 if (bitmapList == null)
                 {
-                    bitmapList = new List<System.Drawing.Bitmap>();
+                    bitmapList = new List<RasterImage>();
                     System.Drawing.Bitmap bmp;
                     bmp = BitmapTable.GetBitmap("PointSymbols.bmp");
                     // PointSymbols.bmp and PointSymbolsB.bmp (B for bold) must have this form:
@@ -116,7 +115,8 @@ namespace CADability.Forms
                     imageList.Images.Add(bmp);
                     for (int i = 0; i < imageList.Images.Count; ++i)
                     {
-                        bitmapList.Add(imageList.Images[i] as System.Drawing.Bitmap);
+                        // ImageList.Images[i] creates a new bitmap, which the image keeps for painting
+                        bitmapList.Add(GdiImages.Share(imageList.Images[i] as System.Drawing.Bitmap));
                     }
                 }
                 return bitmapList;
@@ -135,27 +135,36 @@ namespace CADability.Forms
             public IntPtr deviceContext;
             public void AssertCharacter(char c)
             {
-                CharacterDisplayList cdl;
-                if (!TryGetValue(c, out cdl))
+                // Characters whose outline could not be created are cached as well (displaylist == null),
+                // otherwise the failing attempt would be repeated on every repaint.
+                if (ContainsKey(c)) return;
+                // wglUseFontOutlines only works with TrueType outlines. For bitmap fonts, some OpenType (CFF)
+                // fonts or a font name that GDI substitutes by a raster font it fails for every character.
+                // The previous implementation created a second HFONT in that case without deleting the first
+                // one and never cached the failure, so every repaint leaked one GDI font handle per character
+                // until the process ran into the GDI handle limit (visible as "invalid parameter" errors in
+                // unrelated GDI+ code, e.g. tooltips).
+                IntPtr fnt = Gdi.CreateFont(100, 0, 0, 0, 0, false, false, false, 1, 0, 0, 0, 0, fontName);
+                IntPtr oldfont = Gdi.SelectObject(deviceContext, fnt);
+                try
                 {
-                    IntPtr fnt = Gdi.CreateFont(100, 0, 0, 0, 0, false, false, false, 1, 0, 0, 0, 0, fontName);
-                    IntPtr oldfont = Gdi.SelectObject(deviceContext, fnt);
                     Gdi.GLYPHMETRICSFLOAT[] glyphmetrics = new Gdi.GLYPHMETRICSFLOAT[1];
                     OpenGlList list = new OpenGlList(fontName + "-" + c);
+                    CharacterDisplayList cdl = new CharacterDisplayList();
                     if (Wgl.wglUseFontOutlines(deviceContext, (int)c, 1, list.ListNumber, 20.0f, 0.0f, Wgl.WGL_FONT_POLYGONS, glyphmetrics))
                     {
-#if DEBUG
-                        //System.Diagnostics.Trace.WriteLine("wglUseFontOutlines success: " + deviceContext.ToString() + ", " + c);
-#endif
                         cdl.glyphmetrics = glyphmetrics[0];
                         cdl.displaylist = list;
-                        this[c] = cdl;
                     }
                     else
                     {
-                        fnt = Gdi.CreateFont(-100, 0, 0, 0, 0, false, false, false, 1, 0, 0, 0, 0, fontName);
-                        bool dbg = Wgl.wglUseFontOutlines(deviceContext, (int)c, 1, list.ListNumber, 20.0f, 0.0f, Wgl.WGL_FONT_POLYGONS, glyphmetrics);
+                        list.Delete(); // nothing was compiled into the list, release the list number right away
+                        cdl.displaylist = null; // the character is skipped when the text is drawn
                     }
+                    this[c] = cdl;
+                }
+                finally
+                {
                     Gdi.SelectObject(deviceContext, oldfont);
                     Gdi.DeleteObject(fnt);
                 }
@@ -204,11 +213,9 @@ namespace CADability.Forms
         }
         public PaintToOpenGL(double precision = 1e-6)
         {
-            try
-            {   // hier gab es noch keinen OpenGL Aufruf, einmal CheckError nullt diesen
-                CheckError(true);
-            }
-            catch { }
+            // no CheckError here: it leads to an AccessViolationException
+            // when two threads call PaintToBitmap at the same time
+
             if (MainThread == null) MainThread = Thread.CurrentThread;
             this.precision = precision;
             paintSurfaces = true;
@@ -216,10 +223,10 @@ namespace CADability.Forms
             paintSurfaceEdges = true;
             currentList = null;
             selectColor = Color.Yellow;
-            stateStack = new Stack<state>();
+            stateStack = new Stack<RenderState>();
             selectBuf = new int[selectBufSize]; // statisch für selektion
             lineWidthFactor = 10.0;
-            icons = new Dictionary<System.Drawing.Bitmap, IPaintTo3DList>();
+            icons = new Dictionary<RasterImage, IPaintTo3DList>();
         }
         ~PaintToOpenGL()
         {
@@ -539,16 +546,6 @@ namespace CADability.Forms
             get { return selectColor; }
             set { selectColor = value; }
         }
-        bool IPaintTo3D.DelayText
-        {
-            get { return delayText; }
-            set { delayText = value; }
-        }
-        bool IPaintTo3D.DelayAll
-        {
-            get { return delayAll; }
-            set { delayAll = value; }
-        }
         bool IPaintTo3D.TriangulateText
         {
             get { return triangulateText; }
@@ -572,9 +569,10 @@ namespace CADability.Forms
                 return PaintCapabilities.Standard | PaintCapabilities.ZoomIndependentDisplayList;
             }
         }
-        Dictionary<System.Drawing.Bitmap, IPaintTo3DList> icons;
-        static Dictionary<System.Drawing.Bitmap, IPaintTo3DList> bitmaps = new Dictionary<System.Drawing.Bitmap, IPaintTo3DList>();
-        static Dictionary<System.Drawing.Bitmap, uint> textures = new Dictionary<System.Drawing.Bitmap, uint>();
+        // the display lists and textures of the images, keyed by the instance (see RasterImage)
+        Dictionary<RasterImage, IPaintTo3DList> icons;
+        static Dictionary<RasterImage, IPaintTo3DList> bitmaps = new Dictionary<RasterImage, IPaintTo3DList>();
+        static Dictionary<RasterImage, uint> textures = new Dictionary<RasterImage, uint>();
         internal void Init(Control ctrl)
         {
 
@@ -652,7 +650,7 @@ namespace CADability.Forms
             }
         }
 
-        private void CheckError(bool dontDebug = false)
+        private void CheckError()
         {
 #if DEBUG_OPENGL
             if (MainThread != Thread.CurrentThread)
@@ -662,42 +660,9 @@ namespace CADability.Forms
 #endif
             int error = Gl.glGetError();
             if (error == 0) return;
-            // für Hilgers Debug:
-            //if (!dontDebug)
-            //{
-            //    using (StreamWriter w = File.AppendText(@"C:\Temp\" + Environment.UserName.ToUpper() + ".CADability.log"))
-            //    {
-            //        w.WriteLine(DateTime.Now.ToShortTimeString() + ": error in OpenGl (" + error.ToString("X") + ")");
-            //        System.Diagnostics.StackTrace st = new System.Diagnostics.StackTrace(true);
-            //        string str = "";
-            //        for (int i = 0; i < st.FrameCount; i++)
-            //        {
-            //            System.Diagnostics.StackFrame sf = st.GetFrame(i);
-            //            str += " Method: "+ sf.GetMethod().ToString() + ", " + sf.GetFileName() +", "+ sf.GetFileLineNumber().ToString();
-            //    }
-            //        w.WriteLine(str);
-            //    }
-            //}
-            // Ende Hilgers Debug 
             if (error == Gl.GL_OUT_OF_MEMORY)
             {
-                currentList = null; // die bleibt sonst offen
-                                    // System.Diagnostics.Trace.WriteLine("GL_OUT_OF_MEMORY");
-                                    //System.Diagnostics.StackTrace st = new System.Diagnostics.StackTrace(true);
-                                    //string stackIndent = "";
-                                    //for (int i = 0; i < st.FrameCount; i++)
-                                    //{
-                                    //    System.Diagnostics.StackFrame sf = st.GetFrame(i);
-                                    //    Console.WriteLine();
-                                    //    Console.WriteLine(stackIndent + " Method: {0}",
-                                    //        sf.GetMethod());
-                                    //    Console.WriteLine(stackIndent + " File: {0}",
-                                    //        sf.GetFileName());
-                                    //    Console.WriteLine(stackIndent + " Line Number: {0}",
-                                    //        sf.GetFileLineNumber());
-                                    //    stackIndent += "  ";
-                                    //}
-                                    //throw new PaintTo3DOutOfMemory();
+                currentList = null; // otherwise the display list stays open
             }
             else
             {
@@ -707,7 +672,7 @@ namespace CADability.Forms
             }
 
         }
-        void IPaintTo3D.Dispose()
+        void IDisposable.Dispose()
         {
             if (graphics != null)
             {
@@ -724,14 +689,14 @@ namespace CADability.Forms
         }
         void IPaintTo3D.PushState()
         {
-            state s;
+            RenderState s;
             s.blending = Gl.glIsEnabled(Gl.GL_BLEND) != 0;
             s.useZBuffer = Gl.glIsEnabled(Gl.GL_DEPTH_TEST) != 0;
             stateStack.Push(s);
         }
         void IPaintTo3D.PopState()
         {
-            state s = stateStack.Pop();
+            RenderState s = stateStack.Pop();
             if (s.blending) Gl.glEnable(Gl.GL_BLEND);
             else Gl.glDisable(Gl.GL_BLEND);
             if (s.useZBuffer) Gl.glEnable(Gl.GL_DEPTH_TEST);
@@ -773,9 +738,9 @@ namespace CADability.Forms
         {
             backgroundColor = color;
         }
-        void IPaintTo3D.SetProjection(Projection projection, BoundingCube boundingCube)
+        void IPaintTo3D.SetProjection(Projection projection, BoundingBox boundingBox)
         {
-            // System.Diagnostics.Trace.WriteLine("SetProjection: " + boundingCube.ToString());
+            // System.Diagnostics.Trace.WriteLine("SetProjection: " + boundingBox.ToString());
             if (Wgl.wglGetCurrentContext() != renderContext) (this as IPaintTo3D).MakeCurrent();
             Gl.glViewport(0, 0, clientwidth, clientheight);
             Gl.glMatrixMode(Gl.GL_MODELVIEW);
@@ -783,7 +748,7 @@ namespace CADability.Forms
             Gl.glMatrixMode(Gl.GL_PROJECTION);
             Gl.glLoadIdentity();
             double[,] mm;
-            mm = projection.GetOpenGLProjection(0, clientwidth, 0, clientheight, boundingCube);
+            mm = projection.GetOpenGLProjection(0, clientwidth, 0, clientheight, boundingBox);
             double[] pmat = new double[16];
             // ACHTUNG: Matrix ist vertauscht!!!
             pmat[0] = mm[0, 0];
@@ -847,7 +812,6 @@ namespace CADability.Forms
             Gl.glLineWidth(1.0f);
             CheckError();
 
-            // OpenGlCustomize.InvokeSetProjection(this.renderContext, this, projection, boundingCube);
             // DEBUG: (dieser test diente zum Feststellen, wieviele Listen der OpenGL Treiber zulässt
             // zuerst waren das auf meinem rechner nur ca 9000 (opengl32.dll Version 5.x), nach Installation von
             // ATI Catalyst Controlcenter machen auch 1000000 kein Problem mehr
@@ -995,18 +959,6 @@ namespace CADability.Forms
             Gl.glEnd();
             CheckError();
         }
-        void IPaintTo3D.FilledPolyline(GeoPoint[] points)
-        {
-            if (currentList != null) currentList.SetHasContents();
-            Gl.glEnable(Gl.GL_LIGHTING);
-            Gl.glBegin(Gl.GL_POLYGON);
-            for (int i = 0; i < points.Length; ++i)
-            {
-                Gl.glVertex3d(points[i].x, points[i].y, points[i].z);
-            }
-            Gl.glEnd();
-            CheckError();
-        }
         void IPaintTo3D.Points(GeoPoint[] points, float size, PointSymbol pointSymbol)
         {
             if (pointSymbol == PointSymbol.Dot)
@@ -1022,7 +974,7 @@ namespace CADability.Forms
             }
             else
             {
-                System.Drawing.Bitmap bmp = null;
+                RasterImage bmp = null;
                 if ((pointSymbol & CADability.GeoObject.PointSymbol.Select) != 0)
                 {
                     bmp = BitmapList[12];
@@ -1083,10 +1035,33 @@ namespace CADability.Forms
             }
             CheckError();
         }
+        bool IPaintTo3DFlatText.FlatTextMode
+        {
+            get { return flatTextMode; }
+            set { flatTextMode = value; }
+        }
         void IPaintTo3D.Triangle(GeoPoint[] vertex, GeoVector[] normals, int[] indextriples)
         {
             debugNumTriangles += indextriples.Length / 3;
             if (currentList != null) currentList.SetHasContents();
+            if (flatTextMode)
+            {   // text glyphs: draw unlit so the text appears exactly in the current color
+                // (like curves do) instead of being brightened by the scene lighting
+                Gl.glDisable(Gl.GL_LIGHTING);
+                Gl.glBegin(Gl.GL_TRIANGLES);
+                for (int i = 0; i < indextriples.Length; i += 3)
+                {
+                    GeoPoint v1 = vertex[indextriples[i]];
+                    GeoPoint v2 = vertex[indextriples[i + 1]];
+                    GeoPoint v3 = vertex[indextriples[i + 2]];
+                    Gl.glVertex3d(v1.x, v1.y, v1.z);
+                    Gl.glVertex3d(v2.x, v2.y, v2.z);
+                    Gl.glVertex3d(v3.x, v3.y, v3.z);
+                }
+                Gl.glEnd();
+                CheckError();
+                return;
+            }
             Gl.glEnable(Gl.GL_LIGHTING);
             float[] mat_ambient = { 0.5f, 0.5f, 0.5f, 1.0f };
             float[] mat_specular = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -1134,11 +1109,13 @@ namespace CADability.Forms
             //(this as IPaintTo3D).PopState();
             CheckError();
         }
-        void IPaintTo3D.PrepareIcon(System.Drawing.Bitmap icon)
-        {   // Für ein Icon wird eine kleine DisplayList gemacht, in der großen stürzt es oft ab
+        void IPaintTo3D.PrepareIcon(RasterImage iconImage)
+        {   // an icon gets a small display list of its own, in the big one it often crashed
             if (currentList != null) throw new ApplicationException("PrepareIcon called with display list open");
-            if (!icons.ContainsKey(icon))
+            if (!icons.ContainsKey(iconImage))
             {
+                System.Drawing.Bitmap icon = iconImage.ToGdiBitmap();
+                if (icon == null) return;
                 int r = (icon.Width + 7) / 8; // Anzahl der Bytes pro Zeile
                 int n = r * icon.Height; // Anzahl der Bytes
                 byte[] oglbitmap = new byte[n]; // stackalloc entzieht das Array der Garbage Collection
@@ -1174,14 +1151,16 @@ namespace CADability.Forms
                 Gl.glBitmap(icon.Width, icon.Height, icon.Width / 2, icon.Height / 2, 0.0f, 0.0f, oglbitmap);
                 // vermutlich merkt sich Gl.glBitmap nur die Adresse und CloseList holt sich dann den Inhalt
                 // dazwischen darf keine GarbageCollection laufen, was hier vermutlich mit stackalloc ausgeschlossen ist
-                icons[icon] = (this as IPaintTo3D).CloseList();
+                icons[iconImage] = (this as IPaintTo3D).CloseList();
             }
         }
-        void IPaintTo3D.PrepareBitmap(System.Drawing.Bitmap bitmap, int xoffset, int yoffset)
+        void IPaintTo3D.PrepareBitmap(RasterImage image, int xoffset, int yoffset)
         {
             if (currentList != null) throw new ApplicationException("PrepareBitmap called with display list open");
-            if (!bitmaps.ContainsKey(bitmap))
+            if (!bitmaps.ContainsKey(image))
             {
+                System.Drawing.Bitmap bitmap = image.ToGdiBitmap();
+                if (bitmap == null) return;
                 int[] pixels = new int[bitmap.Width * bitmap.Height];
                 for (int i = 0; i < bitmap.Height; ++i)
                 {
@@ -1216,12 +1195,12 @@ namespace CADability.Forms
                 Gl.glPixelStorei(Gl.GL_UNPACK_ALIGNMENT, 4);
                 Gl.glDrawPixels(bitmap.Width, bitmap.Height, Gl.GL_RGBA, Gl.GL_UNSIGNED_INT_8_8_8_8, pixels);
                 // Gl.glDrawPixels(bitmap.Width, bitmap.Height, Gl.GL_RGB, Gl.GL_UNSIGNED_INT, pixels);
-                bitmaps[bitmap] = (this as IPaintTo3D).CloseList();
+                bitmaps[image] = (this as IPaintTo3D).CloseList();
                 int maxTextureSize;
                 Gl.glGetIntegerv(Gl.GL_MAX_TEXTURE_SIZE, out maxTextureSize);
             }
         }
-        void IPaintTo3D.PrepareText(string fontName, string textString, FontStyle fontStyle)
+        void IPaintTo3D.PrepareText(string fontName, string textString, Substitutes.FontStyle fontStyle)
         {
             // siehe http://www.opengl.org/resources/features/fontsurvey/ für andere Font Methoden
             // dieses hier ist zu Resourcenträchtig
@@ -1238,7 +1217,7 @@ namespace CADability.Forms
             int offset = 0;
             if ((this as IPaintTo3D).UseLineWidth) offset = 6; // so wird gesteuert dass bei nur dünn die dünnen Punkte und bei
             // mit Linienstärke ggf. die dicken Punkte angezeigt werden (Forderung PFOCAD)
-            System.Drawing.Bitmap bmp = null;
+            RasterImage bmp = null;
             switch ((GeoObject.PointSymbol)((int)symbol & 0x07))
             {
                 case CADability.GeoObject.PointSymbol.Empty:
@@ -1287,11 +1266,12 @@ namespace CADability.Forms
                 (this as IPaintTo3D).PrepareIcon(bmp);
             }
         }
-        void IPaintTo3D.PrepareBitmap(System.Drawing.Bitmap bitmap)
-        {   // Mechanismus zum Entfernen aus dem Dictionary und vor allem aus OpenGL fehlt noch.
-            // man bräuchte eine Art OnDispose vom Bitmap, aber das gibt es nicht...
-            if (!textures.ContainsKey(bitmap))
+        void IPaintTo3D.PrepareBitmap(RasterImage image)
+        {   // TODO: textures are never removed from the dictionary and from OpenGL
+            if (!textures.ContainsKey(image))
             {
+                System.Drawing.Bitmap bitmap = image.ToGdiBitmap();
+                if (bitmap == null) return;
                 Gl.glPixelStorei(Gl.GL_UNPACK_ALIGNMENT, 1);
                 Gl.glPixelStorei(Gl.GL_PACK_ALIGNMENT, 1);
                 uint texName; //  = new uint[1];
@@ -1343,11 +1323,11 @@ namespace CADability.Forms
                     }
                     Gl.glTexImage2D(Gl.GL_TEXTURE_2D, 0, Gl.GL_RGB, bitmap.Width, bitmap.Height, 0, Gl.GL_RGB, Gl.GL_UNSIGNED_BYTE, pixels);
                 }
-                textures[bitmap] = texName;
+                textures[image] = texName;
                 CheckError();
             }
         }
-        void IPaintTo3D.RectangularBitmap(System.Drawing.Bitmap bitmap, GeoPoint location, GeoVector directionWidth, GeoVector directionHeight)
+        void IPaintTo3D.RectangularBitmap(RasterImage bitmap, GeoPoint location, GeoVector directionWidth, GeoVector directionHeight)
         {
             uint texName;
             if (textures.TryGetValue(bitmap, out texName))
@@ -1379,7 +1359,7 @@ namespace CADability.Forms
                 CheckError();
             }
         }
-        void IPaintTo3D.Text(GeoVector lineDirection, GeoVector glyphDirection, GeoPoint location, string fontName, string textString, FontStyle fontStyle, Text.AlignMode alignment, CADability.GeoObject.Text.LineAlignMode lineAlignment)
+        void IPaintTo3D.Text(GeoVector lineDirection, GeoVector glyphDirection, GeoPoint location, string fontName, string textString, Substitutes.FontStyle fontStyle, Text.AlignMode alignment, CADability.GeoObject.Text.LineAlignMode lineAlignment)
         {
             if (currentList != null) currentList.SetHasContents();
             if (textString.Length == 0) return;
@@ -1458,7 +1438,7 @@ namespace CADability.Forms
             for (int i = 0; i < textString.Length; ++i)
             {
                 CharacterDisplayList cdl;
-                if (fdl.TryGetValue(textString[i], out cdl))
+                if (fdl.TryGetValue(textString[i], out cdl) && cdl.displaylist != null)
                 {
                     Gl.glCallList(cdl.displaylist.ListNumber);
                     ++dbgNumChar;
@@ -1467,28 +1447,6 @@ namespace CADability.Forms
 
             Gl.glPopMatrix();
             CheckError();
-        }
-        void IPaintTo3D.Nurbs(GeoPoint[] poles, double[] weights, double[] knots, int degree)
-        {   // sollte nicht verwendet werden
-            //if (currentList != null) currentList.SetHasContents();
-            //Gl.glDisable(Gl.GL_LIGHTING);
-            //Glu.gluBeginCurve(nurbsRenderer);
-            //float[] fknots = new float[knots.Length];
-            //for (int i = 0; i < knots.Length; ++i)
-            //{
-            //    fknots[i] = (float)knots[i];
-            //}
-            //float[] controlpoints = new float[poles.Length * 4];
-            //    for (int i = 0; i < poles.Length; ++i)
-            //    {
-            //        controlpoints[i * 4 + 0] = (float)(poles[i].x * weights[i]);
-            //        controlpoints[i * 4 + 1] = (float)(poles[i].y * weights[i]);
-            //        controlpoints[i * 4 + 2] = (float)(poles[i].z * weights[i]);
-            //        controlpoints[i * 4 + 3] = (float)weights[i];
-            //    }
-            //Glu.gluNurbsCurve(nurbsRenderer, fknots.Length, fknots, 4, controlpoints, degree + 1, Gl.GL_MAP1_VERTEX_4);
-            //Glu.gluEndCurve(nurbsRenderer);
-            //CheckError();
         }
         void IPaintTo3D.Line2D(int sx, int sy, int ex, int ey)
         {
@@ -1525,41 +1483,7 @@ namespace CADability.Forms
             Gl.glPopMatrix();
             CheckError();
         }
-        void IPaintTo3D.Point2D(int x, int y)
-        {
-            Gl.glMatrixMode(Gl.GL_PROJECTION); // ModelView Matrix ist und bleibt immer Identität
-            Gl.glPushMatrix();
-            Gl.glLoadIdentity();
-            // die Windows-Koordinaten gehen von links unten nach rechts oben...
-            Glu.gluOrtho2D(0, clientwidth, clientheight, 0);
-            Gl.glDisable(Gl.GL_LIGHTING);
-            Gl.glDisable(Gl.GL_LINE_SMOOTH);
-            Gl.glBegin(Gl.GL_POINTS);
-            Gl.glVertex2i(x, y);
-            Gl.glEnd();
-            Gl.glPopMatrix();
-            if (useLineWidth) Gl.glEnable(Gl.GL_LINE_SMOOTH);
-            CheckError();
-        }
-        void IPaintTo3D.Line2D(PointF p1, PointF p2)
-        {
-            Gl.glMatrixMode(Gl.GL_PROJECTION); // ModelView Matrix ist und bleibt immer Identität
-            Gl.glPushMatrix();
-            Gl.glLoadIdentity();
-            // die Windows-Koordinaten gehen von links unten nach rechts oben...
-            Glu.gluOrtho2D(0, clientwidth, clientheight, 0);
-            Gl.glDisable(Gl.GL_LIGHTING);
-            Gl.glDisable(Gl.GL_LINE_SMOOTH);
-            Gl.glLineWidth(1.0f);
-            Gl.glBegin(Gl.GL_LINE_STRIP);
-            Gl.glVertex2f(p1.X, p1.Y);
-            Gl.glVertex2f(p2.X, p2.Y);
-            Gl.glEnd();
-            Gl.glPopMatrix();
-            if (useLineWidth) Gl.glEnable(Gl.GL_LINE_SMOOTH);
-            CheckError();
-        }
-        void IPaintTo3D.DisplayIcon(GeoPoint p, System.Drawing.Bitmap icon)
+        void IPaintTo3D.DisplayIcon(GeoPoint p, RasterImage icon)
         {
             if (currentList != null) currentList.SetHasContents();
             if (icons.ContainsKey(icon))
@@ -1595,7 +1519,7 @@ namespace CADability.Forms
             }
             CheckError();
         }
-        void IPaintTo3D.DisplayBitmap(GeoPoint p, System.Drawing.Bitmap bitmap)
+        void IPaintTo3D.DisplayBitmap(GeoPoint p, RasterImage bitmap)
         {
             if (currentList != null) currentList.SetHasContents();
             IPaintTo3DList list;
@@ -1859,7 +1783,7 @@ namespace CADability.Forms
                 }
             }
             res.Close();
-            (res as IPaintTo3DList).containedSubLists = sublists;
+            res.KeepAlive(sublists);
             if (!res.hasContents) res.Delete();
             CheckError();
             //System.Diagnostics.Trace.WriteLine("make list: " + res.ListNumber.ToString());
@@ -1907,7 +1831,7 @@ namespace CADability.Forms
             }
             catch (System.Exception e)
             {   // stürzt manchmal auf Eckhards Rechner ab
-                if (e is ThreadAbortException) throw (e);
+                if (e is ThreadAbortException) throw;
             }
             CheckError();
             //Wgl.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero);
@@ -2092,12 +2016,12 @@ namespace CADability.Forms
             }
         }
         #endregion
-        public static Bitmap PaintToBitmap(GeoObjectList list, GeoVector viewDirection, int width, int height, BoundingCube? extent = null)
+        public static Bitmap PaintToBitmap(GeoObjectList list, GeoVector viewDirection, int width, int height, BoundingBox? extent = null)
         {
             Bitmap bmp = new Bitmap(width, height);
             System.Drawing.Graphics gr = System.Drawing.Graphics.FromImage(bmp);
             IntPtr dc = gr.GetHdc();
-            BoundingCube bc;
+            BoundingBox bc;
             if (extent.HasValue) bc = extent.Value;
             else bc = list.GetExtent();
             PaintToOpenGL paintTo3D = new PaintToOpenGL(bc.Size / Math.Max(width, height));
@@ -2168,7 +2092,6 @@ namespace CADability.Forms
                 {
                     for (int i = 0; i < toDelete.Count; ++i)
                     {
-                        System.Diagnostics.Debug.WriteLine($"Delete List. Count:{openLists.Count}");
 #if DEBUG
                         //System.Diagnostics.Trace.WriteLine("----- OpenGl List Nr.: " + toDelete[i].ToString());
 #endif
@@ -2179,7 +2102,7 @@ namespace CADability.Forms
                         }
                         catch (Exception e)
                         {
-                            if (e is System.Threading.ThreadAbortException) throw (e);
+                            if (e is System.Threading.ThreadAbortException) throw;
                         }
                     }
                     toDelete.Clear();
@@ -2252,17 +2175,13 @@ namespace CADability.Forms
             }
         }
         private List<IPaintTo3DList> keepAlive;
-        List<IPaintTo3DList> IPaintTo3DList.containedSubLists
+        /// <summary>
+        /// Keeps the lists that this list calls with glCallList: OpenGL refers to them only by their numbers, so they
+        /// must not be released while this list exists (e.g. the lists of the parts of a block).
+        /// </summary>
+        internal void KeepAlive(List<IPaintTo3DList> subLists)
         {
-            // das Problem mit den SubLists ist so:
-            // Es werden meherere OpenGlList objekte generiert (z.B. Block)
-            // dann werden diese Listen durch "glCallList" in eine zusammengeführt. Aber gl
-            // merkt sich nur die Nummern. deshalb müssen diese Listen am Leben bleiben
-            // und dürfen nicht freigegeben werden. Hier ist der Platz sie zu erhalten.
-            set
-            {
-                keepAlive = value;
-            }
+            keepAlive = subLists;
         }
         public void Dispose()
         {

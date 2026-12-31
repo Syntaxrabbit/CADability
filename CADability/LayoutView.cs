@@ -1,13 +1,10 @@
-﻿#if !WEBASSEMBLY
-using CADability.Attribute;
+﻿using CADability.Attribute;
 using CADability.GeoObject;
 using CADability.UserInterface;
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Printing;
 // PrintDialog etc.
 using CADability.Substitutes;
 using MouseEventArgs = CADability.Substitutes.MouseEventArgs;
@@ -39,47 +36,62 @@ namespace CADability
 
 
     /// <summary>
-    /// 
+    /// A view that shows a <see cref="Layout"/>, i.e. the arrangement of one or more patches (projections of a model)
+    /// on a sheet of paper, as it will be printed. The paper can be zoomed and scrolled; the paper size and the patches
+    /// are shown as properties in the property page, and the context menu allows to add patches, to rename or remove
+    /// the layout and to print it with the print settings of the project.
     /// </summary>
 
-    public class LayoutView : IShowPropertyImpl, IView, ICommandHandler
+    public class LayoutView : PropertyEntryImpl, IView, ICommandHandler
     {
         //public event RepaintView RepaintDrawingEvent;
         //public event RepaintView RepaintSelectEvent;
         //public event RepaintView RepaintActiveEvent;
+        /// <summary>
+        /// Handler for <see cref="RepaintActionEvent"/>.
+        /// </summary>
+        /// <param name="View">The layout view that is being painted</param>
+        /// <param name="paintTo3d">The paint engine of the canvas, set up for painting in screen coordinates</param>
         public delegate void RepaintActionDelegate(IView View, IPaintTo3D paintTo3d);
+        /// <summary>
+        /// Raised during each paint cycle after the paper has been painted and before the patches are drawn. Actions on the layout view
+        /// (e.g. positioning a patch) can draw their feedback here.
+        /// </summary>
         public event RepaintActionDelegate RepaintActionEvent;
 
         private Layout layout;
         //private IPaintTo3D paintTo3D; // die OpenGL Zeichenmaschine
         internal ModOp2D layoutToScreen; // Abbildung layout auf Bildschirm, also Zoom und Scroll
         internal ModOp2D screenToLayout; // inverse Abbildung
-        private PrintDocument printDocument; // lokale Printeinstellungen
         private Project project; //Rückverweis wg. Druckereinstellung und Dokument Name
         private DoubleProperty paperWidth;
         private DoubleProperty paperHeight;
         // eigentlich eine Untergruppe für alle Patches
 
+        /// <summary>
+        /// Creates a view on the provided layout. The view prints with the page settings stored in the layout, otherwise with those of the
+        /// project (see <see cref="PageSetup"/>). The frame creates one layout view per layout of the project.
+        /// </summary>
+        /// <param name="layout">The layout to show</param>
+        /// <param name="project">The project that contains the layout, its models and the print settings</param>
         public LayoutView(Layout layout, Project project)
         {
             this.project = project;
             this.layout = layout;
             screenToLayout = layoutToScreen = ModOp2D.Null;
             base.resourceIdInternal = "LayoutView";
-            // printDocument = project.printDocument;
-            printDocument = new PrintDocument();
-
-            if (printDocument != null)
+        }
+        /// <summary>
+        /// The page settings to print this view with: those of the layout, else those of the project, else the default
+        /// paper of the default printer in the orientation of the layout's paper.
+        /// </summary>
+        public PageSetup PageSetup
+        {
+            get
             {
-                if (layout.pageSettings != null)
-                {
-                    printDocument.DefaultPageSettings = layout.pageSettings;
-                }
-                else
-                {
-                    if (project.printDocument != null) printDocument.DefaultPageSettings = (PageSettings)project.printDocument.DefaultPageSettings.Clone();
-                    else printDocument.DefaultPageSettings.Landscape = layout.PaperWidth > layout.PaperHeight;
-                }
+                PageSetup res = layout.PageSetup ?? project.DefaultPageSetup;
+                if (res != null) return res.Clone();
+                return new PageSetup() { Landscape = layout.PaperWidth > layout.PaperHeight };
             }
         }
 
@@ -96,6 +108,9 @@ namespace CADability
             }
         }
 
+        /// <summary>
+        /// The <see cref="CADability.Layout"/> shown by this view: the paper size and the patches.
+        /// </summary>
         public Layout Layout
         {
             get
@@ -104,6 +119,10 @@ namespace CADability
             }
         }
 
+        /// <summary>
+        /// True once the mapping from the layout (paper coordinates in mm) to the screen has been set up, i.e. after the view has been zoomed or
+        /// painted for the first time. Before that, the first paint calls <see cref="ZoomTotal(double)"/> itself.
+        /// </summary>
         public bool IsInitialized
         {
             get
@@ -111,51 +130,30 @@ namespace CADability
                 return !layoutToScreen.IsNull;
             }
         }
+        /// <summary>
+        /// Zooms so that the whole paper is visible on the canvas.
+        /// </summary>
+        /// <param name="factor">Factor by which the paper rectangle is enlarged before it is fitted into the canvas; 1.1 leaves a small margin, 1.0 fits exactly</param>
         public void ZoomTotal(double factor)
         {
             BoundingRect tot = new BoundingRect(0.0, 0.0, layout.PaperWidth, layout.PaperHeight);
             tot *= factor;
             (this as IView).ZoomToRect(tot);
         }
-        public void Print(PrintDocument pd)
+        /// <summary>
+        /// Prints the layout on a single page with the page settings of this view (<see cref="PageSetup"/>), see
+        /// <see cref="IUIService.Print"/>. The paper size of the layout is assumed to be in mm.
+        /// </summary>
+        public void Print()
         {
-            bool printToGDI = Settings.GlobalSettings.GetIntValue("Printing.PrintingMode", 0) == 1;
-            if (printToGDI)
-            {
-                PrintToGDI pdg = new PrintToGDI(this);
-                pd.PrintPage += pdg.OnPrintPage;
-                try
-                {
-                    pd.Print();
-                }
-                catch (Exception)
-                {
-                }
-                pd.PrintPage -= pdg.OnPrintPage;
-            }
-            else
-            {
-                pd.PrintPage += OnPrintPage;
-                try
-                {
-                    pd.Print();
-                }
-                catch (Exception)
-                {
-                }
-                pd.PrintPage -= OnPrintPage;
-            }
+            Frame?.UIService?.Print(this, PageSetup);
         }
 
-#region IShowProperty
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.Added"/>
-        /// </summary>
-        /// <param name="propertyTreeView"></param>
-        public override void Added(IPropertyPage propertyTreeView)
+#region IPropertyEntry
+        /// <inheritdoc/>
+        public override void Added(IPropertyPage propertyPage)
         {
-            base.Added(propertyTreeView);
-            //propertyTreeView.FocusChangedEvent += new FocusChangedDelegate(OnFocusChanged);
+            base.Added(propertyPage);
             for (int i = 0; i < layout.Patches.Length; ++i)
             {
                 LayoutPatch lp = layout.Patches[i];
@@ -163,39 +161,35 @@ namespace CADability
             }
         }
         /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.Removed"/>
+        /// Disconnects the patches of the layout, which <see cref="Added"/> connected.
         /// </summary>
-        /// <param name="propertyTreeView">the IPropertyTreeView from which it was removed</param>
-        public override void Removed(IPropertyTreeView propertyTreeView)
+        /// <param name="propertyPage">the property page from which it was removed</param>
+        public override void Removed(IPropertyPage propertyPage)
         {
             for (int i = 0; i < layout.Patches.Length; ++i)
             {
                 LayoutPatch lp = layout.Patches[i];
                 lp.Disconnect(project);
             }
-            //propertyTreeView.FocusChangedEvent -= new FocusChangedDelegate(OnFocusChanged);
-            base.Removed(propertyTreeView);
+            base.Removed(propertyPage);
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.LabelType"/>
-        /// </summary>
-        public override ShowPropertyLabelFlags LabelType
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                ShowPropertyLabelFlags res = ShowPropertyLabelFlags.Selectable | ShowPropertyLabelFlags.Editable | ShowPropertyLabelFlags.ContextMenu;
+                PropertyEntryType res = PropertyEntryType.Selectable | PropertyEntryType.LabelEditable | PropertyEntryType.ContextMenu;
                 if (Frame != null && Frame.ActiveView == this)
                 {
-                    res |= ShowPropertyLabelFlags.Bold;
+                    res |= PropertyEntryType.Bold;
                 }
+                res |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) res |= PropertyEntryType.HasSubEntries;
                 return res;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="CADability.UserInterface.IShowPropertyImpl.LabelChanged (string)"/>
-        /// </summary>
-        /// <param name="NewText"></param>
-        public override void LabelChanged(string NewText)
+        /// <inheritdoc/>
+        protected override void LabelChanged(string NewText)
         {
             if (NewText == layout.Name) return;
             if (!Frame.Project.RenameLayout(layout, NewText))
@@ -203,6 +197,7 @@ namespace CADability
                 // Messagebox oder nicht?
             }
         }
+        /// <inheritdoc/>
         public override MenuWithHandler[] ContextMenu
         {
             get
@@ -210,6 +205,7 @@ namespace CADability
                 return MenuResource.LoadMenuDefinition("MenuId.LayoutView", false, this);
             }
         }
+        /// <inheritdoc/>
         public override string LabelText
         {
             get
@@ -221,40 +217,15 @@ namespace CADability
                 base.LabelText = value; // wozu?
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>, 
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
-        {
-            get
-            {
-                return ShowPropertyEntryType.GroupTitle;
-            }
-        }
-        IShowProperty[] subEntries;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>, 
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount
-        {
-            get
-            {
-                return SubEntries.Length;
-            }
-        }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>, 
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        IPropertyEntry[] subEntries;
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {   // man könnte auch die Events bei Added setzen und bei Removed wieder entfernen ...
-                    subEntries = new IShowProperty[2 + layout.PatchCount];
+                    subEntries = new IPropertyEntry[2 + layout.PatchCount];
                     paperWidth = new DoubleProperty(base.Frame, "Layout.PaperWidth");
                     paperWidth.OnGetValue = () => layout.PaperWidth;
 					paperWidth.OnSetValue = val => layout.PaperWidth = val;
@@ -275,7 +246,7 @@ namespace CADability
             }
         }
 #endregion
-#region ICondorViewInternal Members
+#region IView Members
         private ICanvas canvas;
         void IView.Connect(ICanvas canvas)
         {
@@ -286,17 +257,15 @@ namespace CADability
         }
         ICanvas IView.Canvas => canvas;
         string IView.PaintType => "3D";
+        /// <summary>
+        /// Paints the view: the area outside the paper in black, the paper in white, then (after <see cref="RepaintActionEvent"/>) each patch of the
+        /// layout with its own projection, clipped to its area. The first call sets up the mapping to the screen with <see cref="ZoomTotal(double)"/>.
+        /// </summary>
+        /// <param name="e">The paint event with the clip rectangle</param>
         public void OnPaint(PaintEventArgs e)
         {
             if (!IsInitialized) ZoomTotal(1.1);
 
-            //PaintToOpenGl paintTo3D = new PaintToOpenGl(1e-3); // woher nehmen?
-            // IntPtr dc = e.Graphics.GetHdc();
-            //paintTo3D.Init(dc, condorCtrl.ClientRectangle.Width, condorCtrl.ClientRectangle.Height, false);
-            //IPaintTo3D ipaintTo3D = paintTo3D;
-            // ipaintTo3D.Init(condorCtrl); // das erzeugt jedesmal einen neuen renderContext, das kann doch nicht richtig sein
-            //ipaintTo3D.MakeCurrent();
-            //ipaintTo3D.Clear(Color.Black); // damit ist black die Backgroundcolor
 
             //e.Graphics.FillRectangle(Brushes.Black, e.Graphics.ClipBounds);
             GeoPoint2D ll = layoutToScreen * new GeoPoint2D(0.0, 0.0);
@@ -304,7 +273,7 @@ namespace CADability
             //RectangleF paperrect = RectangleF.FromLTRB((float)ll.x, (float)ur.y, (float)ur.x, (float)ll.y);
             //e.Graphics.FillRectangle(Brushes.White, paperrect);
 
-            //BoundingCube bc = new BoundingCube(ll.x, ur.x, ll.y, ur.y, -1.0, 1.0);
+            //BoundingBox bc = new BoundingBox(ll.x, ur.x, ll.y, ur.y, -1.0, 1.0);
             //ipaintTo3D.SetProjection(new Projection(Projection.StandardProjection.FromTop), bc);
             //ipaintTo3D.UseZBuffer(false);
             //ipaintTo3D.SetColor(Color.White);
@@ -372,43 +341,65 @@ namespace CADability
             }
             //ipaintTo3D.FinishPaint();
         }
+        /// <summary>
+        /// Repaints the view after the canvas has been resized; the zoom and scroll position are not adapted.
+        /// </summary>
+        /// <param name="oldRectangle">The client rectangle of the canvas before the change (not evaluated)</param>
         public void OnSizeChanged(System.Drawing.Rectangle oldRectangle)
         {
             canvas?.Invalidate();
         }
+        /// <summary>
+        /// Not implemented: the layout view does not react to scroll bars.
+        /// </summary>
+        /// <param name="Position">Not evaluated</param>
         public void HScroll(double Position)
         {
             // TODO:  Add LayoutView.HScroll implementation
         }
+        /// <summary>
+        /// Not implemented: the layout view does not react to scroll bars.
+        /// </summary>
+        /// <param name="Position">Not evaluated</param>
         public void VScroll(double Position)
         {
             // TODO:  Add LayoutView.VScroll implementation
         }
+        /// <inheritdoc/>
         public void OnMouseEnter(EventArgs e)
         {
 
             Frame.ActionStack.OnMouseEnter(e, this);
         }
+        /// <inheritdoc/>
         public void OnMouseHover(EventArgs e)
         {
             Frame.ActionStack.OnMouseHover(e, this);
         }
+        /// <inheritdoc/>
         public void OnMouseLeave(EventArgs e)
         {
             Frame.ActionStack.OnMouseLeave(e, this);
         }
+        /// <inheritdoc/>
         public void OnMouseMove(MouseEventArgs e)
         {
             Frame.ActionStack.OnMouseMove(e, this);
         }
+        /// <inheritdoc/>
         public void OnMouseUp(MouseEventArgs e)
         {
             Frame.ActionStack.OnMouseUp(e, this);
         }
+        /// <inheritdoc/>
         public void OnMouseDown(MouseEventArgs e)
         {
             Frame.ActionStack.OnMouseDown(e, this);
         }
+        /// <summary>
+        /// Zooms in or out by the factor 1.1 around the mouse position and repaints.
+        /// </summary>
+        /// <param name="e">The mouse event with the wheel delta</param>
         public void OnMouseWheel(MouseEventArgs e)
         {
             double Factor;
@@ -428,9 +419,14 @@ namespace CADability
             (this as IView).ZoomToRect(rct);
             (this as IView).InvalidateAll();
         }
+        /// <summary>
+        /// Not used: a double click has no effect in the layout view.
+        /// </summary>
+        /// <param name="e">Not evaluated</param>
         public void OnMouseDoubleClick(MouseEventArgs e)
         {
         }
+        /// <inheritdoc/>
         public void ZoomDelta(double f)
         {
             double Factor = f;
@@ -446,6 +442,9 @@ namespace CADability
             (this as IView).ZoomToRect(rct);
             (this as IView).InvalidateAll();
         }
+        /// <summary>
+        /// Always false: objects cannot be dropped on a layout view.
+        /// </summary>
         public bool AllowDrop
         {
             get
@@ -453,6 +452,9 @@ namespace CADability
                 return false;
             }
         }
+        /// <summary>
+        /// Always false: objects cannot be dragged out of a layout view.
+        /// </summary>
         public bool AllowDrag
         {
             get
@@ -460,6 +462,9 @@ namespace CADability
                 return false;
             }
         }
+        /// <summary>
+        /// Always true: a right click in the layout view opens the context menu of the current action.
+        /// </summary>
         public bool AllowContextMenu
         {
             get
@@ -467,36 +472,37 @@ namespace CADability
                 return true;
             }
         }
+        /// <summary>
+        /// Not implemented: the layout view does not accept dropped data.
+        /// </summary>
+        /// <param name="drgevent">Not evaluated</param>
         public void OnDragDrop(DragEventArgs drgevent)
         {
             // TODO:  Add LayoutView.OnDragDrop implementation
         }
+        /// <summary>
+        /// Not implemented: the layout view does not accept dropped data.
+        /// </summary>
+        /// <param name="drgevent">Not evaluated</param>
         public void OnDragEnter(DragEventArgs drgevent)
         {
             // TODO:  Add LayoutView.OnDragEnter implementation
         }
+        /// <summary>
+        /// Not implemented: the layout view does not accept dropped data.
+        /// </summary>
+        /// <param name="e">Not evaluated</param>
         public void OnDragLeave(EventArgs e)
         {
             // TODO:  Add LayoutView.OnDragLeave implementation
         }
+        /// <summary>
+        /// Not implemented: the layout view does not accept dropped data.
+        /// </summary>
+        /// <param name="drgevent">Not evaluated</param>
         public void OnDragOver(DragEventArgs drgevent)
         {
             // TODO:  Add LayoutView.OnDragOver implementation
-        }
-        public int GetInfoProviderIndex(System.Drawing.Point ScreenCursorPosition)
-        {
-            // TODO:  Add LayoutView.GetInfoProviderIndex implementation
-            return 0;
-        }
-        public string GetInfoProviderText(int Index, CADability.UserInterface.InfoLevelMode Level)
-        {
-            // TODO:  Add LayoutView.GetInfoProviderText implementation
-            return null;
-        }
-        public int GetInfoProviderVerticalPosition(int Index)
-        {
-            // TODO:  Add LayoutView.GetInfoProviderVerticalPosition implementation
-            return 0;
         }
 #endregion
 #region IView Members
@@ -527,6 +533,12 @@ namespace CADability
             }
             set { }
         }
+        /// <summary>
+        /// Dragging from a layout view is not supported: returns <see cref="DragDropEffects.None"/> without starting a drag and drop operation.
+        /// </summary>
+        /// <param name="dragList">Not evaluated</param>
+        /// <param name="all">Not evaluated</param>
+        /// <returns><see cref="DragDropEffects.None"/></returns>
         public Substitutes.DragDropEffects DoDragDrop(GeoObjectList dragList, Substitutes.DragDropEffects all)
         {
             return DragDropEffects.None;
@@ -549,11 +561,7 @@ namespace CADability
             Rectangle clr = e.ClipRectangle;
             if (!IsInitialized) ZoomTotal(1.1);
 
-            //PaintToOpenGl paintTo3D = new PaintToOpenGl(1e-3); // woher nehmen?
-            // IntPtr dc = e.Graphics.GetHdc();
-            //paintTo3D.Init(dc, condorCtrl.ClientRectangle.Width, condorCtrl.ClientRectangle.Height, false);
             IPaintTo3D ipaintTo3D = paintTo3D;
-            // ipaintTo3D.Init(condorCtrl); // das erzeugt jedesmal einen neuen renderContext, das kann doch nicht richtig sein
             ipaintTo3D.MakeCurrent();
             ipaintTo3D.Clear(Color.Black); // damit ist black die Backgroundcolor
 
@@ -563,7 +571,7 @@ namespace CADability
             RectangleF paperrect = RectangleF.FromLTRB((float)ll.x, (float)ur.y, (float)ur.x, (float)ll.y);
             //e.Graphics.FillRectangle(Brushes.White, paperrect);
 
-            //BoundingCube bc = new BoundingCube(ll.x, ur.x, ll.y, ur.y, -1.0, 1.0);
+            //BoundingBox bc = new BoundingBox(ll.x, ur.x, ll.y, ur.y, -1.0, 1.0);
             //ipaintTo3D.SetProjection(new Projection(Projection.StandardProjection.FromTop), bc);
             ipaintTo3D.UseZBuffer(false);
             ipaintTo3D.SetColor(Color.White);
@@ -678,7 +686,7 @@ namespace CADability
         }
         SnapPointFinder.DidSnapModes IView.AdjustPoint(GeoPoint BasePoint, System.Drawing.Point MousePoint, out GeoPoint WorldPoint, GeoObjectList ToIgnore)
         {
-            // TODO:  Add LayoutView.Condor.ICondorView.AdjustPoint implementation
+            // TODO:  Add LayoutView.AdjustPoint implementation
             WorldPoint = new GeoPoint();
             return SnapPointFinder.DidSnapModes.DidNotSnap;
         }
@@ -687,7 +695,7 @@ namespace CADability
             // TODO:  Add LayoutView.PickObjects implementation
             return null;
         }
-        IShowProperty IView.GetShowProperties(IFrame Frame)
+        IPropertyEntry IView.GetPropertyEntry(IFrame Frame)
         {
             // base.Frame = Frame;
             return this;
@@ -706,6 +714,8 @@ namespace CADability
                 return SnapPointFinder.DidSnapModes.DidNotSnap;
             }
         }
+        Plane IView.LastSnapPlane => Plane.Invalid;
+
         string IView.Name
         {
             get
@@ -751,16 +761,16 @@ namespace CADability
                 case "MenuId.LayoutView.AddPatch":
                     layout.AddPatch(project.GetActiveModel(), new Projection(Projection.StandardProjection.FromTop), null, this);
                     subEntries = null;
-                    if (propertyTreeView != null)
+                    if (propertyPage != null)
                     {
-                        propertyTreeView.OpenSubEntries(this, false);
-                        propertyTreeView.Refresh(this);
-                        propertyTreeView.OpenSubEntries(this, true);
-                        propertyTreeView.StartEditLabel(layout.Patches[layout.Patches.Length - 1]);
+                        propertyPage.OpenSubEntries(this, false);
+                        propertyPage.Refresh(this);
+                        propertyPage.OpenSubEntries(this, true);
+                        propertyPage.StartEditLabel(layout.Patches[layout.Patches.Length - 1]);
                     }
                     return true;
                 case "MenuId.LayoutView.Rename":
-                    propertyTreeView.StartEditLabel(this);
+                    propertyPage.StartEditLabel(this);
                     return true;
                 case "MenuId.LayoutView.Remove":
                     project.RemoveLayout(this.layout);
@@ -780,204 +790,21 @@ namespace CADability
         }
         void ICommandHandler.OnSelected(MenuWithHandler selectedMenuItem, bool selected) { }
 #endregion
-        // Get real page bounds based on printable area of the page (http://www.ddj.com/dept/windows/184416821)
-        static Rectangle GetRealPageBounds(PrintPageEventArgs e, bool preview)
-        {
-            // Return in units of 1/100th of an inch
-            if (preview) return e.PageBounds;
-
-            // Translate to units of 1/100th of an inch
-            RectangleF vpb = e.Graphics.VisibleClipBounds;
-            PointF[] bottomRight = { new PointF(vpb.Size.Width, vpb.Size.Height) };
-            e.Graphics.TransformPoints(CoordinateSpace.Device, CoordinateSpace.Page, bottomRight);
-            float dpiX = e.Graphics.DpiX;
-            float dpiY = e.Graphics.DpiY;
-            return new Rectangle(
-              0,
-              0,
-              (int)(bottomRight[0].X * 100 / dpiX),
-              (int)(bottomRight[0].Y * 100 / dpiY));
-        }
-
-        private void OnPrintPage(object sender, PrintPageEventArgs e)
-        {
-            Rectangle r = e.PageBounds; // ist IMMER in 100 dpi
-            // die Pixelauflösung des Druckers ist in e.Graphics.DpiX bzw. DpiY
-            double fctpap = 100 / 25.4;
-            //double fct = 100 / 25.4;
-            double fct = e.Graphics.DpiX / 25.4; // das ist die echte Auflösung
-
-            // fct /= 2; war nur ein Test
-
-            e.Graphics.PageScale = (float)(1.0);
-
-            for (int i = 0; i < layout.PatchCount; ++i)
-            {
-                LayoutPatch lp = layout.Patches[i];
-                e.Graphics.Transform = new System.Drawing.Drawing2D.Matrix((float)fctpap, 0.0f, 0.0f, (float)-fctpap, 0.0f, (float)(layout.PaperHeight * fctpap));
-
-                BoundingRect ext;
-                if (lp.Area != null)
-                {
-                    ext = lp.Area.Extent;
-                }
-                else
-                {
-                    ext = new BoundingRect(0.0, 0.0, layout.PaperWidth, layout.PaperHeight);
-                }
-
-                // der Faktor fct ist willkürlich, macht man ihn zu groß, gibt es ein OutOfMemory in OpenGl
-                // zu klein, wird die Auflösung beim Drucken zu grob. Abhilfe würde es schaffen, wenn man nicht ein
-                // Bitmap erzeugt, sondern dieses kachelt. Ob man es aber nahtlos zusammensetzen kann?
-                // eigentlich gefragt wäre hier die Pixelauflösung des Graphics, aber vielleicht gibt es die garnicht
-                // und es ist ein Metafile, der zum Drucker weitergereicht wird.
-                GeoPoint2D ll = ext.GetLowerLeft();
-                GeoPoint2D ur = ext.GetUpperRight();
-                Rectangle clipRectangle = Rectangle.FromLTRB((int)ll.x, (int)ll.y, (int)ur.x, (int)ur.y);
-                System.Drawing.Bitmap PaintToBitmap;
-                int bitmapwidth = (int)(clipRectangle.Width * fct);
-                int bitmapheight = (int)(clipRectangle.Height * fct);
-                PaintToBitmap = new System.Drawing.Bitmap(bitmapwidth, bitmapheight);
-
-                IPaintTo3D ipaintTo3D = Frame.UIService.CreatePaintInterface(PaintToBitmap, lp.Model.Extent.Size / 1000);
-                ipaintTo3D.MakeCurrent();
-                ipaintTo3D.Clear(Color.White);
-                ipaintTo3D.AvoidColor(Color.White);
-
-                Projection pr = lp.Projection.Clone();
-                pr.SetUnscaledProjection(new ModOp(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0) * pr.UnscaledProjection);
-                double factor, dx, dy;
-                pr.GetPlacement(out factor, out dx, out dy);
-                //new System.Drawing.Drawing2D.Matrix((float)factor, 0.0f, 0.0f, (float)-factor, 0.0f, (float)(layout.PaperHeight * factor)); 
-                pr.SetPlacement(fct * factor, fct * (dx - ext.Left), fct * (dy - ext.Bottom));
-                ipaintTo3D.SetProjection(pr, lp.Model.Extent);
-                ipaintTo3D.UseZBuffer(true);
-                ipaintTo3D.PaintFaces(PaintTo3D.PaintMode.All);
-                ipaintTo3D.UseLineWidth = true;
-                // hier darf nicht mit Listen gearbeitet werden, sonst macht OpanGL die Krätsche
-                foreach (IGeoObject go in lp.Model)
-                {
-                    PaintFlatVisibleLayer(ipaintTo3D, go, lp.visibleLayers);
-                }
-
-                //CategorizedDislayLists displayLists = new CategorizedDislayLists();
-                //// beim Zeichnen auf Bitmaps müssen die Displaylisten lokal zu diesem rendercontext gehören
-                //// obwohl sharelists angegeben wurde und das keinen Fehler bringt
-                //// leider wird alles hierbei flach. Man könnte das höchstens damit übertricksen,
-                //// dass man bei tringle die Farbe an jedem Eckpunkt mit dem Normalenvektor verrechnet
-                //// aber ob das hilft?
-                //foreach (IGeoObject go in lp.Model)
-                //{
-                //    go.PaintTo3DList(ipaintTo3D, displayLists);
-                //}
-                //displayLists.Finish(ipaintTo3D);
-                //ipaintTo3D.PaintFaces(PaintTo3D.PaintMode.FacesOnly);
-                //foreach (KeyValuePair<Layer, IPaintTo3DList> kv in displayLists.layerFaceDisplayList)
-                //{
-                //    if (lp.IsLayerVisible(kv.Key) || displayLists.NullLayer == kv.Key)
-                //    {
-                //        ipaintTo3D.List(kv.Value);
-                //    }
-                //}
-                //ipaintTo3D.PaintFaces(PaintTo3D.PaintMode.CurvesOnly);
-                //foreach (KeyValuePair<Layer, IPaintTo3DList> kv in displayLists.layerCurveDisplayList)
-                //{
-                //    if (lp.IsLayerVisible(kv.Key) || displayLists.NullLayer == kv.Key)
-                //    {
-                //        ipaintTo3D.List(kv.Value);
-                //    }
-                //}
-                //// wozu war das folgende noch?
-                ////foreach (IGeoObject go in lp.Model)
-                ////{
-                ////    go.PaintTo3D(ipaintTo3D);
-                ////}
-                //// ipaintTo3D.Dispose(); gibt OpenGL Fehler
-                //ipaintTo3D.FinishPaint();
-
-                //gr.ReleaseHdc(dc);
-                //displayLists = null;
-                //System.GC.Collect();
-                //System.GC.WaitForPendingFinalizers();
-                ipaintTo3D.Dispose(); 
-
-                PaintToBitmap.MakeTransparent(Color.White);
-                //e.Graphics.DrawImageUnscaled(PaintToBitmap, clipRectangle);
-                PointF[] dest = new PointF[3];
-                dest[0].X = (float)ll.x;
-                dest[0].Y = (float)ur.y;
-                dest[1].X = (float)ur.x;
-                dest[1].Y = (float)ur.y;
-                dest[2].X = (float)ll.x;
-                dest[2].Y = (float)ll.y;
-                RectangleF src = new RectangleF(new PointF(0.0f, 0.0f), PaintToBitmap.Size);
-                e.Graphics.DrawImage(PaintToBitmap, dest, src, GraphicsUnit.Pixel);
-            }
-        }
-
-        private void PaintFlatVisibleLayer(IPaintTo3D iPaintTo3D, IGeoObject go, Hashtable visibleLayers)
-        {
-            // beim Drucken dürfen keine Displaylisten verwendet werden, denn es geht auf ein Bitmap
-            // deshalb hier rekursiv runterbrechen, bis die Ebene klar ist und dann ohne Liste
-            // auf iPaintTo3D ausgeben.
-            if (go is Block)
-            {
-                Block blk = go as Block;
-                for (int i = 0; i < blk.Count; ++i)
-                {
-                    PaintFlatVisibleLayer(iPaintTo3D, blk.Child(i), visibleLayers);
-                }
-            }
-            else if (go is BlockRef)
-            {
-                PaintFlatVisibleLayer(iPaintTo3D, (go as BlockRef).Flattened, visibleLayers);
-            }
-            else
-            {
-                if (go.Layer == null || visibleLayers.ContainsKey(go.Layer))
-                {
-                    go.PrePaintTo3D(iPaintTo3D);
-                    go.PaintTo3D(iPaintTo3D); // iPaintTo3D enthält die Information, dass keine Listen verwendet werden dürfen
-                }
-            }
-        }
-
         private void OnPrint()
         {
-            if (printDocument == null) printDocument = project.printDocument;
-            if (printDocument == null)
-                printDocument = new PrintDocument();
-            Print(printDocument);
+            Print();
         }
         private void OnPrintSetup()
         {
-            //psd.AllowPrinter = true;
-            //psd.EnableMetric = true;
-            if (printDocument == null)
+            PageSetup chosen = Frame.UIService.ShowPageSetupDlg(PageSetup);
+            if (chosen != null)
             {
-                if (project.printDocument == null) project.printDocument = new PrintDocument();
-                printDocument = project.printDocument;
-            }
-            if (layout.pageSettings != null)
-            {
-                printDocument.DefaultPageSettings = layout.pageSettings;
-            }
-            
-            if (Frame.UIService.ShowPageSetupDlg(ref printDocument, layout.pageSettings, out int width, out int height, out bool landscape) == DialogResult.OK)
-            {
-                //psd.Document.OriginAtMargins = false;
-
-                if (landscape)
-                {   // zumindest der pdf drucker liefert das nicht richtig
-                    layout.PaperHeight = width * 0.254; // in hundertstel inch
-                    layout.PaperWidth = height * 0.254; // in hundertstel inch
+                layout.PageSetup = chosen; // saved with the layout
+                if (chosen.PaperWidth > 0 && chosen.PaperHeight > 0)
+                {   // the paper size is given in portrait orientation
+                    layout.PaperWidth = chosen.Landscape ? chosen.PaperHeight : chosen.PaperWidth;
+                    layout.PaperHeight = chosen.Landscape ? chosen.PaperWidth : chosen.PaperHeight;
                 }
-                else
-                {
-                    layout.PaperWidth = width * 0.254; // in hundertstel inch
-                    layout.PaperHeight = height * 0.254; // in hundertstel inch
-                }
-                // layout.pageSettings = psd.PageSettings;
                 paperWidth.DoubleChanged();
                 paperHeight.DoubleChanged();
                 canvas?.Invalidate();
@@ -985,21 +812,8 @@ namespace CADability
         }
         private void OnSelectPrinter()
         {
-            if (printDocument == null)
-            {
-                if (project.printDocument == null) project.printDocument = new PrintDocument();
-                printDocument = project.printDocument;
-            }
-            //PrintDialog printDialog = new PrintDialog();
-            //printDialog.Document = printDocument;
-            //printDialog.AllowSomePages = false;
-            //printDialog.AllowCurrentPage = false;
-            //printDialog.AllowSelection = false;
-            //printDialog.AllowPrintToFile = false;
-            if (Frame.UIService.ShowPrintDlg(ref printDocument) == DialogResult.OK)
-            {
-                // printDocument = printDialog.Document; update in ShowPrintDlg
-            }
+            PageSetup chosen = Frame.UIService.ShowPrintDlg(PageSetup);
+            if (chosen != null) layout.PageSetup = chosen; // the printer is saved with the layout
         }
         
         internal void Repaint()
@@ -1011,15 +825,14 @@ namespace CADability
         internal new void Refresh()
         {
             subEntries = null;
-            if (propertyTreeView != null)
+            if (propertyPage != null)
             {
-                bool isOpen = propertyTreeView.IsOpen(this);
-                propertyTreeView.OpenSubEntries(this, false);
-                propertyTreeView.Refresh(this);
-                if (isOpen) propertyTreeView.OpenSubEntries(this, true);
-                propertyTreeView.SelectEntry(this);
+                bool isOpen = (this as IPropertyEntry).IsOpen;
+                propertyPage.OpenSubEntries(this, false);
+                propertyPage.Refresh(this);
+                if (isOpen) propertyPage.OpenSubEntries(this, true);
+                propertyPage.SelectEntry(this);
             }
         }
     }
 }
-#endif

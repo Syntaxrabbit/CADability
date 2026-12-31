@@ -8,13 +8,22 @@ namespace CADability
     /// The Grid settings, used only in class <see cref="Projection"/>.
     /// </summary>
     [Serializable]
-    public class Grid : IShowPropertyImpl, ISerializable
+    public class Grid : PropertyEntryImpl, ISerializable
     {
         private double dx;
         private double dy;
+        /// <summary>
+        /// How the grid is displayed in a view: dots (a dot at each grid point), marks (a small cross at each grid point), lines
+        /// (horizontal and vertical lines through the grid points) or fields (the grid cells shaded like a checkerboard).
+        /// </summary>
         public enum Appearance { dots, marks, lines, fields };
         private Appearance displayMode;
         private bool show;
+        /// <summary>
+        /// Signature of the handlers of <see cref="GridChangedEvent"/>, which is raised when the user changes the appearance, the
+        /// visibility or the distances of the grid in the property page.
+        /// </summary>
+        /// <param name="sender">The grid that changed</param>
         public delegate void GridChangedDelegate(Grid sender);
         public event GridChangedDelegate GridChangedEvent;
         public Grid()
@@ -68,39 +77,39 @@ namespace CADability
                 show = value;
             }
         }
-        #region IShowPropertyImpl
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.EntryType"/>,
-        /// returns <see cref="ShowPropertyEntryType.GroupTitle"/>.
-        /// </summary>
-        public override ShowPropertyEntryType EntryType
+        #region IPropertyEntry
+        /// <inheritdoc/>
+        public override PropertyEntryType Flags
         {
             get
             {
-                return ShowPropertyEntryType.GroupTitle;
+                PropertyEntryType flags = PropertyEntryType.Selectable;
+                flags |= PropertyEntryType.GroupTitle;
+                if (SubItems.Length > 0) flags |= PropertyEntryType.HasSubEntries;
+                return flags;
             }
         }
-        private IShowProperty[] subEntries;
+        private IPropertyEntry[] subEntries;
         private DoubleProperty dxProperty;
         private DoubleProperty dyProperty;
+        private bool distanceModified; // dx or dy was changed in the property page, GridChangedEvent is still pending
         private MultipleChoiceProperty displayModeProperty;
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntries"/>,
-        /// returns the subentries in this property view.
-        /// </summary>
-        public override IShowProperty[] SubEntries
+        /// <inheritdoc/>
+        public override IPropertyEntry[] SubItems
         {
             get
             {
                 if (subEntries == null)
                 {
-                    subEntries = new IShowProperty[3];
+                    subEntries = new IPropertyEntry[3];
                     dxProperty = new DoubleProperty(base.Frame,"Grid.XDistance");
                     dyProperty = new DoubleProperty(base.Frame, "Grid.YDistance");
                     dxProperty.OnGetValue = () => XDistance;
-                    dxProperty.OnSetValue = l => dx = l;
-					dyProperty.OnGetValue = () => YDistance;
-                    dyProperty.OnSetValue = l => dy = l;
+                    dxProperty.OnSetValue = l => { dx = l; distanceModified = true; };
+                    dyProperty.OnGetValue = () => YDistance;
+                    dyProperty.OnSetValue = l => { dy = l; distanceModified = true; };
+                    dxProperty.PropertyEntryChangedStateEvent += OnDistanceStateChanged;
+                    dyProperty.PropertyEntryChangedStateEvent += OnDistanceStateChanged;
                     dxProperty.Refresh();
                     dyProperty.Refresh();
                     int initial = (int)displayMode + 1;
@@ -115,11 +124,6 @@ namespace CADability
                 return subEntries;
             }
         }
-        /// <summary>
-        /// Overrides <see cref="IShowPropertyImpl.SubEntriesCount"/>,
-        /// returns the number of subentries in this property view.
-        /// </summary>
-        public override int SubEntriesCount => SubEntries.Length;
 
         #endregion
         #region ISerializable Members
@@ -137,10 +141,11 @@ namespace CADability
             show = (bool)info.GetValue("Show", typeof(bool));
         }
         /// <summary>
-        /// Implements <see cref="ISerializable.GetObjectData"/>
+        /// Writes the data of this object for the legacy binary serialization (<see cref="System.Runtime.Serialization.ISerializable"/>).
+        /// Files are written in the JSON format (<see cref="IJsonSerialize"/>) now; the binary format is still read.
         /// </summary>
-        /// <param name="info">The <see cref="System.Runtime.Serialization.SerializationInfo"/> to populate with data.</param>
-        /// <param name="context">The destination (<see cref="System.Runtime.Serialization.StreamingContext"/>) for this serialization.</param>
+        /// <param name="info">receives the data</param>
+        /// <param name="context">the destination of the serialization</param>
         public void GetObjectData(SerializationInfo info, StreamingContext context)
         {
             info.AddValue("XDistance", dx);
@@ -165,14 +170,17 @@ namespace CADability
             if (GridChangedEvent != null) GridChangedEvent(this);
         }
 
-        private void OnFocusChanged(IPropertyTreeView sender, IShowProperty NewFocus, IShowProperty OldFocus)
+        /// <summary>
+        /// The distances are set with every keystroke, but <see cref="GridChangedEvent"/> is only raised when the edit of
+        /// a distance ends (Enter, Tab, Escape or selecting another entry), so the grid is not redrawn for every
+        /// intermediate value.
+        /// </summary>
+        private void OnDistanceStateChanged(IPropertyEntry sender, StateChangedArgs args)
         {
-            // hier nur feuern wenn der Abstand verlassen wird,
-            // displaymode wird bei jeder Änderung gefeurt
-            if ((OldFocus == dxProperty && NewFocus != dyProperty) ||
-                (OldFocus == dyProperty && NewFocus != dxProperty))
+            if (args.EventState == StateChangedArgs.State.EditEnded && distanceModified)
             {
-                if (GridChangedEvent != null) GridChangedEvent(this);
+                distanceModified = false;
+                GridChangedEvent?.Invoke(this);
             }
         }
     }

@@ -12,7 +12,9 @@ using MathNet.Numerics.LinearAlgebra.Factorization;
 namespace CADability
 {
     /// <summary>
-    /// Dient zur Manipulation von Polynomkoeffizienten, bevor aus Polynomen die Wurzel gezogen wird
+    /// A polynomial in a single variable, represented by its coefficients (the index in the coefficient array is the exponent,
+    /// so c[0] is the constant term). Serves to manipulate polynomial coefficients (multiplication, addition and powers of
+    /// polynomials) before the roots of the polynomial are computed.
     /// </summary>
     internal class PolynomSingleVariable
     {
@@ -700,6 +702,7 @@ namespace CADability
 
             return res;
         }
+        /// <inheritdoc/>
         public override string ToString()
         {
             StringBuilder res = new StringBuilder();
@@ -2099,6 +2102,7 @@ namespace CADability
         /// </summary>
         /// <param name="p"></param>
         /// <param name="startHere">initial guess for the parameter</param>
+        /// <param name="dist">distance of the curve point at the returned parameter to <paramref name="p"/>, double.MaxValue if not found</param>
         /// <returns>the parameter for the point p or double.MaxValue, if not found</returns>
         public double PositionOf(GeoPoint p, double startHere, out double dist)
         {
@@ -2804,48 +2808,57 @@ namespace CADability
             if (knots != null) dkn = (knots[knots.Length - 1] - knots[0]) * 1e-6;
             for (int ind = lower; ind < upper; ind++)
             {
-                Polynom diff;
-                if (pw != null && pw[ind] != null)
+                bool rational = pw != null && pw[ind] != null;
+                void candidate(double u)
                 {
-                    diff = px[ind] * px1[ind] - p.x * px1[ind] * pw[ind] + py[ind] * py1[ind] - p.y * py1[ind] * pw[ind];
+                    GeoPoint2D ev;
+                    if (rational)
+                    {
+                        double w = pw[ind].Eval(u);
+                        ev = new GeoPoint2D(px[ind].Eval(u) / w, py[ind].Eval(u) / w);
+                    }
+                    else
+                    {
+                        ev = new GeoPoint2D(px[ind].Eval(u), py[ind].Eval(u));
+                    }
+                    double d = ev | p;
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        res = u;
+                    }
+                }
+                Polynom diff;
+                if (rational)
+                {
+                    // the curve is (px/pw, py/pw), its derivative ((px1*pw - px*pw1)/pw², ...); the connection to p stands
+                    // perpendicular on it where this polynomial, multiplied by pw³, vanishes
+                    diff = (px[ind] - p.x * pw[ind]) * (px1[ind] * pw[ind] - px[ind] * pw1[ind]) + (py[ind] - p.y * pw[ind]) * (py1[ind] * pw[ind] - py[ind] * pw1[ind]);
                 }
                 else
                 {
                     diff = (px[ind] - p.x) * px1[ind] + (py[ind] - p.y) * py1[ind];
                 }
 
-
                 double[] roots = diff.Roots();
 
                 for (int i = 0; i < roots.Length; i++)
                 {
-                    if (knots == null || (roots[i] >= knots[ind] - dkn && roots[i] <= knots[ind + 1] + dkn))
-                    {
-                        GeoPoint2D ev;
-                        if (pw != null && pw[ind] != null)
-                        {
-                            double w = pw[ind].Eval(roots[i]);
-                            ev = new GeoPoint2D(px[ind].Eval(roots[i]) / w, py[ind].Eval(roots[i]) / w);
-
-                        }
-                        else
-                        {
-                            ev = new GeoPoint2D(px[ind].Eval(roots[i]), py[ind].Eval(roots[i]));
-                        }
-
-                        double d = ev | p;
-                        if (d < bestDist)
-                        {
-                            bestDist = d;
-                            res = roots[i];
-                        }
-                    }
+                    if (knots == null || (roots[i] >= knots[ind] - dkn && roots[i] <= knots[ind + 1] + dkn)) candidate(roots[i]);
+                }
+                // The closest point of a span may also be one of its ends, where the connection to p need not be
+                // perpendicular to the curve. And where the derivative vanishes at the end of a span (coinciding poles,
+                // issue 173), diff has a multiple root there, which Roots does not find reliably.
+                if (knots != null)
+                {
+                    candidate(knots[ind]);
+                    candidate(knots[ind + 1]);
                 }
             }
             dist = bestDist;
             return res;
         }
-        public double NormaliseParameter(double knotParameter)
+        public double NormalizeParameter(double knotParameter)
         {
             if (knots != null)
             {
@@ -2855,22 +2868,6 @@ namespace CADability
             {
                 return knotParameter;
             }
-        }
-        /// <summary>
-        /// Returns the area swept by the vector from (0,0) to the points on the curve 
-        /// </summary>
-        /// <returns></returns>
-        internal double RawArea()
-        {
-            GeoPoint2D sp = PointAt(knots[0]);
-            double a = 0.0;
-            for (int i = 0; i < knots.Length; i++)
-            {
-                GeoPoint2D ep = PointAt(knots[i]);
-                a += (sp.x * ep.y - sp.y * ep.x) / 2.0;
-                sp = ep;
-            }
-            return a;
         }
         public double Area()
         {
@@ -3252,7 +3249,7 @@ namespace CADability
                 Vector b = new DenseVector(nPoints * 4);
                 for (int i = 0; i < nPoints; i++)
                 {
-                    surface.DerivationAt(new GeoPoint2D(u, v), out GeoPoint p, out GeoVector diru, out GeoVector dirv);
+                    surface.DerivativeAt(new GeoPoint2D(u, v), out GeoPoint p, out GeoVector diru, out GeoVector dirv);
                     GeoVector normal = (diru ^ dirv).Normalized; // we use normalized, because the sphere in u/v returns shorter diru vectors closer to the pole
                     u += du;
                     if (u > uvbounds.Width)
@@ -4270,14 +4267,32 @@ namespace CADability
     //    }
     //}
 
+    /// <summary>
+    /// Implemented by surfaces which can be described by an implicit polynomial equation P(x,y,z)=0 (currently
+    /// <see cref="ToroidalSurface"/>): <see cref="GetImplicitPSurface"/> returns that polynomial as an <see cref="ImplicitPSurface"/>.
+    /// Substituting a polynomial curve (<see cref="IExplicitPCurve3D"/>) into it yields a polynomial in one variable whose roots are
+    /// the parameters of the intersection points, which is how the intersections of such surfaces with splines are computed.
+    /// Internal helper of the intersection algorithms.
+    /// </summary>
     public interface IImplicitPSurface
     {
         ImplicitPSurface GetImplicitPSurface();
     }
+    /// <summary>
+    /// Implemented by 3d curves which can be represented piecewise by polynomials in their parameter (currently <see cref="BSpline"/>):
+    /// <see cref="GetExplicitPCurve3D"/> returns that representation as an <see cref="ExplicitPCurve3D"/>, which is used for
+    /// intersections with implicit polynomial surfaces (<see cref="IImplicitPSurface"/>) and for finding the position of a point on
+    /// the curve. Internal helper of the intersection algorithms.
+    /// </summary>
     public interface IExplicitPCurve3D
     {
         ExplicitPCurve3D GetExplicitPCurve3D();
     }
+    /// <summary>
+    /// Implemented by 2d curves which can be represented piecewise by polynomials in their parameter (currently
+    /// <see cref="CADability.Curve2D.BSpline2D"/>): <see cref="GetExplicitPCurve2D"/> returns that representation as an
+    /// <see cref="ExplicitPCurve2D"/>. Internal helper of the 2d intersection algorithms.
+    /// </summary>
     public interface IExplicitPCurve2D
     {
         ExplicitPCurve2D GetExplicitPCurve2D();
